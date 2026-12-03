@@ -108,6 +108,7 @@ while true; do
     # down, check a password or change a setting of the machine) comes a line at a time on its output, and
     # the requests that have an answer get "ok" or "no" on its input; the output ending means the session
     # is over. Read this way because root is not told when a child of another user ends.
+    installing=""
     coproc SESSION { exec webdesk-as "$user" /usr/bin/websession-user; }
     while read -r -u "${SESSION[0]}" request what value rest; do
         answer=""
@@ -126,6 +127,26 @@ while true; do
             set)
                 answer=no
                 [ -z "$rest" ] && set_setting "$what" "$value" && answer=ok
+                ;;
+            # Installing to a disk. The list of disks goes to a file the bridge reads; the installation
+            # runs on its own and writes what it does to another. Only a disk as Redox names disks, and
+            # numbers, are let through, and one installation at a time.
+            install)
+                answer=no
+                if [ "$what" = list ] && [ -z "$value" ]; then
+                    helox-install list > /tmp/webdesk-install-disks.json 2>> "$log" && answer=ok
+                elif [ "$what" = start ] && [[ "$value" =~ ^/scheme/disk[A-Za-z0-9._-]*/[0-9]+$ ]] && ! { [ -n "$installing" ] && kill -0 "$installing" 2>/dev/null; }; then
+                    place=""
+                    [[ "$rest" =~ ^free\ ([0-9]+)\ ([0-9]+)$ ]] && place="--free ${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"
+                    [[ "$rest" =~ ^partition\ ([0-9]+)$ ]] && place="--partition ${BASH_REMATCH[1]}"
+                    if [ -n "$place" ]; then
+                        : > /tmp/webdesk-install.log
+                        # shellcheck disable=SC2086
+                        { helox-install install --disk "$value" $place; echo "exit $?"; } >> /tmp/webdesk-install.log 2>&1 &
+                        installing=$!
+                        answer=ok
+                    fi
+                fi
                 ;;
         esac
         [ -n "$answer" ] && echo "$answer" >&"${SESSION[1]}"

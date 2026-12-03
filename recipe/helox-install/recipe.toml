@@ -1,0 +1,11 @@
+[package]
+description = "Puts Helox on a disk beside what is already there: run by the session's root script when the Install app asks"
+
+# The source is the installer/ folder, copied to source/ here by build-image.sh.
+
+[build]
+template = "custom"
+script = """
+DYNAMIC_INIT
+COOKBOOK_CARGO_PATH=. cookbook_cargo
+"""

@@ -20,6 +20,12 @@ rm -rf "$recipes/webdesk-bridge"
 mkdir -p "$recipes/webdesk-bridge/source"
 cp "$here/recipe/webdesk-bridge/recipe.toml" "$recipes/webdesk-bridge/"
 cp -r "$here/bridge/Cargo.toml" "$here/bridge/Cargo.lock" "$here/bridge/src" "$recipes/webdesk-bridge/source/"
+
+# The installer, likewise.
+rm -rf "$recipes/helox-install"
+mkdir -p "$recipes/helox-install/source"
+cp "$here/recipe/helox-install/recipe.toml" "$recipes/helox-install/"
+cp -r "$here/installer/Cargo.toml" "$here/installer/Cargo.lock" "$here/installer/src" "$recipes/helox-install/source/"
 # Redox's own packages that we change: each folder of recipe/ with a `rev` file is one of them. It is built
 # from that revision (the one its prebuilt package came from) with every patch of the folder on top, in the
 # order of their names. When the revision or a patch changes, the fetched source and what was built from it
@@ -114,7 +120,7 @@ if [ "${PINNED:-}" = 1 ]; then
     export REPO_OFFLINE=1
 fi
 # The recipes are ours and change often: clean them, so that they are cooked again each time.
-make c.webdesk c.webdesk-bridge || true
+make c.webdesk c.webdesk-bridge c.helox-install || true
 make all
 if [ "${1:-}" = live ]; then
     make live

@@ -12,6 +12,7 @@ intel-one-mono = {}
 # Ours: built here, since no package server has them.
 webdesk = "source"
 webdesk-bridge = "source"
+helox-install = "source"
 # Redox's own, built here to carry our changes to them (the patches in recipe/base/, bootloader/, gtk3/ and kernel/).
 base = "source"
 bootloader = "source"

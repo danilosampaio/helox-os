@@ -114,6 +114,12 @@ fn processes() -> Vec<Value> {
     seen
 }
 
+/// Whether the system runs from a live image, kept in memory, as when started from a USB stick: the kernel
+/// tells where that image is to whoever reads its environment. Only such a system has itself to install.
+pub fn is_live() -> bool {
+    fs::read_to_string("/scheme/sys/env").is_ok_and(|told| told.lines().any(|line| line.strip_prefix("DISK_LIVE_SIZE=").is_some_and(|size| u64::from_str_radix(size.trim(), 16).is_ok_and(|size| size != 0))))
+}
+
 /// The machine's address on the network, its way out and who it asks for names: what Redox keeps in
 /// `/etc/net`. Elsewhere only the address is told, found by asking the system which one it would use.
 pub fn network() -> io::Result<Value> {

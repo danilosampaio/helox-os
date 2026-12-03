@@ -143,6 +143,10 @@ pub fn from_hex(hex: &str) -> Option<String> {
     String::from_utf8(bytes?).ok()
 }
 
+/// Where root leaves the list of disks and what the installer says, for the bridge to read.
+const INSTALL_DISKS: &str = "/tmp/webdesk-install-disks.json";
+const INSTALL_LOG: &str = "/tmp/webdesk-install.log";
+
 /// The machine's settings a desktop may read and ask to change, and where each is kept.
 const SETTINGS: [(&str, &str); 3] = [("keymap", "/etc/webdesk/keymap"), ("timezone", "/etc/webdesk/timezone"), ("language", "/etc/webdesk/language")];
 
@@ -508,7 +512,48 @@ fn handle(
             "arch": env::consts::ARCH,
             "home": env::var("HOME").ok(),
             "user": env::var("USER").ok(),
+            "live": system::is_live(),
         })),
+        // Installing to a disk is root's to do. It lists the disks into a file and answers; it starts the
+        // installation and answers at once, and what the installer says as it goes is read from its log.
+        "install.disks" => {
+            if !root(control)?.ask("install list")? {
+                return Err(io::Error::other("the disks could not be listed"));
+            }
+            let listed = std::fs::read_to_string(INSTALL_DISKS)?;
+            serde_json::from_str(&listed).map_err(io::Error::other)
+        }
+        "install.start" => {
+            let disk = text(params, "disk")?;
+            // A disk as Redox names disks, and numbers: the line travels to root as it is.
+            let plain = disk.len() <= 120 && disk.starts_with("/scheme/disk") && disk.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) && !disk.contains("..");
+            let place = match (params.get("first").and_then(Value::as_u64), params.get("sectors").and_then(Value::as_u64), params.get("partition").and_then(Value::as_u64)) {
+                (Some(first), Some(sectors), None) => format!("free {first} {sectors}"),
+                (None, None, Some(number)) => format!("partition {number}"),
+                _ => return Err(bad("a free stretch (first, sectors) or a partition, one of them")),
+            };
+            if !plain {
+                return Err(bad("not a disk"));
+            }
+            if root(control)?.ask(&format!("install start {disk} {place}"))? {
+                Ok(Value::Null)
+            } else {
+                Err(bad("the installation was refused"))
+            }
+        }
+        "install.status" => {
+            let said = std::fs::read_to_string(INSTALL_LOG).unwrap_or_default();
+            let lines: Vec<&str> = said.lines().collect();
+            let last_with = |start: &str| lines.iter().rev().find_map(|line| line.strip_prefix(start)).map(str::trim);
+            Ok(json!({
+                "started": !lines.is_empty(),
+                "step": last_with("step "),
+                "percent": last_with("copy ").and_then(|n| n.parse::<u64>().ok()),
+                "error": last_with("error: "),
+                "done": lines.iter().any(|line| *line == "done"),
+                "ended": last_with("exit ").is_some(),
+            }))
+        }
         "sys.stats" => system::stats(params.get("processes").and_then(Value::as_bool).unwrap_or(true)),
         "net.status" => system::network(),
         "fs.list" => files::list(text(params, "path")?),

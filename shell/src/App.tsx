@@ -13,7 +13,7 @@ import { Toasts } from "./Toasts";
 import { notify } from "./notices";
 import { useVeiled } from "./veil";
 import { dropWebApp, loadWebApps, useApps } from "./webapps";
-import { broker } from "./system";
+import { bridge, broker } from "./system";
 import { Taskbar } from "./Taskbar";
 import { Window } from "./Window";
 import { activeWindow, initialState, reduce } from "./windows";
@@ -27,12 +27,14 @@ export function App() {
   const veiled = useVeiled();
   const apps = useApps();
   // What the dock and the app list offer: every app but those that only open for a file.
-  const offered = useMemo(() => apps.filter((app) => !app.hidden), [apps]);
+  const [live, setLive] = useState(false);
+  const offered = useMemo(() => apps.filter((app) => !app.hidden && (!app.live || live)), [apps, live]);
   const all = useRef(apps);
   all.current = apps;
 
   useEffect(() => {
     void loadWebApps();
+    void bridge.call<{ live?: boolean }>("sys.info").then((info) => setLive(info.live === true), () => undefined);
     // The window program says where it kept a picture of the screen, or that it could not.
     (window as unknown as { __webdeskShot: (kept: { path?: string }) => void }).__webdeskShot = (kept) => notify(kept.path ? t.shot.saved(kept.path) : t.shot.failed);
   }, []);

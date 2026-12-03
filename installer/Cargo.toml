@@ -1,0 +1,22 @@
+[package]
+name = "helox-install"
+version = "0.1.0"
+edition = "2021"
+description = "Puts Helox on a disk beside what is already there: a partition of its own, and its boot loader in the disk's EFI partition"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+fatfs = "=0.3.6"
+fscommon = "=0.1.1"
+gpt = "=3.1.0"
+redoxfs = { version = "=0.9.1", default-features = false, features = ["std", "log"] }
+redox_syscall = "0.9"
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "redox")'.dependencies]
+libredox = "0.1"
+
+[profile.release]
+strip = true
