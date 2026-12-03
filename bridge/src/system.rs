@@ -1,0 +1,130 @@
+//! What the desktop may ask about the machine itself: how busy it is, what runs on it, and its network.
+
+use std::fs;
+use std::io;
+
+use serde_json::{json, Value};
+
+/// How many processes are told of at most: the ones holding the most memory.
+const MOST: usize = 60;
+
+/// Processor time since start (busy and in all, in the system's ticks, for whoever asks to take
+/// differences), memory and the space of the system's disk in bytes, and, when asked for, the processes
+/// that hold the most memory.
+pub fn stats(with_processes: bool) -> io::Result<Value> {
+    let (busy, total, cores) = processor()?;
+    let (memory_total, memory_used) = memory()?;
+    let (storage_total, storage_used) = space("/")?;
+    let mut processes = if with_processes { processes() } else { Vec::new() };
+    processes.sort_by_key(|process| std::cmp::Reverse(process["memory"].as_u64().unwrap_or(0)));
+    processes.truncate(MOST);
+    Ok(json!({
+        "cpu": { "busy": busy, "total": total, "cores": cores },
+        "memory": { "total": memory_total, "used": memory_used },
+        "storage": { "total": storage_total, "used": storage_used },
+        "processes": processes,
+    }))
+}
+
+/// How much a file system holds and how much of that is taken, in bytes.
+fn space(path: &str) -> io::Result<(u64, u64)> {
+    let path = std::ffi::CString::new(path).unwrap();
+    let mut answer: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid path and a place of the right size for the answer.
+    if unsafe { libc::statvfs(path.as_ptr(), &mut answer) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let block = answer.f_frsize.max(1) as u64;
+    let total = answer.f_blocks as u64 * block;
+    Ok((total, total - answer.f_bfree as u64 * block))
+}
+
+/// The first line of the table both Linux and Redox keep: "cpu" and the ticks spent in each state, the
+/// fourth of which is idleness. The lines "cpu0", "cpu1"... after it are counted to tell the processors.
+fn processor() -> io::Result<(u64, u64, usize)> {
+    let table = fs::read_to_string(if cfg!(target_os = "redox") { "/scheme/sys/stat" } else { "/proc/stat" })?;
+    let first = table.lines().next().unwrap_or_default();
+    let ticks: Vec<u64> = first.split_whitespace().skip(1).filter_map(|field| field.parse().ok()).collect();
+    let total: u64 = ticks.iter().sum();
+    let idle = ticks.get(3).copied().unwrap_or(0);
+    let cores = table.lines().filter(|line| line.starts_with("cpu") && line.as_bytes().get(3).is_some_and(u8::is_ascii_digit)).count();
+    Ok((total - idle, total, cores.max(1)))
+}
+
+#[cfg(target_os = "redox")]
+fn memory() -> io::Result<(u64, u64)> {
+    // As Redox's own `free` does: the memory scheme answers as a file system would, in blocks.
+    space("/scheme/memory")
+}
+
+#[cfg(not(target_os = "redox"))]
+fn memory() -> io::Result<(u64, u64)> {
+    let table = fs::read_to_string("/proc/meminfo")?;
+    let of = |name: &str| table.lines().find_map(|line| line.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0) * 1024;
+    let total = of("MemTotal:");
+    Ok((total, total - of("MemAvailable:")))
+}
+
+/// Redox's table of what runs: a line each, the columns parted by spaces, the name last and the memory a
+/// number and its unit ("64.8 KB").
+#[cfg(target_os = "redox")]
+fn processes() -> Vec<Value> {
+    let Ok(table) = fs::read_to_string("/scheme/sys/context") else { return Vec::new() };
+    let mut seen: Vec<Value> = Vec::new();
+    for line in table.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        // PID EUID EGID STAT CPU AFFINITY ACTTIME SCHTIME PRIVATE(2) SHARED(2) NAME...
+        if fields.len() < 13 {
+            continue;
+        }
+        let (Ok(pid), Ok(user)) = (fields[0].parse::<u64>(), fields[1].parse::<u64>()) else { continue };
+        let unit = |name: &str| match name { "KB" => 1024.0, "MB" => 1024.0 * 1024.0, "GB" => 1024.0 * 1024.0 * 1024.0, _ => 1.0 };
+        let memory = (fields[8].parse::<f64>().unwrap_or(0.0) * unit(fields[9])) as u64;
+        let name = fields[12..].join(" ");
+        // A process shows once for each of its threads: they are told as one, with the most any of them holds.
+        if let Some(known) = seen.iter_mut().find(|known| known["pid"] == pid) {
+            if known["memory"].as_u64().unwrap_or(0) < memory {
+                known["memory"] = json!(memory);
+            }
+            known["threads"] = json!(known["threads"].as_u64().unwrap_or(1) + 1);
+            continue;
+        }
+        // The kernel's own entries are not processes anyone started.
+        if pid == 0 {
+            continue;
+        }
+        seen.push(json!({ "pid": pid, "user": user, "name": name, "memory": memory, "threads": 1 }));
+    }
+    seen
+}
+
+#[cfg(not(target_os = "redox"))]
+fn processes() -> Vec<Value> {
+    let Ok(folder) = fs::read_dir("/proc") else { return Vec::new() };
+    let mut seen = Vec::new();
+    for entry in folder.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u64>().ok()) else { continue };
+        let Ok(status) = fs::read_to_string(entry.path().join("status")) else { continue };
+        let of = |name: &str| status.lines().find_map(|line| line.strip_prefix(name)).map(|rest| rest.trim().to_string());
+        let number = |name: &str| of(name).and_then(|text| text.split_whitespace().next()?.parse::<u64>().ok());
+        // Without memory of its own it is a thread of the kernel.
+        let Some(memory) = number("VmRSS:") else { continue };
+        seen.push(json!({ "pid": pid, "user": number("Uid:").unwrap_or(0), "name": of("Name:").unwrap_or_default(), "memory": memory * 1024, "threads": number("Threads:").unwrap_or(1) }));
+    }
+    seen
+}
+
+/// The machine's address on the network, its way out and who it asks for names: what Redox keeps in
+/// `/etc/net`. Elsewhere only the address is told, found by asking the system which one it would use.
+pub fn network() -> io::Result<Value> {
+    let kept = |name: &str| fs::read_to_string(format!("/etc/net/{name}")).ok().map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
+    let address = if cfg!(target_os = "redox") {
+        kept("ip")
+    } else {
+        // Nothing is sent: a socket for datagrams only learns which address the system would send from.
+        std::net::UdpSocket::bind("0.0.0.0:0").and_then(|socket| socket.connect("192.0.2.1:9").and_then(|()| socket.local_addr())).ok().map(|at| at.ip().to_string())
+    };
+    // An address of all zeros is what the system has before the network gave it one.
+    let address = address.filter(|address| address != "0.0.0.0");
+    Ok(json!({ "address": address, "router": kept("ip_router"), "names": kept("dns") }))
+}

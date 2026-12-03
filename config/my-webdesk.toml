@@ -12,9 +12,11 @@ intel-one-mono = {}
 # Ours: built here, since no package server has them.
 webdesk = "source"
 webdesk-bridge = "source"
-# Redox's own, built here to carry our changes to them (the patches in recipe/base/ and recipe/bootloader/).
+# Redox's own, built here to carry our changes to them (the patches in recipe/base/, bootloader/, gtk3/ and kernel/).
 base = "source"
 bootloader = "source"
+gtk3 = "source"
+kernel = "source"
 # What ours are built against (GTK, WebKit and all they need) comes prebuilt. It has to be said one by one:
 # the cookbook otherwise builds from source everything a source recipe depends on. build-image.sh writes the list.
 # @prebuilt-dependencies@
@@ -23,6 +25,31 @@ bootloader = "source"
 # build-image.sh puts a password made up at each build in the place of the mark.
 [users.greeter]
 password = "@greeter-password@"
+
+# Where this machine is, how its keyboard is laid out and the language of the desktop. websession reads the
+# three before each sign-in, and the Settings app changes them: the time zone is a name of the tz database,
+# the layout one of those `inputd --keymaps` lists, the language "pt" or "en".
+[[files]]
+path = "/etc/webdesk/timezone"
+data = "America/Fortaleza\n"
+
+[[files]]
+path = "/etc/webdesk/keymap"
+data = "br\n"
+
+[[files]]
+path = "/etc/webdesk/language"
+data = "pt\n"
+
+# Accented letters at the command line: without this bash takes each byte of one for a command of its own
+# (ç vanished, õ became "(arg: 5)").
+[[files]]
+path = "/etc/inputrc"
+data = """
+set input-meta on
+set output-meta on
+set convert-meta off
+"""
 
 # GSettings schemas must be compiled, or WebKit's CSS layout breaks (as in upstream's demo.toml).
 [[files]]

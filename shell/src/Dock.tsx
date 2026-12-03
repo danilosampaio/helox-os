@@ -1,10 +1,10 @@
 import { useEffect, useRef } from "react";
 
-import { APPS, type App } from "./apps";
+import type { App } from "./apps";
 import { draw, HORIZON, RIPPLE_LIFE, type Ripple } from "./fabric";
 import { t } from "./messages";
 
-type Props = { running: ReadonlySet<App["id"]>; onLaunch: (app: App) => void };
+type Props = { apps: readonly App[]; running: ReadonlySet<App["id"]>; onLaunch: (app: App) => void };
 
 /** How far the pointer's pull on an icon reaches, in pixels. */
 const PULL = 70;
@@ -13,7 +13,7 @@ const PULL = 70;
  * The dock: the apps as discs of light that hover, still, over a digital fabric that moves under them, and
  * come forward under the pointer or the keyboard while the cloth sinks beneath them.
  */
-export function Dock({ running, onLaunch }: Props) {
+export function Dock({ apps, running, onLaunch }: Props) {
   const footer = useRef<HTMLElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const icons = useRef<(HTMLButtonElement | null)[]>([]);
@@ -26,7 +26,7 @@ export function Dock({ running, onLaunch }: Props) {
     const ctx = canvas.current?.getContext("2d");
     if (!footer.current || !canvas.current || !ctx) return;
     const still = matchMedia("(prefers-reduced-motion: reduce)");
-    const weights = APPS.map(() => 0);
+    const weights: number[] = [];
     const start = performance.now();
     let frame = 0;
     let painted = 0;
@@ -84,7 +84,7 @@ export function Dock({ running, onLaunch }: Props) {
     >
       <canvas ref={canvas} aria-hidden className="absolute inset-0 size-full" />
       <nav aria-label={t.launcher} className="absolute inset-x-0 flex justify-center gap-6" style={{ top: HORIZON + 22 }}>
-        {APPS.map((app, i) => (
+        {apps.map((app, i) => (
           <button
             key={app.id}
             ref={(element) => void (icons.current[i] = element)}

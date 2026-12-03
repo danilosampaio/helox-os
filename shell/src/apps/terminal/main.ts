@@ -15,6 +15,16 @@ const terminal = new Terminal({
 });
 const fit = new FitAddon();
 terminal.loadAddon(fit);
+// Ctrl+C and Ctrl+V belong to the programs in the terminal: copying and pasting take Shift as well, as in
+// other terminals. The engine does the work, on the terminal's selection and its hidden text field.
+terminal.attachCustomKeyEventHandler((event) => {
+  if (event.type !== "keydown" || !event.ctrlKey || !event.shiftKey || event.altKey) return true;
+  const deed = { c: "copy", v: "paste" }[event.key.toLowerCase()];
+  if (!deed) return true;
+  event.preventDefault();
+  document.execCommand(deed);
+  return false;
+});
 terminal.open(screen);
 fit.fit();
 

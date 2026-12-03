@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { locale } from "./messages";
+import { locale, timeZone } from "./messages";
 import { useNow } from "./now";
 import { bridge } from "./system";
 
@@ -38,9 +38,9 @@ export function Backdrop() {
         </svg>
         <div className="relative text-center font-mono">
           <time dateTime={now.toISOString()} className="hud-glow block text-5xl font-semibold tracking-wider text-foreground tabular-nums">
-            {now.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hour12: false })}
+            {now.toLocaleTimeString(locale, { timeZone, hour: "2-digit", minute: "2-digit", hour12: false })}
           </time>
-          <span className="mt-1 block text-xs tracking-[0.3em] uppercase">{now.toLocaleDateString(locale, { weekday: "short", day: "2-digit", month: "short" })}</span>
+          <span className="mt-1 block text-xs tracking-[0.3em] uppercase">{now.toLocaleDateString(locale, { timeZone, weekday: "short", day: "2-digit", month: "short" })}</span>
         </div>
       </div>
 

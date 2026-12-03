@@ -2,8 +2,9 @@
 # The desktop of whoever signed in: the service bridge and the window, as that person. Started by websession,
 # which reads this script's output for what the desktop asks of it.
 
-# The line to websession is kept for the bridge alone; everything else written here goes to a log.
-exec 3>&1
+# The line to websession and the one its answers come on are kept for the bridge alone; everything else
+# written here goes to a log.
+exec 3>&1 4<&0 < /dev/null
 here="/tmp/webdesk-$USER"
 (umask 077 && mkdir -p "$here")
 exec >> "$here/session.log" 2>&1
@@ -12,8 +13,12 @@ export SHELL=/usr/bin/bash
 # A token made anew at each start: only the desktop, which is handed it below, can use the service bridge.
 token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 (umask 077 && printf '%s' "$token" > "$here/token")
-/usr/bin/webdesk-bridge --token-file "$here/token" --control-fd 3 >> "$here/bridge.log" 2>&1 &
+/usr/bin/webdesk-bridge --token-file "$here/token" --control-fd 3 --answers-fd 4 >> "$here/bridge.log" 2>&1 &
 # With the line held by the bridge only, the bridge ending ends the session: a desktop without it is no use.
-exec 3>&-
+exec 3>&- 4<&-
 
-exec /usr/bin/websession-window "file:///usr/share/webdesk/index.html#token=$token"
+zone=""
+[ -r /etc/webdesk/timezone ] && zone="$(< /etc/webdesk/timezone)"
+lang=""
+[ -r /etc/webdesk/language ] && lang="$(< /etc/webdesk/language)"
+exec /usr/bin/websession-window "file:///usr/share/webdesk/index.html#token=$token${zone:+&tz=$zone}${lang:+&lang=$lang}"

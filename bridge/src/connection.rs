@@ -1,12 +1,18 @@
 //! One connection of the desktop: its requests, the answers, and what its terminals print.
+//!
+//! The desktop reaches the bridge in one of two ways. A page in an ordinary browser, as when the shell is
+//! worked on, opens a WebSocket. On Redox the engine notices late what arrives on a socket it reads
+//! itself, so there the desktop's window program stands in between: it opens two plain connections, each
+//! used in one direction only (on Redox a read that waits holds back every write to the same socket), and
+//! passes lines of JSON between them and the page.
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{env, process, thread};
 
@@ -14,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tungstenite::{Message, WebSocket};
 
-use crate::{auth, files, pty};
+use crate::{auth, files, pty, system};
 
 #[derive(Deserialize)]
 struct Request {
@@ -24,11 +30,48 @@ struct Request {
     params: Value,
 }
 
-/// What a terminal's reader thread hands to the connection, which alone writes to the socket.
-enum Outgoing {
+/// What the connection's thread, which alone writes to the desktop, is handed by the others.
+pub enum Outgoing {
     /// Output of a terminal: four bytes with its number, then what it printed.
     Output(Vec<u8>),
     Exited(u32),
+    /// A request that arrived as a line, on the connection kept for those.
+    Asked(String),
+    /// The connection the requests came on has ended.
+    Gone,
+}
+
+/// Where the requests of the window program's second connection are sent: to the thread that serves its
+/// first one. There is one desktop at a time, so the latest to arrive is the one.
+pub type Lines = Arc<Mutex<Option<Sender<Outgoing>>>>;
+
+/// The socket of a WebSocket connection whose first bytes were read to tell what it was: they are given
+/// back before anything else is read.
+pub struct Replayed {
+    first: Vec<u8>,
+    stream: TcpStream,
+}
+
+impl Read for Replayed {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.first.is_empty() {
+            return self.stream.read(buffer);
+        }
+        let count = self.first.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&self.first[..count]);
+        self.first.drain(..count);
+        Ok(count)
+    }
+}
+
+impl Write for Replayed {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.stream.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
 }
 
 struct OpenTerminal {
@@ -57,19 +100,184 @@ const TURN: Duration = Duration::from_millis(10);
 /// seconds. A message shorter than a terminal's number is one of these, and the desktop drops it.
 const BEAT: Duration = Duration::from_millis(20);
 
+/// The line to whoever started the session, who is root: what the desktop asks and the bridge, as the
+/// person signed in, cannot do. A word a line goes out on `ask`; for the requests that have an answer
+/// ("ok" or "no") it comes back, a line too, on `answers`.
+pub struct Control {
+    ask: File,
+    answers: Option<BufReader<File>>,
+}
+
+impl Control {
+    pub fn new(ask: File, answers: Option<File>) -> Control {
+        Control { ask, answers: answers.map(BufReader::new) }
+    }
+
+    fn tell(&mut self, line: &str) -> io::Result<()> {
+        writeln!(self.ask, "{line}")?;
+        self.ask.flush()
+    }
+
+    /// Asks and waits for the answer: whether it was "ok".
+    fn ask(&mut self, line: &str) -> io::Result<bool> {
+        let answers = self.answers.as_mut().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "nobody answers: the bridge was started without --answers-fd"))?;
+        writeln!(self.ask, "{line}")?;
+        self.ask.flush()?;
+        let mut answer = String::new();
+        answers.read_line(&mut answer)?;
+        Ok(answer.trim() == "ok")
+    }
+}
+
+/// A text as the hexadecimal of its bytes: how a password travels on a line, whatever is in it. On the
+/// line it has an "h" before it, so that an empty one is still a word.
+fn hex(text: &str) -> String {
+    text.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub fn from_hex(hex: &str) -> Option<String> {
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|at| hex.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect();
+    String::from_utf8(bytes?).ok()
+}
+
+/// The machine's settings a desktop may read and ask to change, and where each is kept.
+const SETTINGS: [(&str, &str); 3] = [("keymap", "/etc/webdesk/keymap"), ("timezone", "/etc/webdesk/timezone"), ("language", "/etc/webdesk/language")];
+
 /// What the bridge is there for.
 pub enum Mode {
     /// The desktop of someone signed in: files, terminals, and requests about the session itself (sign out,
     /// shut down, restart), which the bridge cannot carry out and writes, one word a line, on `control`
     /// for whoever started the session.
-    Session { control: Option<Mutex<File>> },
+    Session { control: Option<Mutex<Control>> },
     /// The sign-in screen. Nothing of the system is reachable: only the check of a name and a password, and
     /// shutting down or restarting.
     Greeter,
 }
 
-pub fn serve(stream: TcpStream, token: &str, mode: &Mode) {
-    let peer = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+/// Takes a connection that has just arrived and serves it as what its first bytes say it is.
+pub fn arrive(mut stream: TcpStream, token: &str, mode: &Mode, lines: &Lines) {
+    let mut first = [0u8; 4];
+    if stream.read_exact(&mut first).is_err() {
+        return;
+    }
+    if &first == b"GET " {
+        return serve(Replayed { first: first.to_vec(), stream }, token, mode);
+    }
+    // Otherwise it must say, in one line: webdesk-lines up|down TOKEN
+    let mut hello = first.to_vec();
+    let mut byte = [0u8; 1];
+    while hello.last() != Some(&b'\n') && hello.len() < 200 {
+        if stream.read_exact(&mut byte).is_err() {
+            return;
+        }
+        hello.push(byte[0]);
+    }
+    let hello = String::from_utf8_lossy(&hello);
+    let mut words = hello.split_whitespace();
+    let (Some("webdesk-lines"), Some(direction), Some(given)) = (words.next(), words.next(), words.next()) else { return };
+    if given != token {
+        return;
+    }
+    match direction {
+        "down" => answer_lines(stream, mode, lines),
+        "up" => take_lines(stream, lines),
+        _ => {}
+    }
+}
+
+/// The window program's first connection: answers and what the terminals print go out on it, a line each.
+/// The requests arrive from `take_lines`, which reads the other connection.
+fn answer_lines(mut out: TcpStream, mode: &Mode, lines: &Lines) {
+    let (to_desk, from_all) = mpsc::channel::<Outgoing>();
+    if let Ok(mut current) = lines.lock() {
+        *current = Some(to_desk.clone());
+    }
+    let mut terminals: HashMap<u32, OpenTerminal> = HashMap::new();
+    let mut next_terminal = 1u32;
+    let mut settled: Option<String> = None;
+
+    for arrived in &from_all {
+        let line = match arrived {
+            Outgoing::Asked(body) => {
+                let Ok(request) = serde_json::from_str::<Request>(&body) else {
+                    eprintln!("webdesk-bridge: a line that is no request: {:.60}", body);
+                    continue;
+                };
+                let outcome = match mode {
+                    Mode::Greeter => greet(&request, &mut settled),
+                    Mode::Session { control } => handle(&request, control.as_ref(), &mut terminals, &mut next_terminal, &to_desk),
+                };
+                match outcome {
+                    Ok(result) => json!({ "id": request.id, "result": result }),
+                    Err(error) => json!({ "id": request.id, "error": { "code": code_of(&error), "message": error.to_string() } }),
+                }
+            }
+            Outgoing::Output(frame) => {
+                let id = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]);
+                json!({ "event": "pty.data", "pty": id, "data": base64(&frame[4..]) })
+            }
+            Outgoing::Exited(id) => {
+                let code = terminals.remove(&id).and_then(|mut t| t.child.wait().ok()).and_then(|status| status.code());
+                json!({ "event": "pty.exit", "pty": id, "code": code })
+            }
+            Outgoing::Gone => break,
+        };
+        // In one piece: written part by part it would travel as many small packets.
+        if out.write_all(format!("{line}\n").as_bytes()).is_err() {
+            break;
+        }
+        if let Some(word) = settled.take() {
+            thread::sleep(Duration::from_millis(300));
+            println!("{word}");
+            process::exit(0);
+        }
+    }
+    // The desktop went away: its terminals go with it.
+    for (_, mut terminal) in terminals {
+        pty::hang_up(&terminal.child);
+        let _ = terminal.child.wait();
+    }
+}
+
+/// The window program's second connection: each line is a request, handed to the thread that answers.
+fn take_lines(stream: TcpStream, lines: &Lines) {
+    // The first connection is made just before this one: its thread may be a moment from being ready.
+    let mut to_desk = None;
+    for _ in 0..40 {
+        to_desk = lines.lock().ok().and_then(|current| current.clone());
+        if to_desk.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let Some(to_desk) = to_desk else { return };
+    for line in BufReader::new(stream).lines() {
+        let Ok(line) = line else { break };
+        if to_desk.send(Outgoing::Asked(line)).is_err() {
+            return;
+        }
+    }
+    let _ = to_desk.send(Outgoing::Gone);
+}
+
+/// Bytes as base64 text, for what a terminal printed to travel inside a line of JSON.
+pub fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for group in bytes.chunks(3) {
+        let bits = u32::from(group[0]) << 16 | u32::from(*group.get(1).unwrap_or(&0)) << 8 | u32::from(*group.get(2).unwrap_or(&0));
+        for (place, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            text.push(if place <= group.len() { LETTERS[(bits >> shift & 63) as usize] as char } else { '=' });
+        }
+    }
+    text
+}
+
+fn serve(stream: Replayed, token: &str, mode: &Mode) {
+    let peer = stream.stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let mut socket = match tungstenite::accept(stream) {
         Ok(socket) => socket,
         Err(error) => {
@@ -80,7 +288,7 @@ pub fn serve(stream: TcpStream, token: &str, mode: &Mode) {
     // From here on the socket never makes this thread wait: on Redox a read that waits holds back every
     // write to the same socket, even from another thread, and a read cannot be told to give up after a
     // while. So the thread takes what has arrived, waits a moment for its terminals instead, and repeats.
-    if !never_wait(socket.get_ref()) {
+    if !never_wait(&socket.get_ref().stream) {
         return;
     }
 
@@ -156,6 +364,8 @@ pub fn serve(stream: TcpStream, token: &str, mode: &Mode) {
                     let code = terminals.remove(&id).and_then(|mut t| t.child.wait().ok()).and_then(|status| status.code());
                     socket.send(Message::text(json!({ "event": "pty.exit", "pty": id, "code": code }).to_string()))
                 }
+                // Those two are of the other way of connecting.
+                Outgoing::Asked(_) | Outgoing::Gone => Ok(()),
             };
             if !went(sent) {
                 break 'connection;
@@ -193,7 +403,7 @@ fn went(sent: tungstenite::Result<()>) -> bool {
     }
 }
 
-fn send(socket: &mut WebSocket<TcpStream>, value: Value) -> tungstenite::Result<()> {
+fn send(socket: &mut WebSocket<Replayed>, value: Value) -> tungstenite::Result<()> {
     socket.send(Message::text(value.to_string()))
 }
 
@@ -231,9 +441,14 @@ fn greet(request: &Request, outcome: &mut Option<String>) -> io::Result<Value> {
     }
 }
 
+fn root(control: Option<&Mutex<Control>>) -> io::Result<std::sync::MutexGuard<'_, Control>> {
+    let control = control.ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "nobody to ask: the bridge was started without --control-fd"))?;
+    control.lock().map_err(|_| io::Error::other("the control channel is broken"))
+}
+
 fn handle(
     request: &Request,
-    control: Option<&Mutex<File>>,
+    control: Option<&Mutex<Control>>,
     terminals: &mut HashMap<u32, OpenTerminal>,
     next_terminal: &mut u32,
     to_socket: &Sender<Outgoing>,
@@ -241,12 +456,52 @@ fn handle(
     let params = &request.params;
     match request.method.as_str() {
         "session.logout" | "session.shutdown" | "session.reboot" => {
-            let control = control.ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "nobody to ask: the bridge was started without --control-fd"))?;
-            let word = &request.method["session.".len()..];
-            let mut control = control.lock().map_err(|_| io::Error::other("the control channel is broken"))?;
-            writeln!(control, "{word}")?;
-            control.flush()?;
+            root(control)?.tell(&request.method["session.".len()..])?;
             Ok(Value::Null)
+        }
+        // Whether this is the password of whoever is signed in: what unlocks a locked screen.
+        "session.check" => {
+            let fine = root(control)?.ask(&format!("check h{}", hex(text(params, "password")?)))?;
+            if !fine {
+                // A wrong guess costs a moment, so that guessing by machine is slow.
+                thread::sleep(Duration::from_secs(1));
+            }
+            Ok(json!(fine))
+        }
+        "session.password" => {
+            let line = format!("password h{} h{}", hex(text(params, "old")?), hex(text(params, "new")?));
+            if root(control)?.ask(&line)? {
+                Ok(Value::Null)
+            } else {
+                thread::sleep(Duration::from_secs(1));
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "the current password is not that one"))
+            }
+        }
+        "settings.get" => {
+            let mut settings = serde_json::Map::new();
+            for (name, path) in SETTINGS {
+                settings.insert(name.into(), json!(std::fs::read_to_string(path).ok().map(|text| text.trim().to_string())));
+            }
+            // The layouts the system has, as its input program lists them.
+            let listed = process::Command::new("inputd").arg("--keymaps").output().ok();
+            let keymaps: Vec<String> = listed.map(|out| String::from_utf8_lossy(&out.stdout).split_whitespace().map(String::from).collect()).unwrap_or_default();
+            settings.insert("keymaps".into(), json!(keymaps));
+            Ok(Value::Object(settings))
+        }
+        "settings.set" => {
+            let (name, value) = (text(params, "name")?, text(params, "value")?);
+            // Only the settings there are, and a value that is one plain word: it travels on a line that
+            // root reads.
+            let known = SETTINGS.iter().any(|(setting, _)| *setting == name);
+            let plain = !value.is_empty() && value.len() <= 64 && value.chars().all(|c| c.is_ascii_alphanumeric() || "_+-/".contains(c)) && !value.contains("..");
+            if !known || !plain {
+                return Err(bad("no such setting, or not a value for it"));
+            }
+            if root(control)?.ask(&format!("set {name} {value}"))? {
+                Ok(Value::Null)
+            } else {
+                Err(bad("the value was refused"))
+            }
         }
         "sys.info" => Ok(json!({
             "os": env::consts::OS,
@@ -254,12 +509,16 @@ fn handle(
             "home": env::var("HOME").ok(),
             "user": env::var("USER").ok(),
         })),
+        "sys.stats" => system::stats(params.get("processes").and_then(Value::as_bool).unwrap_or(true)),
+        "net.status" => system::network(),
         "fs.list" => files::list(text(params, "path")?),
+        "fs.bytes" => files::bytes(text(params, "path")?),
         "fs.read" => files::read(text(params, "path")?),
         "fs.write" => files::write(text(params, "path")?, text(params, "text")?),
         "fs.mkdir" => files::make_dir(text(params, "path")?),
         "fs.rename" => files::rename(text(params, "from")?, text(params, "to")?),
-        "fs.remove" => files::remove(text(params, "path")?),
+        "fs.copy" => files::copy(text(params, "from")?, text(params, "to")?),
+        "fs.remove" => files::remove(text(params, "path")?, params.get("all").and_then(Value::as_bool).unwrap_or(false)),
         "pty.open" => {
             let cols = number(params, "cols")?.clamp(2, 500) as u16;
             let rows = number(params, "rows")?.clamp(2, 300) as u16;

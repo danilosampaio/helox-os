@@ -33,17 +33,68 @@ power() {
     sleep 60
 }
 
+# The machine's keyboard layout, time zone and language, as /etc/webdesk says: read before each sign-in
+# screen, since a desktop may have changed them. The zone and the language go to the pages in their address:
+# the engine dies when told a zone through TZ, and nothing else on Redox knows about either yet.
+settings() {
+    keymap=us
+    [ -r /etc/webdesk/keymap ] && keymap="$(< /etc/webdesk/keymap)"
+    inputd -K "$keymap" >> "$log" 2>&1
+    # The same layout for the pages, which take it from the keyboard tables of X: their names for it differ.
+    unset XKB_DEFAULT_VARIANT
+    case "$keymap" in
+        dvorak) export XKB_DEFAULT_LAYOUT=us XKB_DEFAULT_VARIANT=dvorak ;;
+        azerty) export XKB_DEFAULT_LAYOUT=fr ;;
+        bepo) export XKB_DEFAULT_LAYOUT=fr XKB_DEFAULT_VARIANT=bepo ;;
+        *) export XKB_DEFAULT_LAYOUT="$keymap" ;;
+    esac
+    zone=""
+    [ -r /etc/webdesk/timezone ] && zone="$(< /etc/webdesk/timezone)"
+    lang=""
+    [ -r /etc/webdesk/language ] && lang="$(< /etc/webdesk/language)"
+}
+
+# Whether a keyboard layout is one the system has.
+known_keymap() {
+    local name
+    for name in $(inputd --keymaps 2>/dev/null); do
+        [ "$name" = "$1" ] && return 0
+    done
+    return 1
+}
+
+# What a desktop asked to be set, after it is looked at again here: the desktop is not root, this is.
+# The zone must look like a name of the tz database, the layout be one of the system's.
+set_setting() {
+    case "$1" in
+        keymap)
+            known_keymap "$2" || return 1
+            printf '%s\n' "$2" > /etc/webdesk/keymap && inputd -K "$2" >> "$log" 2>&1
+            ;;
+        timezone)
+            [[ "$2" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}$ ]] || return 1
+            printf '%s\n' "$2" > /etc/webdesk/timezone
+            ;;
+        language)
+            [ "$2" = pt ] || [ "$2" = en ] || return 1
+            printf '%s\n' "$2" > /etc/webdesk/language
+            ;;
+        *) return 1 ;;
+    esac
+}
+
 # The picture behind everything, for the moments with no page on screen.
 webdesk-splash >> "$log" 2>&1 &
 
 while true; do
     # The sign-in screen. The bridge, as root and in a mode that reaches nothing but the check of a name and
     # a password, says on its output what was settled: "login NAME", "shutdown" or "reboot".
+    settings
     greeter_uid="$(uid_of "$greeter")"
     end_user "$greeter_uid"
     token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     (umask 077 && printf '%s' "$token" > /tmp/webdesk-greeter-token)
-    webdesk-as "$greeter" /usr/bin/websession-window "file:///usr/share/webdesk/login.html#token=$token&bridge=ws://127.0.0.1:7879" >> "$log" 2>&1 &
+    webdesk-as "$greeter" /usr/bin/websession-window "file:///usr/share/webdesk/login.html#token=$token&bridge=ws://127.0.0.1:7879${zone:+&tz=$zone}${lang:+&lang=$lang}" >> "$log" 2>&1 &
     settled="$(webdesk-bridge --greeter --token-file /tmp/webdesk-greeter-token --listen 127.0.0.1:7879 2>> "$log")"
     end_user "$greeter_uid"
     case "$settled" in
@@ -53,15 +104,31 @@ while true; do
     esac
     user_uid="$(uid_of "$user")" || continue
 
-    # The desktop, as that person. What it asks of this script (it cannot sign itself out, nor shut the
-    # system down) comes one word a line on its output; the output ending means the session is over. Read
-    # this way because root is not told when a child of another user ends.
+    # The desktop, as that person. What it asks of this script (it cannot sign itself out, shut the system
+    # down, check a password or change a setting of the machine) comes a line at a time on its output, and
+    # the requests that have an answer get "ok" or "no" on its input; the output ending means the session
+    # is over. Read this way because root is not told when a child of another user ends.
     coproc SESSION { exec webdesk-as "$user" /usr/bin/websession-user; }
-    while read -r -u "${SESSION[0]}" request; do
+    while read -r -u "${SESSION[0]}" request what value rest; do
+        answer=""
         case "$request" in
             logout) break ;;
             shutdown | reboot) end_user "$user_uid"; power "$request" ;;
+            # Passwords come as an "h" and the hexadecimal of their bytes: nothing else is let through.
+            check)
+                answer=no
+                [[ "$what" =~ ^h[0-9a-f]*$ ]] && printf '%s\n' "$what" | webdesk-bridge --verify "$user" 2>> "$log" && answer=ok
+                ;;
+            password)
+                answer=no
+                [[ "$what" =~ ^h[0-9a-f]*$ && "$value" =~ ^h[0-9a-f]*$ ]] && printf '%s\n%s\n' "$what" "$value" | webdesk-bridge --set-password "$user" 2>> "$log" && answer=ok
+                ;;
+            set)
+                answer=no
+                [ -z "$rest" ] && set_setting "$what" "$value" && answer=ok
+                ;;
         esac
+        [ -n "$answer" ] && echo "$answer" >&"${SESSION[1]}"
     done
     end_user "$user_uid"
 done

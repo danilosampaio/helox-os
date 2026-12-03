@@ -7,7 +7,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "rm -rf dist && mkdir -p dist && cp -r static/. dist/ && esbuild src/main.tsx src/login.tsx src/apps/files/main.tsx src/apps/terminal/main.ts --bundle --format=iife --target=safari17 --minify --define:process.env.NODE_ENV=\\\"production\\\" --outbase=src --outdir=dist && tailwindcss -i src/shell.css -o dist/shell.css --minify"
+    "build": "rm -rf dist && mkdir -p dist && cp -r static/. dist/ && esbuild src/main.tsx src/login.tsx src/apps/files/main.tsx src/apps/editor/main.tsx src/apps/settings/main.tsx src/apps/monitor/main.tsx src/apps/viewer/main.tsx src/apps/terminal/main.ts --bundle --format=iife --target=safari17 --minify --define:process.env.NODE_ENV=\\\"production\\\" --outbase=src --outdir=dist && tailwindcss -i src/shell.css -o dist/shell.css --minify"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",

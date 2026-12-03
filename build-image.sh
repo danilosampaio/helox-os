@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Builds the web shell and a Redox image that boots into it: redox/build/x86_64/my-webdesk/harddrive.img
+# With the argument "live" it also builds the image to write to a USB stick: .../my-webdesk/redox-live.iso
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -24,7 +25,7 @@ cp -r "$here/bridge/Cargo.toml" "$here/bridge/Cargo.lock" "$here/bridge/src" "$r
 # are thrown away, so that the patches meet clean files.
 for rev in "$here"/recipe/*/rev; do
     name="$(basename "$(dirname "$rev")")"
-    theirs="$here/redox/recipes/core/$name"
+    theirs="$(dirname "$(find "$here/redox/recipes" \( -name source -o -name target \) -prune -o -type f -path "*/$name/recipe.toml" -print | head -n 1)")"
     wanted="$(cat "$rev" "$here/recipe/$name"/*.patch | sha256sum | cut -d' ' -f1)"
     if [ "$(cat "$theirs/.webdesk-patches" 2>/dev/null || true)" != "$wanted" ]; then
         rm -rf "$theirs/source" "$theirs/target"
@@ -41,18 +42,19 @@ recipes_dir, template, output, ours = map(pathlib.Path, sys.argv[1:])
 
 # The upstream recipe of each package we change, with its source pinned and patched: two lines of ours
 # follow its "git" line.
+recipes = {}
+for path in recipes_dir.rglob("recipe.toml"):
+    recipes.setdefault(path.parent.name, path)
+
 changed = sorted(rev.parent for rev in ours.glob("*/rev"))
 for folder in changed:
-    recipe = recipes_dir / "core" / folder.name / "recipe.toml"
+    recipe = recipes[folder.name]
     patches = ", ".join(f'"{patch.name}"' for patch in sorted(folder.glob("*.patch")))
     pinned = f'rev = "{(folder / "rev").read_text().strip()}"\npatches = [{patches}]\n'
     text = re.sub(r'(?m)^(rev|patches) = .*\n', "", recipe.read_text())
     text, found = re.subn(r'(?m)^(git = "[^"]+"\n)', lambda line: line.group(1) + pinned, text, count=1)
     assert found == 1, f"the {folder.name} recipe changed upstream: look at it again"
     recipe.write_text(text)
-recipes = {}
-for path in recipes_dir.rglob("recipe.toml"):
-    recipes.setdefault(path.parent.name, path)
 
 def dependencies(name, with_build_only):
     recipe = tomllib.loads(recipes[name].read_text())
@@ -61,7 +63,7 @@ def dependencies(name, with_build_only):
     return found + (build.get("dev-dependencies") or []) if with_build_only else found
 
 def tree(with_build_only):
-    seen, todo = set(), ["gtk3", "webkitgtk3"] + [name for folder in changed for name in dependencies(folder.name, with_build_only)]
+    seen, todo = set(), ["webkitgtk3"] + [name for folder in changed for name in dependencies(folder.name, with_build_only)]
     while todo:
         name = todo.pop().removeprefix("host:").removeprefix("target:")
         if name in seen:
@@ -71,7 +73,8 @@ def tree(with_build_only):
             todo += dependencies(name, with_build_only)
     return seen
 
-needed = sorted(name for name in tree(True) if name in recipes)
+# Everything in that tree comes prebuilt, except the packages we change ourselves.
+needed = sorted(name for name in tree(True) if name in recipes and name not in {folder.name for folder in changed})
 lines = [f'"{name}" = "binary"' for name in needed]
 text = template.read_text()
 assert "# @prebuilt-dependencies@" in text and "@greeter-password@" in text
@@ -90,3 +93,6 @@ export COOKBOOK_MAKE_JOBS=8
 # The recipes are ours and change often: clean them, so that they are cooked again each time.
 make c.webdesk c.webdesk-bridge || true
 make all
+if [ "${1:-}" = live ]; then
+    make live
+fi

@@ -17,6 +17,26 @@ pub fn may_sign_in(name: &str, password: &str) -> bool {
     user.uid != 0 && (user.is_passwd_blank() || user.verify_passwd(password))
 }
 
+/// Gives an account a new password. Root's alone to do, and never for root's own account.
+#[cfg(target_os = "redox")]
+pub fn set_password(name: &str, password: &str) -> bool {
+    use redox_users::{All, AllUsers, Config};
+
+    let Ok(mut users) = AllUsers::authenticator(Config::default().writeable(true)) else {
+        return false;
+    };
+    let Some(user) = users.get_mut_by_name(name) else {
+        return false;
+    };
+    user.uid != 0 && user.set_passwd(password).is_ok() && users.save().is_ok()
+}
+
+/// Elsewhere there is no account to change: the answer says whether the made-up one was named.
+#[cfg(not(target_os = "redox"))]
+pub fn set_password(name: &str, _password: &str) -> bool {
+    std::env::var("WEBDESK_GREETER_TRY").is_ok_and(|pair| pair.starts_with(&format!("{name}:")))
+}
+
 /// Only Redox's user files are read. Elsewhere the sign-in screen is tried out with one made-up account,
 /// named as NAME:PASSWORD in WEBDESK_GREETER_TRY when the bridge is started.
 #[cfg(not(target_os = "redox"))]

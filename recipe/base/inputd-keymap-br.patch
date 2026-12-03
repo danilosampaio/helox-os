@@ -1,0 +1,217 @@
+--- a/drivers/input/ps2d/src/state.rs
++++ b/drivers/input/ps2d/src/state.rs
+@@ -267,7 +267,12 @@
+                         0x56 => 0x56, // UK Backslash
+                         0x57 => orbclient::K_F11,
+                         0x58 => orbclient::K_F12,
+-                        /* 0x59 to 0x7F unused */
++                        /* 0x59 to 0x72 unused */
++                        // The key between the right Shift and the period on Brazilian keyboards. It is
++                        // handed on as 0x59, which no other key uses and which, counted as the keyboard
++                        // tables of X count, is that key's own number.
++                        0x73 => 0x59,
++                        /* 0x74 to 0x7F unused */
+                         /* 0x80 to 0xFF used for press/release detection */
+                         _ => {
+                             if pressed {
+--- a/drivers/inputd/src/keymap.rs
++++ b/drivers/inputd/src/keymap.rs
+@@ -340,6 +340,76 @@
+         (orbclient::K_SLASH, ['-', '_']),
+         (orbclient::K_SPACE, [' ', ' ']),
+     ];
++
++    // The accents of the Brazilian layout are dead keys: they type nothing by themselves and change the
++    // letter that follows. In the table they stand as the combining marks of Unicode, which
++    // `KeymapData::compose` looks for.
++    pub const ACUTE: char = '\u{301}';
++    pub const GRAVE: char = '\u{300}';
++    pub const TILDE: char = '\u{303}';
++    pub const CIRCUMFLEX: char = '\u{302}';
++    pub const DIAERESIS: char = '\u{308}';
++
++    /// Brazilian ABNT2.
++    pub static BR: [(u8, [char; 2]); 55] = [
++        (orbclient::K_ESC, ['\0', '\0']),
++        (orbclient::K_1, ['1', '!']),
++        (orbclient::K_2, ['2', '@']),
++        (orbclient::K_3, ['3', '#']),
++        (orbclient::K_4, ['4', '$']),
++        (orbclient::K_5, ['5', '%']),
++        (orbclient::K_6, ['6', DIAERESIS]),
++        (orbclient::K_7, ['7', '&']),
++        (orbclient::K_8, ['8', '*']),
++        (orbclient::K_9, ['9', '(']),
++        (orbclient::K_0, ['0', ')']),
++        (orbclient::K_MINUS, ['-', '_']),
++        (orbclient::K_EQUALS, ['=', '+']),
++        (orbclient::K_BKSP, ['\0', '\0']),
++        (orbclient::K_TAB, ['\t', '\t']),
++        (orbclient::K_Q, ['q', 'Q']),
++        (orbclient::K_W, ['w', 'W']),
++        (orbclient::K_E, ['e', 'E']),
++        (orbclient::K_R, ['r', 'R']),
++        (orbclient::K_T, ['t', 'T']),
++        (orbclient::K_Y, ['y', 'Y']),
++        (orbclient::K_U, ['u', 'U']),
++        (orbclient::K_I, ['i', 'I']),
++        (orbclient::K_O, ['o', 'O']),
++        (orbclient::K_P, ['p', 'P']),
++        (orbclient::K_BRACE_OPEN, [ACUTE, GRAVE]),
++        (orbclient::K_BRACE_CLOSE, ['[', '{']),
++        (orbclient::K_ENTER, ['\0', '\0']),
++        (orbclient::K_CTRL, ['\0', '\0']),
++        (orbclient::K_A, ['a', 'A']),
++        (orbclient::K_S, ['s', 'S']),
++        (orbclient::K_D, ['d', 'D']),
++        (orbclient::K_F, ['f', 'F']),
++        (orbclient::K_G, ['g', 'G']),
++        (orbclient::K_H, ['h', 'H']),
++        (orbclient::K_J, ['j', 'J']),
++        (orbclient::K_K, ['k', 'K']),
++        (orbclient::K_L, ['l', 'L']),
++        (orbclient::K_SEMICOLON, ['ç', 'Ç']),
++        (orbclient::K_QUOTE, [TILDE, CIRCUMFLEX]),
++        (orbclient::K_TICK, ['\'', '"']),
++        (orbclient::K_BACKSLASH, [']', '}']),
++        (orbclient::K_Z, ['z', 'Z']),
++        (orbclient::K_X, ['x', 'X']),
++        (orbclient::K_C, ['c', 'C']),
++        (orbclient::K_V, ['v', 'V']),
++        (orbclient::K_B, ['b', 'B']),
++        (orbclient::K_N, ['n', 'N']),
++        (orbclient::K_M, ['m', 'M']),
++        (orbclient::K_COMMA, [',', '<']),
++        (orbclient::K_PERIOD, ['.', '>']),
++        (orbclient::K_SLASH, [';', ':']),
++        (orbclient::K_SPACE, [' ', ' ']),
++        // The key between the left Shift and Z
++        (0x56, ['\\', '|']),
++        // The key between the right Shift and the period, which only this layout has (see ps2d)
++        (0x59, ['/', '?']),
++    ];
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq)]
+@@ -351,11 +421,12 @@
+     Azerty,
+     Bepo,
+     IT,
++    BR,
+ }
+ 
+ impl From<usize> for KeymapKind {
+     fn from(value: usize) -> Self {
+-        if value > (KeymapKind::IT as usize) {
++        if value > (KeymapKind::BR as usize) {
+             KeymapKind::US
+         } else {
+             // SAFETY: Checked above
+@@ -379,6 +450,7 @@
+             "azerty" => KeymapKind::Azerty,
+             "bepo" => KeymapKind::Bepo,
+             "it" => KeymapKind::IT,
++            "br" => KeymapKind::BR,
+             &_ => return Err(ParseKeymapError(())),
+         };
+ 
+@@ -395,6 +467,7 @@
+             KeymapKind::Azerty => "azerty",
+             KeymapKind::Bepo => "bepo",
+             KeymapKind::IT => "it",
++            KeymapKind::BR => "br",
+         };
+         f.write_str(s)
+     }
+@@ -403,6 +476,8 @@
+ pub struct KeymapData {
+     pub keymap_hash: HashMap<u8, [char; 2]>,
+     pub kind: KeymapKind,
++    /// The dead key that was typed and waits for its letter.
++    waiting: Option<char>,
+ }
+ 
+ impl KeymapData {
+@@ -414,15 +489,61 @@
+             KeymapKind::Azerty => HashMap::from(keymaps::AZERTY),
+             KeymapKind::Bepo => HashMap::from(keymaps::BEPO),
+             KeymapKind::IT => HashMap::from(keymaps::IT),
++            KeymapKind::BR => HashMap::from(keymaps::BR),
+         };
+ 
+-        Self { keymap_hash, kind }
++        Self {
++            keymap_hash,
++            kind,
++            waiting: None,
++        }
+     }
+ 
+     pub fn get_kind(&self) -> KeymapKind {
+         self.kind
+     }
+ 
++    /// What a key types once dead keys are taken into account: a dead key types nothing and waits; the
++    /// key pressed after it types the accented letter when there is one, the accent itself after a
++    /// space, and otherwise just what it would have typed.
++    pub fn compose(&mut self, typed: char, pressed: bool) -> char {
++        use keymaps::{ACUTE, CIRCUMFLEX, DIAERESIS, GRAVE, TILDE};
++
++        if [ACUTE, GRAVE, TILDE, CIRCUMFLEX, DIAERESIS].contains(&typed) {
++            if pressed {
++                self.waiting = Some(typed);
++            }
++            return '\0';
++        }
++        if !pressed || typed == '\0' {
++            return typed;
++        }
++        let Some(accent) = self.waiting.take() else {
++            return typed;
++        };
++        let (plain, accented) = match accent {
++            ACUTE => ("aeiouAEIOU", "áéíóúÁÉÍÓÚ"),
++            GRAVE => ("aA", "àÀ"),
++            TILDE => ("aonAON", "ãõñÃÕÑ"),
++            CIRCUMFLEX => ("aeoAEO", "âêôÂÊÔ"),
++            _ => ("uU", "üÜ"),
++        };
++        if typed == ' ' {
++            return match accent {
++                ACUTE => '´',
++                GRAVE => '`',
++                TILDE => '~',
++                CIRCUMFLEX => '^',
++                _ => '¨',
++            };
++        }
++        plain
++            .chars()
++            .position(|letter| letter == typed)
++            .and_then(|at| accented.chars().nth(at))
++            .unwrap_or(typed)
++    }
++
+     // TODO: AltGr, Numlock
+     pub fn get_char(&self, scancode: u8, shift: bool) -> char {
+         if let Some(c) = self.keymap_hash.get(&scancode) {
+--- a/drivers/inputd/src/main.rs
++++ b/drivers/inputd/src/main.rs
+@@ -432,7 +432,7 @@
+                     key => {
+                         let shift = self.lshift | self.rshift;
+                         let ev = self.active_keymap.get_char(key, shift);
+-                        key_event.character = ev;
++                        key_event.character = self.active_keymap.compose(ev, key_event.pressed);
+                         events.to_mut()[i] = key_event.to_event();
+                     }
+                 },
+@@ -707,7 +707,7 @@
+             // List available keymaps
+             "--keymaps" => {
+                 // TODO: configurable KeymapKind using files
+-                for key in ["dvorak", "us", "gb", "azerty", "bepo", "it"] {
++                for key in ["dvorak", "us", "gb", "azerty", "bepo", "it", "br"] {
+                     println!("{}", key);
+                 }
+             }

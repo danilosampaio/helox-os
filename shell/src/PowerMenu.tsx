@@ -1,9 +1,10 @@
-import { LogOut, Power, RotateCcw, type LucideIcon } from "lucide-react";
+import { Lock, LogOut, Power, RotateCcw, type LucideIcon } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { useState } from "react";
 
 import { errorText, t } from "./messages";
 import { bridge } from "./system";
+import { useVeil } from "./veil";
 
 type Deed = "logout" | "reboot" | "shutdown";
 const DEEDS: { deed: Deed; Icon: LucideIcon }[] = [
@@ -17,15 +18,19 @@ type Props = {
   prefix: "session" | "greeter";
   deeds?: readonly Deed[];
   side?: "top" | "bottom";
+  /** Locks the screen, where that can be done: on the desktop. */
+  onLock?: () => void;
 };
 
 /**
  * The menu for ending things: sign out, restart, shut down. Each asks to be chosen twice, since all of them
  * close what is open. The page cannot do any of it: it asks the bridge, which passes the order on.
  */
-export function PowerMenu({ prefix, deeds = ["logout", "reboot", "shutdown"], side = "bottom" }: Props) {
+export function PowerMenu({ prefix, deeds = ["logout", "reboot", "shutdown"], side = "bottom", onLock }: Props) {
   const [armed, setArmed] = useState<Deed | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  useVeil(open);
 
   const choose = (deed: Deed, event: Event) => {
     if (armed !== deed) {
@@ -39,7 +44,8 @@ export function PowerMenu({ prefix, deeds = ["logout", "reboot", "shutdown"], si
 
   return (
     <DropdownMenu.Root
-      onOpenChange={() => {
+      onOpenChange={(now) => {
+        setOpen(now);
         setArmed(null);
         setFailure(null);
       }}
@@ -58,6 +64,13 @@ export function PowerMenu({ prefix, deeds = ["logout", "reboot", "shutdown"], si
           sideOffset={8}
           className="hud-corners z-50 min-w-52 border border-primary/40 bg-card p-1 font-mono text-xs tracking-[0.14em] text-foreground uppercase shadow-[0_0_24px_-6px_var(--primary)]"
         >
+          {onLock && (
+            // Closes nothing, so it is not asked twice.
+            <DropdownMenu.Item onSelect={onLock} className="flex cursor-pointer items-center gap-2.5 px-2.5 py-2 outline-none data-[highlighted]:bg-primary/15">
+              <Lock aria-hidden className="size-4" />
+              {t.session.lock}
+            </DropdownMenu.Item>
+          )}
           {DEEDS.filter(({ deed }) => deeds.includes(deed)).map(({ deed, Icon }) => (
             <DropdownMenu.Item
               key={deed}

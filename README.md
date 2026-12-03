@@ -36,7 +36,7 @@ xdg-open dist/index.html
 ## Run it on Redox
 
 ```bash
-./build-image.sh        # needs podman; GTK, WebKit and the rest come prebuilt, only our two recipes are compiled
+./build-image.sh        # needs podman; WebKit and the rest come prebuilt; ours and the three packages we patch are compiled
 qemu-system-x86_64 -machine q35 -enable-kvm -cpu host -smp 4 -m 4096 \
   -bios /usr/share/edk2/ovmf/OVMF_CODE.fd -device qemu-xhci -vga std \
   -device e1000,netdev=net0 -netdev user,id=net0 \
@@ -44,9 +44,9 @@ qemu-system-x86_64 -machine q35 -enable-kvm -cpu host -smp 4 -m 4096 \
   -serial mon:stdio
 ```
 
-The sign-in screen is there a few seconds later: sign in as `user` (no password is set for it). The Files
-and Terminal apps work on Redox's own files through the bridge, as that user; the menu at the right of the
-top strip signs out, restarts or shuts down. The serial console takes `root` (password `password`); start
+The sign-in screen is there a few seconds later: sign in as `user` (no password is set for it; Settings
+gives it one). The apps work on Redox's own files through the bridge, as that user; the menu at the right
+of the top strip locks the screen, signs out, restarts or shuts down. The serial console takes `root` (password `password`); start
 `bash` there for a POSIX shell.
 
 To try a change to the shell without building the image again, serve `shell/dist` packed as a tar from the
@@ -57,6 +57,31 @@ curl -s -o /tmp/webdesk.tar http://10.0.2.2:8765/webdesk.tar
 cd /usr/share/webdesk && tar xf /tmp/webdesk.tar
 kill <pid of /usr/bin/webdesk-view>      # the session starts it again with the new files
 ```
+
+## Start a real machine from a USB stick
+
+```bash
+./build-image.sh live     # also makes redox/build/x86_64/my-webdesk/redox-live.iso (2 GB)
+lsblk -o NAME,SIZE,MODEL,TRAN,MOUNTPOINTS      # find the stick: TRAN says usb. Everything on it is lost.
+sudo dd if=redox/build/x86_64/my-webdesk/redox-live.iso of=/dev/sdX bs=4M conv=fsync status=progress
+```
+
+The whole image is read into memory at start and the system runs from there: the stick is never written,
+nothing done in a session is kept, and the machine needs about 4 GB of memory or more (2 GB for the image,
+1.5 GB for a session). In a VM with the image as its only drive, a read-only USB stick, the sign-in screen
+is there about 25 s after power-on, and Terminal and Files open as from the disk image:
+
+```bash
+qemu-system-x86_64 -machine q35 -enable-kvm -cpu host -smp 1 -m 6144 \
+  -bios /usr/share/edk2/ovmf/OVMF_CODE.fd -device qemu-xhci -vga std \
+  -drive file=redox/build/x86_64/my-webdesk/redox-live.iso,format=raw,if=none,id=stick,readonly=on \
+  -device usb-storage,drive=stick,bootindex=0
+```
+
+It has not been started on a real machine yet. What to expect there is Redox's own hardware support:
+Secure Boot has to be off; the screen is the firmware's, at the resolution it reports; keyboards and
+pointers on USB or PS/2; wired network on a few Intel and Realtek cards and no Wi-Fi; and one processor
+in use, whatever the machine has (see the known problems).
 
 ## Run the desktop with the bridge on the host
 
@@ -69,8 +94,31 @@ xdg-open "file://$PWD/../shell/dist/index.html#token=dev"
 The Files and Terminal apps then work on the host's own files, as the user who started the bridge.
 
 `bridge/e2e.mjs` checks the bridge from end to end on the host: the token, files, a terminal that speaks
-first, job control, the session's requests, and (with `GREETER=1`) the sign-in mode. How to start the
-bridge for each is at the top of the file.
+first, job control, copying and removing folders, the session's requests, and with `LINES=1` the window
+program's two connections, with `GREETER=1` the sign-in mode, with `ROOT=path/to/webdesk-bridge` what
+goes through root (passwords, settings), the script playing root. How to start the bridge for each is at
+the top of the file.
+
+## What is on the desktop
+
+| | |
+|---|---|
+| Files | Folders and files of the person signed in: new folder, rename (F2), copy, cut and paste (Ctrl+C, X, V), delete (Del; a folder goes with what is in it, after asking), a preview of text files, and a double click opens a file in the editor |
+| Terminal | A shell on a pseudo-terminal, with job control; Ctrl+Shift+C and Ctrl+Shift+V copy and paste |
+| Text editor | Opens and saves text files (Ctrl+O, Ctrl+S, Save as); refuses files that are not text or are over 1 MB, and asks before writing over another file or dropping changes |
+| Web browser | Sites in a view of their own inside one of the desktop's windows (see below); address field that also searches, back, forward, reload |
+| Settings | Keyboard layout, language (Portuguese or English), time zone, and the password of the person signed in |
+| System monitor | Processor, memory and disk in use, how the first two went over the last two minutes, and the processes |
+| Pictures | Opens when a picture is double-clicked in Files; a click goes between the whole picture and its real size |
+| Meters | At the right of the top strip: processor, memory, disk and network, each a small drawing that opens into its figures; made of the same parts as the System monitor (`shell/src/meters.tsx`) |
+| Notices | Short messages at the top right, from the desktop or from an app (`shell.notify`), gone after a few seconds |
+| Screenshot | Print Screen or Ctrl+Alt+S: a picture of the whole screen, sites included, in the Pictures folder |
+| Sites as apps | The button at the right of the browser's address field keeps the open site as an app: it gets a place in the dock and the app list and a window of its own; the list is `~/.config/helox/webapps.json`, and the app list lets one go |
+| App list | Alt+Space or the mark at the left of the top strip: type part of a name, Enter opens it |
+| Shortcuts | Alt+Tab goes round the windows, Alt+F4 closes the one in front, Ctrl+Alt+T opens a terminal, Ctrl+Alt+L locks the screen, Ctrl+Alt+S takes a screenshot |
+| Locked screen | Everything stays open behind it; the password of the person signed in opens it |
+
+What is copied in one app can be pasted in another: the engine's own clipboard, which all the pages share.
 
 ## How apps reach the system
 
@@ -79,6 +127,21 @@ An app is a page in a frame and cannot reach the bridge. It asks the shell by `p
 from, checks the permissions listed for that app in `shell/src/apps.ts`, and only then passes the
 request to the bridge (`shell/src/broker.ts`). The token never leaves the shell: it arrives after
 the `#` of the address the session opens, and is removed from the address at once.
+
+Three requests are answered by the desktop itself: `app.open` (a file opened with another app: how Files
+hands a file to the editor), `window.title` (what the window's title bar says besides the app's name) and
+`shell.key` (one of the desktop's key combinations was pressed while the app had the keyboard; the code
+every app's page shares, `shell/src/apps/client.ts`, hands them over).
+
+**The web browser** is not a page in a frame. Most sites refuse to be framed, and a frame would put them in
+the desktop's own process. The desktop draws the browser's window, address field and buttons
+(`shell/src/Browser.tsx`), and the window program lays a WebKit view of its own over the desktop's page,
+exactly where the inside of that window is (`recipe/webdesk/webdesk-view.c`, "The pages of the web
+browser"). A site gets nothing of the desktop: no line to the bridge and no script of ours. Being over the
+page, a site hides whatever the desktop draws at the same place, so it is shown only while its window is
+the one in front and nothing of the desktop's own is open over the windows (the app list, the locked
+screen, a menu or a meter's panel: `shell/src/veil.ts`); while it is hidden its window shows the site's
+name. A name that cannot be looked up is asked for again, twice: about one lookup in eight fails on Redox. In an ordinary browser on the host a frame stands in, enough to work on the window.
 
 ## How the session works
 
@@ -89,10 +152,14 @@ the place of its login screen and launcher. That script is the only part that ru
    of its own, whose password is made up at each build). Beside it the bridge runs as root in its
    `--greeter` mode, where it reaches nothing but the check of a name and a password against Redox's user
    files, and the orders to restart or shut down. Root itself is refused. What is settled it prints, and ends.
-2. **Desktop.** `websession-user`, as whoever signed in: the bridge (`--control-fd 3`) and the window on
-   `index.html`. The desktop cannot sign itself out or shut the system down; the menu in its top strip
-   asks the bridge, which writes `logout`, `shutdown` or `reboot` on the line `websession` reads. At a
-   sign-out every process of that user is ended and the loop starts over.
+2. **Desktop.** `websession-user`, as whoever signed in: the bridge (`--control-fd 3 --answers-fd 4`) and
+   the window on `index.html`. What only root can do, the desktop asks the bridge for, and the bridge
+   writes it, a line at a time, on the line `websession` reads: `logout`, `shutdown`, `reboot`; `check
+   PASSWORD` (the locked screen) and `password OLD NEW`, each password as an `h` and the hexadecimal of its
+   bytes, which `websession` hands to `webdesk-bridge --verify` or `--set-password`; and `set keymap|
+   timezone|language VALUE`, which it looks at again before writing the file in `/etc/webdesk/`. The last
+   three kinds are answered, `ok` or `no`, on the bridge's other line. At a sign-out every process of that
+   user is ended and the loop starts over, reading the settings again.
 
 The window is `/usr/bin/webdesk-view` (`recipe/webdesk/webdesk-view.c`), with nothing but a WebKit view,
 kept on screen by `websession-window`, which starts it again if it exits. Orbital only owns the screen
@@ -122,14 +189,39 @@ In the VM the sign-in screen is there about five and a half seconds after power-
 ## What Redox made necessary
 
 - **The window** (see above): size before showing, move after, then full screen.
-- **The bridge never waits on its socket.** On Redox a read that waits holds back every write to the same
-  socket, even from another thread, and a socket cannot be told to give up a read after a while. The
-  connection takes what has arrived, waits ten milliseconds for its terminals, and repeats
-  (`bridge/src/connection.rs`).
-- **The shell and the bridge keep sending each other empty messages** (twenty a second from
-  `shell/src/bridge.ts`, fifty from `bridge/src/connection.rs`). WebKit on Redox notices late that something
-  arrived on a WebSocket; without them a terminal's output appears one keystroke late. They help and do
-  not cure (see the known problems).
+- **The clock of Redox's network stack is made to run** (`recipe/base/netstack-tcp-timing.patch`). It stood
+  still: the stack handed its TCP library the moment it had started as the time of every look, so nothing
+  that waits for a time ever happened, an acknowledgement that is held back for a moment least of all.
+  With the usual rule that a small piece is not sent while an earlier one is unacknowledged, the second
+  small piece on a connection waited until the other side had something to say. Seen from a page: answers
+  arriving one question late, a terminal one keystroke behind, apps taking 9 to 14 s to open. The patch
+  also turns that rule off for every connection, since programs cannot here (`TCP_NODELAY` is unknown to
+  Redox's C library) and the stack looks at its clock only every half second when nothing else stirs it.
+  After it: twenty questions over the bridge's connections answered in under a millisecond each, the
+  desktop there 2 s after signing in, Terminal and Files open 0.2 to 0.7 s after the click.
+- **The desktop's page speaks to the bridge through the window program**, not through a WebSocket of its
+  own: `webdesk-view` keeps two connections of lines to the bridge (requests up, answers and terminal output
+  down) and passes them to and from the top page only, so the pages of apps cannot reach the bridge at all.
+  In a browser on the host the page uses the WebSocket (`shell/src/bridge.ts` picks). That path still has
+  what was built against the late answers before their cause was found: it never waits on its socket and
+  both ends send empty messages. Not yet taken out, nor tried on Redox without them.
+- **The keyboard layout is set in two places from one name** (`/etc/webdesk/keymap`, `br` in this image):
+  Redox's input daemon, for what is typed outside the desktop, which got a Brazilian ABNT2 table with its
+  dead keys (`recipe/base/inputd-keymap-br.patch`); and GTK, which ignores the daemon's characters and
+  reads key numbers against the keyboard tables of X, where it had the American layout written in
+  (`recipe/gtk3/keyboard-layout.patch` makes it take `XKB_DEFAULT_LAYOUT`, which `websession` sets).
+- **The time zone travels in the page's address** (`/etc/webdesk/timezone`, then `tz=` after the `#`), and
+  the pages format times with it. Setting `TZ` for the session made WebKit's web process abort.
+- **`/etc/inputrc` tells bash to keep eight-bit characters**, or accented letters typed in the Terminal
+  were taken byte by byte as commands.
+- **GTK's hidden clipboard window is made before the desktop's window** (`webdesk-view.c`). Orbital gives
+  the keyboard to every new window, and GTK makes that one the first time anything is selected or copied:
+  the first accent typed after the desktop came up (its composition counts) took the keyboard away until
+  a click. For the same reason nothing of the engine's that is a window apart is used: its menu on the
+  right button and its hints (what a `title` shows when the pointer rests) are off, and Settings draws its
+  own lists, since a `select`'s list is such a window there, with a title bar and out of place.
+- **The language is a setting of the desktop**, passed to the pages in their address like the time zone:
+  the engine there always says English.
 - **The session runs as `user`, not root.** The system starts `websession` as root and it starts itself
   again through `webdesk-as` (`recipe/webdesk/webdesk-as.c`; Redox's `su` only gives an interactive shell).
   The whole script changes user, not only the programs it starts: a root parent is not told when a child
@@ -152,23 +244,27 @@ In the VM the sign-in screen is there about five and a half seconds after power-
 ## Changes we keep to Redox's own code
 
 Redox takes no contributions written with a language model, so what we fix in its code stays here, as
-patches applied when the image is built. Today that is two packages, `base` and `bootloader`, each with a
-folder in `recipe/`:
+patches applied when the image is built. Today that is four packages, `base`, `bootloader`, `gtk3` and
+`kernel`, each with a folder in `recipe/`:
 
 | File | What it does |
 |---|---|
-| `base/rev`, `bootloader/rev` | The revision of Redox's repository the patches are made for: the one the prebuilt package came from |
+| `base/rev`, `bootloader/rev`, `gtk3/rev`, `kernel/rev` | The revision of Redox's repository the patches are made for: the one the prebuilt package came from |
 | `bootloader/quiet-boot.patch` | The boot loader takes the screen's own resolution without showing its list, and paints the boot picture |
 | `fbbootlogd-splash.patch` | The boot log program shows a still picture instead of the log |
 | `procmgr-eintr.patch` | The process manager waits again when a signal interrupts it, instead of dying |
+| `netstack-tcp-timing.patch` | The network stack's clock runs, and TCP sends small pieces at once (see above) |
+| `inputd-keymap-br.patch` | A Brazilian ABNT2 layout for the input daemon, with dead keys, and the PS/2 driver passes on the key that layout has beside the right Shift |
+| `gtk3/keyboard-layout.patch` | GTK takes the keyboard layout from `XKB_DEFAULT_LAYOUT` instead of always the American one |
+| `kernel/one-processor.patch` | The kernel is built to use one processor, whatever the machine has (see the known problems) |
 | `xhcid-usb-input.patch` | The USB controller driver no longer loses an event that arrives before its reader is ready, nor trusts a wake-up that a fork can lose: USB keyboards and pointers keep working |
 
 `build-image.sh` pins each package to its `rev`, applies every `*.patch` of its folder in the order of
 their names, and throws the fetched source away when either changes. A new folder with a `rev` file is
-all it takes to change another of Redox's packages (they are looked for in `redox/recipes/core/`), plus
-marking it `"source"` in `config/my-webdesk.toml`. To move to a newer Redox: put the new revision in `rev`,
+all it takes to change another of Redox's packages (its recipe is looked for by name under
+`redox/recipes/`), plus marking it `"source"` in `config/my-webdesk.toml`. To move to a newer Redox: put the new revision in `rev`,
 run `git apply --check` for each patch against that revision, and mend the ones that no longer apply. The
-rest of Redox (kernel, C library, GTK, WebKit) comes prebuilt from Redox's package server, which serves
+rest of Redox (C library, Orbital, WebKit) comes prebuilt from Redox's package server, which serves
 only its latest build: a build of ours made on another day gets other versions of those.
 
 ## Known problems
@@ -180,29 +276,44 @@ only its latest build: a build of ours made on another day gets other versions o
   before the window goes full screen.
 - An account whose password was never set is entered with any password, as Redox's own login does; `user`
   is such an account in this image.
-- With more than one processor, processes sometimes hang right after being forked, before they run their
-  program, and stay so: the desktop does not come up or come back (black screen), or a shell stops
-  answering, until a reboot. `ps` shows the child with the parent's name and about 65 KB, and `kill -9`
-  says "No such process" for it. Measured with `vmtest/killview.sh` (kill the desktop's window, let the
-  session start it again, 25 rounds): with four processors a shell hung at about round 8 in both runs;
-  with one processor (`-smp 1`) all 25 rounds passed. A lead, not checked: the kernel keys a futex's
-  waiters by physical address, which a fork's copy-on-write changes, so a wake-up can be lost across a fork.
-  Until that is found, `-smp 1` is the way to a VM that stays up.
+- The system uses one processor only (`recipe/kernel/one-processor.patch` builds the kernel so). With more
+  than one, processes sometimes hang right after being forked, before they run their program, and stay
+  so: the desktop does not come up or come back (black screen), or a shell stops answering, until a
+  reboot. `ps` shows the child with the parent's name and about 65 KB, and `kill -9` says "No such
+  process" for it. Measured with `vmtest/killview.sh` (kill the desktop's window, let the session start it
+  again, 25 rounds) on a VM with four processors: with Redox's kernel a shell hung in every run, also after
+  the network stack's clock was mended; with the kernel built for one processor all 25 rounds passed,
+  with no hung process and the shell and the desktop answering afterwards. A lead, not checked: the
+  kernel keys a futex's waiters by physical address, which a fork's copy-on-write changes, so a wake-up
+  can be lost across a fork. To have all processors again, remove `recipe/kernel/` and the
+  `kernel = "source"` line.
 - Redox's process manager could die of an interrupted read (`panicked at src/procmgr.rs:102:40: failed to
   get next event: Interrupted system call` on the serial console, three times in one test run), after which
   nothing could start a process. `recipe/base/procmgr-eintr.patch` makes it wait again. The panic could not
   be provoked on purpose afterwards, with or without the patch, so the patch is backed by reading the code
   and not by a test; it does not cure the hangs above.
-- The bridge's answers reach the desktop late. TCP on the loopback address is not the cause (a Rust
-  program with blocking reads there took 0 to 12 ms per round trip); WebKit is what notices late that data
-  arrived. With the empty messages both ways, thirty questions asked one after another took 24 ms each (63
-  at worst), against one in three taking two to ten seconds without the bridge's; but an app's first
-  questions still often take two seconds each. By the page's own clock the Terminal's prompt is there 0.6
-  to 2.4 s after the click and the Files listing 2.7 to 5 s after, nearly all of it waiting for answers.
-  The way out is to stop using a socket that WebKit reads: questions and answers through the window program
-  (WebKit's own message channel to its embedder), with the bridge on a pipe. Not done.
-- Programs that wait on sockets with `poll` can hang: Python did, with a time-out set on a socket.
-  `vmtest`-style checks inside the guest are better written with plain blocking calls.
+- In a site of the web browser: a `select`'s list opens as a window apart, with a title bar and out of
+  place; there is no menu on the right button; nothing can be downloaded (what the engine cannot show is
+  dropped); and a notice that falls over the site is hidden by it.
+- No sound. With a sound card in the VM (`-device ich9-intel-hda -device hda-output`) Redox's sound service
+  comes up and pages say they are playing, but the recorded output of the VM is silence, also when a tone
+  is written straight to `/scheme/audio`; and the engine has no output plug-in for Redox's sound service.
+  Without a sound card the service aborts at start, which is the `audiod` fault in the boot log.
+- The memory the System monitor shows for each process is what Redox says it has set aside, which for the
+  engine's processes is more than the machine has.
+- The image cannot yet be installed to a disk from the desktop: the live image only runs from memory (see
+  "Start a real machine from a USB stick"). Redox's own `redox_installer_tui` takes a whole disk and
+  erases it; nothing on Redox can shrink another system's partition or tell the firmware of a new boot
+  entry.
+- The screen's resolution cannot be chosen: it is the one the boot loader takes from the screen itself.
+- Time zone, language and (for the pages) keyboard layout set in Settings hold from the next sign-in.
+- A window closed with unsaved text in the editor closes without asking.
+- Command-line programs show UTC: the image has no time zone files, so a zone's name means nothing to
+  them (`TZ="<-03>3" date` does work). Only the pages show local time.
+- Programs that wait on sockets with `poll` can hang: Python did, with a time-out set on a socket (seen
+  before the network stack's clock was mended, not tried since). A Python program that starts a thread
+  dies there ("missing address", illegal instruction). Checks inside the guest are better written with
+  plain blocking calls and one thread.
 - Starting a fourth or fifth copy of WebKit in a 4 GB guest runs it out of memory. Since the session is
   `user`'s, the kernel then kills the newest process (`OUT OF MEMORY! Killing PID` on the serial console)
   and the rest goes on. A second copy costs about 0.9 GB.

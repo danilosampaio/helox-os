@@ -1,6 +1,8 @@
 // What an app's page uses to ask the system for something. The request goes to the shell, which frames the
 // page and decides whether this app may do it; nothing here reaches the system by itself.
 
+import { shortcutOf } from "../shortcuts";
+
 type Pending = { resolve: (value: unknown) => void; reject: (error: { code: string; message: string }) => void };
 export type SystemEvent = { event: string; pty?: number; code?: number | null; data?: ArrayBuffer };
 
@@ -32,6 +34,20 @@ export function call<T = unknown>(method: string, params: object = {}): Promise<
     parent.postMessage({ webdesk: 1, id, method, params }, "*");
   });
 }
+
+// The desktop's own key combinations are its to answer, wherever the keyboard is: one pressed here is
+// handed over, before this page or anything in it sees the key.
+addEventListener(
+  "keydown",
+  (event) => {
+    const shortcut = shortcutOf(event);
+    if (!shortcut) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void call("shell.key", { shortcut }).catch(() => undefined);
+  },
+  true,
+);
 
 export function onSystemEvent(listener: (event: SystemEvent) => void) {
   listeners.add(listener);

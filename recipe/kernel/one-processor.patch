@@ -1,0 +1,17 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 8f2c6ab..be53fa4 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -84,8 +84,10 @@ sbi-rt = "0.0.3"
+ default = [
+     "acpi",
+     #"debugger",
+-    "multi_core",
+-    "numa",
++    # Off in this tree: with more than one processor, processes sometimes hang right after a fork.
++    # "numa" goes with it, since it turns "multi_core" on.
++    #"multi_core",
++    #"numa",
+     "serial_debug",
+     "self_modifying",
+     "x86_kvm_pv",

@@ -2,25 +2,32 @@ import type { Dispatch } from "react";
 
 import { cn } from "cn";
 
-import { locale } from "./messages";
+import { locale, t, timeZone } from "./messages";
 import { PowerMenu } from "./PowerMenu";
+import { SystemTray } from "./SystemTray";
 import { useNow } from "./now";
-import type { Action, WindowState } from "./windows";
+import { titleOf, type Action, type WindowState } from "./windows";
 
-type Props = { windows: readonly WindowState[]; active: WindowState | undefined; dispatch: Dispatch<Action> };
+type Props = { windows: readonly WindowState[]; active: WindowState | undefined; dispatch: Dispatch<Action>; onLauncher: () => void; onLock: () => void; onMonitor: () => void };
 
 /** The strip at the top: the desktop's mark, a tab for each open window, the date and time, and the way out. */
-export function Taskbar({ windows, active, dispatch }: Props) {
+export function Taskbar({ windows, active, dispatch, onLauncher, onLock, onMonitor }: Props) {
   const now = useNow();
   return (
     <header id="taskbar" className="relative z-10 flex h-9 flex-none items-center gap-3 border-b border-primary/40 bg-background px-3 font-mono text-xs tracking-[0.18em] uppercase shadow-[0_1px_14px_-2px_var(--primary)]">
-      <span className="hud-glow flex flex-none items-center gap-2 font-semibold text-primary">
+      <button
+        type="button"
+        aria-label={t.launcher}
+        title={`${t.launcher} (Alt+Space)`}
+        onClick={onLauncher}
+        className="hud-glow -mx-1.5 flex h-6 flex-none items-center gap-2 px-1.5 font-semibold tracking-[0.18em] text-primary uppercase outline-none hover:bg-primary/15 focus-visible:bg-primary/15"
+      >
         <svg aria-hidden viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5">
           <path d="M8 1.2 14 4.6v6.8L8 14.8 2 11.4V4.6Z" />
           <circle cx="8" cy="8" r="2" fill="currentColor" stroke="none" />
         </svg>
         Helox
-      </span>
+      </button>
       <div role="toolbar" className="running flex min-w-0 flex-1 gap-1.5 overflow-hidden">
         {windows.map((win) => (
           <button
@@ -34,16 +41,17 @@ export function Taskbar({ windows, active, dispatch }: Props) {
             // The tab of the window in front puts it away; any other brings its window to the front.
             onClick={() => dispatch({ type: win === active ? "minimize" : "focus", id: win.id })}
           >
-            {win.app.title}
+            {titleOf(win)}
           </button>
         ))}
       </div>
+      <SystemTray onMonitor={onMonitor} />
       <time dateTime={now.toISOString()} className="clock flex-none text-foreground tabular-nums">
-        {now.toLocaleDateString(locale, { day: "2-digit", month: "2-digit" })}
+        {now.toLocaleDateString(locale, { timeZone, day: "2-digit", month: "2-digit" })}
         <span className="mx-2 text-primary/60">//</span>
-        {now.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hour12: false })}
+        {now.toLocaleTimeString(locale, { timeZone, hour: "2-digit", minute: "2-digit", hour12: false })}
       </time>
-      <PowerMenu prefix="session" />
+      <PowerMenu prefix="session" onLock={onLock} />
     </header>
   );
 }

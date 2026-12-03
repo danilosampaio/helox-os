@@ -1,0 +1,39 @@
+--- a/netstack/src/scheme/mod.rs
++++ b/netstack/src/scheme/mod.rs
+@@ -237,7 +237,10 @@
+             let mut socket_set = self.socket_set.borrow_mut();
+ 
+             loop {
+-                let timestamp = Instant::from(self.timer);
++                // The time now, not the moment this began: smoltcp's conversion of a moment gives that moment's
++                // own time, not how long ago it was, so the stack's clock stood still and nothing that waits
++                // for a time (a delayed acknowledgement, a retransmission) ever happened.
++                let timestamp = Instant::from(::std::time::Instant::now());
+                 if iter_limit == 0 {
+                     break MIN_DURATION;
+                 }
+--- a/netstack/src/scheme/tcp.rs
++++ b/netstack/src/scheme/tcp.rs
+@@ -83,7 +83,11 @@
+         let tx_packets = vec![0; 0xffff];
+         let rx_buffer = TcpSocketBuffer::new(rx_packets);
+         let tx_buffer = TcpSocketBuffer::new(tx_packets);
+-        let socket = TcpSocket::new(rx_buffer, tx_buffer);
++        let mut socket = TcpSocket::new(rx_buffer, tx_buffer);
++        // Small pieces go out at once instead of waiting for what was sent before to be acknowledged:
++        // programs cannot ask for this themselves here (TCP_NODELAY is not known to relibc), and the wait
++        // can last until the stack's next look at the clock, up to half a second.
++        socket.set_nagle_enabled(false);
+ 
+         // TODO: claim port with ethernet ip address
+         if local_endpoint.port == 0 {
+@@ -232,7 +236,8 @@
+                     let tx_packets = vec![0; 0xffff];
+                     let rx_buffer = TcpSocketBuffer::new(rx_packets);
+                     let tx_buffer = TcpSocketBuffer::new(tx_packets);
+-                    let socket = TcpSocket::new(rx_buffer, tx_buffer);
++                    let mut socket = TcpSocket::new(rx_buffer, tx_buffer);
++                    socket.set_nagle_enabled(false);
+                     let new_socket_handle = socket_set.add(socket);
+                     {
+                         let tcp_socket = socket_set.get_mut::<TcpSocket>(new_socket_handle);

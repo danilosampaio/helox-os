@@ -1,5 +1,7 @@
 import { APPS, type App, type Permission } from "./apps";
 import { Bridge, type BridgeError } from "./bridge";
+import type { Shortcut } from "./shortcuts";
+import { notify } from "./notices";
 
 /** What each kind of request asks the app to be allowed; a method not listed here is refused to every app. */
 const REQUIRED: Record<string, Permission | "any"> = {
@@ -9,11 +11,22 @@ const REQUIRED: Record<string, Permission | "any"> = {
   "fs.write": "files",
   "fs.mkdir": "files",
   "fs.rename": "files",
+  "fs.copy": "files",
   "fs.remove": "files",
   "pty.open": "terminal",
   "pty.write": "terminal",
   "pty.resize": "terminal",
   "pty.close": "terminal",
+  // Answered by the desktop itself, not by the system.
+  "app.open": "files",
+  "window.title": "any",
+  "shell.key": "any",
+  "shell.notify": "any",
+  "sys.stats": "system",
+  "fs.bytes": "files",
+  "settings.get": "settings",
+  "settings.set": "settings",
+  "session.password": "settings",
 };
 
 type AppMessage = { webdesk?: number; id?: number; method?: string; params?: { pty?: number } & Record<string, unknown> };
@@ -27,6 +40,12 @@ const DENIED: BridgeError = { code: "denied", message: "this app is not allowed 
 export class Broker {
   /** The page that opened each terminal: only it may write to it, and its output goes only there. */
   private terminals = new Map<number, Window>();
+  /** An app asks for a file to be opened with another app. */
+  onOpen: (app: string, path: string | undefined) => void = () => undefined;
+  /** A page says what its window holds, to be shown in the window's title. */
+  onTitle: (page: Window, title: string) => void = () => undefined;
+  /** One of the desktop's key combinations was pressed while an app's page had the keyboard. */
+  onShortcut: (shortcut: Shortcut) => void = () => undefined;
 
   constructor(private readonly bridge: Bridge) {
     addEventListener("message", (event) => void this.onMessage(event));
@@ -61,6 +80,24 @@ export class Broker {
     const params = message.params ?? {};
     const ownsTerminal = !message.method.startsWith("pty.") || message.method === "pty.open" || this.terminals.get(params.pty ?? -1) === page;
     if (!allowed || !ownsTerminal) return reply({ error: DENIED });
+
+    if (message.method === "app.open") {
+      this.onOpen(String(params.app), typeof params.path === "string" ? params.path : undefined);
+      return reply({ result: null });
+    }
+    if (message.method === "shell.key") {
+      this.onShortcut(String(params.shortcut) as Shortcut);
+      return reply({ result: null });
+    }
+    if (message.method === "shell.notify") {
+      // Said to come from the app, so that no page can pass for the desktop.
+      notify(`${app.title}: ${String(params.text ?? "")}`);
+      return reply({ result: null });
+    }
+    if (message.method === "window.title") {
+      this.onTitle(page, String(params.title ?? "").slice(0, 80));
+      return reply({ result: null });
+    }
 
     try {
       const result = await this.bridge.call<{ pty?: number } | null>(message.method, params);
