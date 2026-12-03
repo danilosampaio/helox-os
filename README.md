@@ -11,6 +11,7 @@ Inside the code the desktop is still called by its working name, "webdesk" (`web
 | `shell/` | The web desktop: a strip at the top with a tab for each window, a dock at the bottom whose icons float over a digital fabric, windows, and a few sample apps, all in a head-up-display look (cyan light in the dark). React, Tailwind, shadcn/ui components and Lucide icons, the same base as the Andarilho app, bundled into one script and one stylesheet (no server, no Next.js). `npm run build` writes `shell/dist/` |
 | `bridge/` | The service bridge, in Rust: a small program beside the desktop that reaches the system for it (files, terminals, the machine's figures) over connections on the loopback address, behind a token made at each start |
 | `recipe/`, `config/` | The Redox cookbook recipes (the desktop's window in C, the bridge), our patches to Redox's own packages (`recipe/base/`, `bootloader/`, `gtk3/`, `kernel/`) and the image configuration; `build-image.sh` copies them into `redox/` and builds the image |
+| `installer/` | `helox-install`, in Rust: puts the running system on a disk beside what is already there (a partition of its own and its boot loader in the EFI partition). Runs on Redox for real and on Linux against an image file for checking |
 | `vmtest/` | For trying an image without a window: `boot.sh` starts a headless VM on a throwaway copy of the built image and signs in on its serial console, `ser.sh 'command'` runs a line there, `qmp.py shot NAME` / `click X Y` / `text '...'` / `key ret` take a screenshot and drive the mouse and keyboard (the default PS/2 keyboard and the "vmmouse" pointer; add `-device usb-kbd -device usb-tablet` to `start.sh` for USB ones), `killview.sh` kills the desktop's window again and again to see whether the system survives |
 | `stage0/` | Probe page, the small server that hands files to the guest, and the measurements (`RESULTS.md`) |
 | `images/` | Redox disk images from stage 0 and 1: `redox_demo.img` is the official demo image; `redox_web.img` is that image changed by hand to boot into the web desktop (WebKit's MiniBrowser, no bridge) |
@@ -210,30 +211,136 @@ cd /usr/share/webdesk && tar xf /tmp/webdesk.tar
 kill <pid of /usr/bin/webdesk-view>      # the session starts it again with the new files
 ```
 
-## Start a real machine from a USB stick
+## Put Helox on a USB stick and start a real machine from it
 
-```bash
-./build-image.sh live     # also makes redox/build/x86_64/my-webdesk/redox-live.iso (2 GB)
-lsblk -o NAME,SIZE,MODEL,TRAN,MOUNTPOINTS      # find the stick: TRAN says usb. Everything on it is lost.
-sudo dd if=redox/build/x86_64/my-webdesk/redox-live.iso of=/dev/sdX bs=4M conv=fsync status=progress
-```
+Starting a machine from the stick changes nothing on it: the whole system is read into memory and runs
+from there, the stick itself is never written, and no disk of the machine is touched unless the Install
+app is used (next section). Nothing done in such a session is kept.
 
-The whole image is read into memory at start and the system runs from there: the stick is never written,
-nothing done in a session is kept, and the machine needs about 4 GB of memory or more (2 GB for the image,
-1.5 GB for a session). In a VM with the image as its only drive, a read-only USB stick, the sign-in screen
-is there about 25 s after power-on, and Terminal and Files open as from the disk image:
+What the machine needs: UEFI firmware with Secure Boot off (`mokutil --sb-state` on Linux tells), about
+4 GB of memory or more (2 GB for the image, 1.5 GB for a session), and a stick of 2 GB or more, **whose
+contents are lost**.
 
-```bash
-qemu-system-x86_64 -machine q35 -enable-kvm -cpu host -smp 1 -m 6144 \
-  -bios /usr/share/edk2/ovmf/OVMF_CODE.fd -device qemu-xhci -vga std \
-  -drive file=redox/build/x86_64/my-webdesk/redox-live.iso,format=raw,if=none,id=stick,readonly=on \
-  -device usb-storage,drive=stick,bootindex=0
-```
+1. **Build the image.** It is `redox/build/x86_64/my-webdesk/redox-live.iso`, 2 GB.
 
-It has not been started on a real machine yet. What to expect there is Redox's own hardware support:
-Secure Boot has to be off; the screen is the firmware's, at the resolution it reports; keyboards and
-pointers on USB or PS/2; wired network on a few Intel and Realtek cards and no Wi-Fi; and one processor
-in use, whatever the machine has (see the known problems).
+   ```bash
+   ./build-image.sh live
+   ```
+
+2. **Find the stick.** Plug it in and list the disks, one line each. The stick is the one with `usb` under
+   TRAN and `1` under RM, of the size you expect; its name is in the first column (`sda`, `sdb`, ...). Be
+   sure of it: the next step erases whatever disk is named.
+
+   ```bash
+   lsblk -d -o NAME,SIZE,TRAN,RM,MODEL
+   ```
+
+   Then see whether anything of the stick is mounted, with its name in the place of `sdX`. A path under
+   MOUNTPOINTS means it is: unmount it first, with `sudo umount /dev/sdX*`.
+
+   ```bash
+   lsblk -o NAME,SIZE,MOUNTPOINTS /dev/sdX
+   ```
+
+3. **Write the image to it**, with the stick's name in the place of `sdX` (the whole disk, `sdX`, not a
+   partition like `sdX1`). It takes a few minutes and ends by itself.
+
+   ```bash
+   sudo dd if=redox/build/x86_64/my-webdesk/redox-live.iso of=/dev/sdX bs=4M conv=fsync status=progress
+   ```
+
+4. **Check what was written.** This reads the stick back and compares it with the image; it prints
+   `written correctly` when they are the same.
+
+   ```bash
+   sudo cmp -n "$(stat -c %s redox/build/x86_64/my-webdesk/redox-live.iso)" \
+     redox/build/x86_64/my-webdesk/redox-live.iso /dev/sdX && echo "written correctly"
+   ```
+
+   To see the stick start before restarting anything, a VM can be started from it. The first line lets
+   your user read the stick (until it is unplugged); the VM is given it read-only.
+
+   ```bash
+   sudo setfacl -m "u:${USER}:r" /dev/sdX
+   qemu-system-x86_64 -machine q35 -enable-kvm -cpu host -m 6144 \
+     -bios /usr/share/edk2/ovmf/OVMF_CODE.fd -device qemu-xhci -device usb-tablet -vga std \
+     -device e1000,netdev=net0 -netdev user,id=net0 \
+     -drive file=/dev/sdX,format=raw,if=none,id=stick,readonly=on \
+     -device usb-storage,drive=stick,bootindex=0
+   ```
+
+   The same command with the image's path in the place of `/dev/sdX` (and without the first line) starts
+   the image itself as if it were a stick.
+
+5. **Start the machine from the stick.** Restart with the stick in, and at power-on press the key of the
+   firmware's boot menu (often F12, F10, F8 or Esc; F2 or Del open the setup, where the boot order is)
+   and choose the stick, listed by its maker's name or as "UEFI: USB".
+
+6. **What should be seen:** a few lines of the boot loader's text for a moment, then rings of light on a
+   dark ground while the system loads, with a thin line under them that fills as the stick is read (2 GB:
+   from half a minute to a few minutes), then the sign-in screen with a clock. Sign in as `user` with no password. The desktop has a strip at the top and a dock at the
+   bottom; the session menu at the top right shuts the machine down.
+
+It has been done in a VM only, with the image as a read-only USB stick and no other disk (sign-in screen
+about 20 s after power-on). On a real machine it is Redox's own hardware support that decides, and these
+are the things worth noting when trying one:
+
+| Check | If it fails |
+|---|---|
+| The rings appear after choosing the stick | The firmware did not start the boot loader: Secure Boot on, or the machine starts by BIOS, not UEFI |
+| The sign-in screen appears | The system did not come up: note what is on screen and how long it was left |
+| The keyboard types and the pointer moves | Redox has drivers for USB and PS/2 input; a laptop's touchpad on I2C has none |
+| The top strip shows a network address (the last meter) | Wired network on a few Intel and Realtek cards only; no Wi-Fi |
+| The Install app lists the machine's disk | NVMe and SATA (AHCI) disks are known to Redox; a disk it does not list cannot be installed to |
+| Programs open and the Terminal answers | One processor is in use, whatever the machine has (see the known problems) |
+
+To use the stick for something else afterwards, give it a new partition table and file system with the
+system's disk tool (on Fedora, "Disks": Format Disk).
+
+## Install Helox beside another system
+
+A session started from the stick has one more app, **Install Helox**. It copies the running system to a
+disk of the machine and leaves everything else on that disk as it was.
+
+What it needs:
+
+- **A machine that starts by UEFI**, and a disk with a GPT partition table and an EFI partition, which is
+  what any system installed on such a machine has made. A machine that starts by BIOS has no place to add
+  a second system without changing the first one's boot loader, and is not handled.
+- **Free space on the disk, 3 GB at least, that belongs to no partition**, or a partition that may be
+  erased. Helox cannot shrink another system's partition: nothing on Redox knows how to resize ext4, btrfs
+  or NTFS. The space has to be freed beforehand, from the other system or with a tool such as GParted.
+  Shrinking a partition is the one risky step of the whole thing, and it is not done by us: have a copy
+  of what matters before doing it.
+
+The steps:
+
+1. Start from the stick, sign in, open the app list (Alt+Space) and choose **Install Helox**.
+2. The app lists each disk with its partitions, what each holds, and its free stretches. Choose **Install
+   here** on a free stretch and say how many gigabytes Helox gets, or **Use this partition** on one that
+   may be erased (it asks to be told so). USB disks are listed and not offered.
+3. **Install**. A partition is made in the free space, the system is copied into it, and Helox's boot
+   loader is put in the disk's EFI partition as `\EFI\helox\bootx64.efi`, beside the others. It takes
+   under a minute on an SSD.
+4. **Restart with the stick still in**, and start from the stick once more. At that start Helox's boot
+   loader finds the loader that was installed and adds a boot entry named "Helox" to the firmware, at the
+   end of its list. (Redox itself cannot reach the firmware's settings; its boot loader can.)
+5. Shut down, take the stick out, turn the machine on. **The system that was there starts as before.**
+   To start Helox, open the firmware's boot menu at power-on and choose "Helox".
+
+What is written, and nothing else: the partition table (one entry added, when a partition is made), the
+new partition, and one new file in the EFI partition. `installer/` is the program (`helox-install`); the
+session's root script runs it when the app asks. It also runs on Linux against an image file, which is how
+it is checked: on a test disk with another system's boot files, two ext4 partitions with files and free
+space, after an installation made from the app in a VM, every byte outside those three places was the
+same as before, both ext4 file systems were sound with their files unchanged, the other system's loader
+was identical, and the machine then started Helox from the firmware's "Helox" entry without the stick.
+
+It has not been used on a real machine. Firmware differs between makers in how it keeps boot entries;
+if "Helox" does not show in the boot menu after step 4, the firmware's own "boot from file" (in its setup
+or boot menu) can start `\EFI\helox\bootx64.efi` directly. To remove Helox again: delete its partition
+and the `EFI/helox` folder of the EFI partition from the other system, and the "Helox" entry with
+`efibootmgr` (`sudo efibootmgr` lists the entries, `sudo efibootmgr -b NNNN -B` deletes one).
 
 ## Run the desktop with the bridge on the host
 
@@ -309,8 +416,10 @@ the place of its login screen and launcher. That script is the only part that ru
    writes it, a line at a time, on the line `websession` reads: `logout`, `shutdown`, `reboot`; `check
    PASSWORD` (the locked screen) and `password OLD NEW`, each password as an `h` and the hexadecimal of its
    bytes, which `websession` hands to `webdesk-bridge --verify` or `--set-password`; and `set keymap|
-   timezone|language VALUE`, which it looks at again before writing the file in `/etc/webdesk/`. The last
-   three kinds are answered, `ok` or `no`, on the bridge's other line. At a sign-out every process of that
+   timezone|language VALUE`, which it looks at again before writing the file in `/etc/webdesk/`; and
+   `install list` and `install start DISK free FIRST SECTORS` (or `partition NUMBER`), for which it runs
+   `helox-install`, leaving the list of disks and the installer's progress in files the bridge reads.
+   All but the first three are answered, `ok` or `no`, on the bridge's other line. At a sign-out every process of that
    user is ended and the loop starts over, reading the settings again.
 
 The window is `/usr/bin/webdesk-view` (`recipe/webdesk/webdesk-view.c`), with nothing but a WebKit view,
@@ -325,11 +434,13 @@ screen keeps the place it had.
 
 ## From power-on to the sign-in screen
 
-No text is shown, and nothing is asked. One picture (the backdrop's rings on its dark ground) is drawn in
-three places, each taking over from the one before:
+Nothing is asked, and the only text is the boot loader's first lines, there for the moment it takes to
+find the system. One picture (the backdrop's rings on its dark ground) is drawn in three places, each
+taking over from the one before:
 
-- the boot loader, which also no longer stops at its list of resolutions when the screen says its own
-  (`recipe/bootloader/quiet-boot.patch`);
+- the boot loader, which also no longer stops at its list of resolutions when the screen says its own. It
+  draws the picture before it reads anything long, and from a stick, where it copies the whole system to
+  memory, a thin line under the rings fills as the copy goes (`recipe/bootloader/quiet-boot.patch`);
 - Redox's boot log program, `fbbootlogd`, in the place of the log, which still goes to the serial console
   (`recipe/base/fbbootlogd-splash.patch`);
 - `webdesk-splash`, a window that stays at the back for as long as the system is up, so that the moments
@@ -402,6 +513,7 @@ patches applied when the image is built. Today that is four packages, `base`, `b
 | File | What it does |
 |---|---|
 | `base/rev`, `bootloader/rev`, `gtk3/rev`, `kernel/rev` | The revision of Redox's repository the patches are made for: the one the prebuilt package came from |
+| `bootloader/boot-entry.patch` | The boot loader, when it finds a Helox installed on a disk of the machine with no boot entry for it, adds one to the firmware (see "Install Helox beside another system") |
 | `bootloader/quiet-boot.patch` | The boot loader takes the screen's own resolution without showing its list, and paints the boot picture |
 | `fbbootlogd-splash.patch` | The boot log program shows a still picture instead of the log |
 | `procmgr-eintr.patch` | The process manager waits again when a signal interrupts it, instead of dying |
@@ -498,10 +610,9 @@ cd redox && { find recipes -path '*/target/x86_64-unknown-redox/source*' \( -nam
   Without a sound card the service aborts at start, which is the `audiod` fault in the boot log.
 - The memory the System monitor shows for each process is what Redox says it has set aside, which for the
   engine's processes is more than the machine has.
-- The image cannot yet be installed to a disk from the desktop: the live image only runs from memory (see
-  "Start a real machine from a USB stick"). Redox's own `redox_installer_tui` takes a whole disk and
-  erases it; nothing on Redox can shrink another system's partition or tell the firmware of a new boot
-  entry.
+- Installing has only been done in a VM (see "Install Helox beside another system"): not on a real
+  machine, not on a machine that starts by BIOS, and never by shrinking another system's partition, which
+  nothing on Redox can do.
 - The screen's resolution cannot be chosen: it is the one the boot loader takes from the screen itself.
 - Time zone, language and (for the pages) keyboard layout set in Settings hold from the next sign-in.
 - A window closed with unsaved text in the editor closes without asking.
