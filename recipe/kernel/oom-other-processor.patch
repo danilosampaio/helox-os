@@ -1,0 +1,38 @@
+diff --git a/src/memory/mod.rs b/src/memory/mod.rs
+index f99eff0..bf3a439 100644
+--- a/src/memory/mod.rs
++++ b/src/memory/mod.rs
+@@ -1438,11 +1438,31 @@ pub fn page_fault_handler(
+                         drop(ctx_guard);
+                         crate::syscall::exit_this_context(None, &mut token);
+                         unreachable!();
+-                    } else {
++                    } else if !ctx_guard.running {
++                        // It runs nowhere: it is ended from here, and what it held is free when that
++                        // returns. Until then no processor may pick it up, which a runnable context
++                        // could be between this lock and the next.
+                         ctx_guard.being_sigkilled = true;
+-                        ctx_guard.status = context::Status::Runnable;
++                        ctx_guard.status = context::Status::HardBlocked {
++                            reason: context::context::HardBlockedReason::Stopped,
++                        };
+                         drop(ctx_guard);
+                         crate::syscall::exit_context(None, &mut token, ctx_lock);
++                    } else {
++                        // It is running on another processor, and a running context cannot be taken
++                        // apart from outside (doing so was the panic `assertion failed:
++                        // !self.running`). It is marked instead, and ends itself where its next system
++                        // call or its time slice ends; this waits for that, a moment, and then goes
++                        // round again, to find the memory free or to look for another to end.
++                        ctx_guard.being_sigkilled = true;
++                        drop(ctx_guard);
++                        let until = crate::time::monotonic(&mut token) + 100_000_000;
++                        while !ctx_lock.read(token.token()).status.is_dead()
++                            && crate::time::monotonic(&mut token) < until
++                        {
++                            crate::percpu::PercpuBlock::current().maybe_handle_tlb_shootdown();
++                            core::hint::spin_loop();
++                        }
+                     }
+                 }
+                 Err(PfError::Segv | PfError::RecursionLimitExceeded) => break,

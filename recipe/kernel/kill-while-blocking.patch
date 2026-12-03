@@ -1,0 +1,28 @@
+diff --git a/src/context/context.rs b/src/context/context.rs
+index ab062c0..f08a023 100644
+--- a/src/context/context.rs
++++ b/src/context/context.rs
+@@ -274,6 +274,23 @@ impl Context {
+ 
+     /// Block the context, and return true if it was runnable before being blocked
+     pub fn block(&mut self, reason: &'static str) -> bool {
++        // A context that is to be killed does not go to sleep. Whoever kills it sets the mark and makes
++        // it runnable, once; the mark is acted on where a system call ends, from a copy each processor
++        // takes when it switches to a context. A context marked by another processor while it runs has
++        // no such copy: caught between blocking and switching away, it found itself runnable, went on
++        // as if woken, came back to wait again, and then slept for good, with nobody left to wake it.
++        // Its process never finished ending. Here the mark is seen again: the context stays runnable,
++        // and, when it is the one running on this processor, the copy is made true, so that the system
++        // call it is in ends it.
++        if self.being_sigkilled {
++            if self.running && self.cpu_id == Some(crate::cpu_id()) {
++                PercpuBlock::current()
++                    .switch_internals
++                    .being_sigkilled
++                    .set(true);
++            }
++            return false;
++        }
+         if self.status.is_runnable() {
+             self.status = Status::Blocked;
+             self.status_reason = reason;

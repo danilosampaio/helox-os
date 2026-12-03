@@ -1,0 +1,40 @@
+--- a/src/syscall/futex.rs
++++ b/src/syscall/futex.rs
+@@ -128,8 +128,35 @@
+         addr_space_guard
+     };
+ 
+-    let target_physaddr = validate_and_translate_virt(&addr_space_guard, target_virtaddr)
+-        .ok_or(Error::new(EFAULT))?;
++    // A wake at an address that is no longer mapped wakes whoever waits there, which is nobody, and is
++    // no error. Redox's C library does just that when a thread ends: it marks its result as ready and
++    // then wakes whoever joins it, through a word in the thread's own control block; a joiner that was
++    // not yet asleep sees the mark and unmaps the block before the wake is made. The error this used
++    // to answer made the ending thread abort, with the block it needed for that already gone.
++    let target_physaddr = match validate_and_translate_virt(&addr_space_guard, target_virtaddr) {
++        Some(physaddr) => physaddr,
++        None if op == FUTEX_WAKE => {
++            drop(addr_space_guard);
++            let key = FutexKey::Private {
++                space: Arc::as_ptr(&current_addrsp) as usize,
++                addr,
++            };
++            let mut futexes_map = FUTEXES.lock(token.token());
++            let (futexes_map, mut token) = futexes_map.token_split();
++            let mut woken = 0;
++            if let Some(waiting) = futexes_map.remove(&key) {
++                for entry in waiting {
++                    if let Some(ctx) = entry.context_lock.upgrade()
++                        && unblock_context(&ctx, &mut token.token().downgrade())
++                    {
++                        woken += 1;
++                    }
++                }
++            }
++            return Ok(woken);
++        }
++        None => return Err(Error::new(EFAULT)),
++    };
+     // `needs_correction` is exactly "this page is the address space's own".
+     let key = if needs_correction {
+         FutexKey::Private {
