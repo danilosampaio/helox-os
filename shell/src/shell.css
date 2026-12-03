@@ -1,0 +1,159 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* Theme: one look, a head-up display in the dark. Cyan light on near-black blue, orange where something
+   is about to be lost or closed. The names of the tokens are the ones the shadcn/ui components expect. */
+:root {
+  color-scheme: dark;
+  --background: #030b12;
+  --foreground: #d7f9ff;
+  --card: #051620;
+  --card-foreground: #d7f9ff;
+  --popover: #051620;
+  --popover-foreground: #d7f9ff;
+  --primary: #22e3ff;
+  --primary-foreground: #00141a;
+  --brand: #22e3ff;
+  --secondary: #0b2733;
+  --secondary-foreground: #c9f6ff;
+  --muted: #0a202b;
+  --muted-foreground: #6fb3c4;
+  --accent: #0d2f3d;
+  --accent-foreground: #d7f9ff;
+  --destructive: #ff8a2a;
+  --border: rgb(34 227 255 / 22%);
+  --input: rgb(34 227 255 / 30%);
+  --ring: #22e3ff;
+  --radius: 0.125rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: system-ui, "DejaVu Sans", "FreeSans", sans-serif;
+  --font-mono: "Intel One Mono", "DejaVu Sans Mono", monospace;
+  --font-heading: system-ui, "DejaVu Sans", "FreeSans", sans-serif;
+  --color-brand: var(--brand);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  button:not(:disabled), [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  html {
+    @apply font-sans;
+  }
+}
+
+/* The desktop fills the screen and never scrolls: what moves are the windows inside it. */
+html, body, #root {
+  height: 100%;
+}
+body {
+  overflow: hidden;
+}
+
+/* Thin scroll bars in the colour of the light. */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(34 227 255 / 35%);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* The wall behind everything: a faint grid, lit from the middle and dark at the edges. */
+.hud-wall {
+  background:
+    radial-gradient(ellipse at 50% 42%, rgb(34 227 255 / 10%), transparent 55%),
+    radial-gradient(ellipse at 50% 50%, transparent 55%, rgb(0 0 0 / 55%)),
+    linear-gradient(rgb(34 227 255 / 5%) 1px, transparent 1px) 0 0 / 48px 48px,
+    linear-gradient(90deg, rgb(34 227 255 / 5%) 1px, transparent 1px) 0 0 / 48px 48px,
+    #01060b;
+}
+
+/* Brackets of light on two opposite corners of a panel. */
+.hud-corners::before,
+.hud-corners::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--primary);
+  pointer-events: none;
+}
+.hud-corners::before {
+  top: -1px;
+  left: -1px;
+  border-right: 0;
+  border-bottom: 0;
+}
+.hud-corners::after {
+  right: -1px;
+  bottom: -1px;
+  border-top: 0;
+  border-left: 0;
+}
+
+.hud-glow {
+  text-shadow: 0 0 12px rgb(34 227 255 / 65%);
+}
+
+/* The rings turn in small steps, a few times a second: the engine on Redox paints without a graphics card,
+   and a ring that crept along at every frame would have it paint the whole ornament sixty times a second. */
+@keyframes hud-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.hud-turn,
+.hud-turn-back {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hud-turn 160s steps(1280) infinite;
+}
+.hud-turn-back {
+  animation-duration: 110s;
+  animation-timing-function: steps(880);
+  animation-direction: reverse;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hud-turn,
+  .hud-turn-back {
+    animation: none;
+  }
+}

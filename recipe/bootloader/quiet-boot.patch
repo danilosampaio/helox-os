@@ -1,0 +1,70 @@
+diff --git a/src/main.rs b/src/main.rs
+index 28d1e24..de17556 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -163,8 +163,10 @@ fn select_mode(
+         print!(", best resolution: {}x{}", best_width, best_height);
+         for (mode, _text) in modes.iter() {
+             if mode.width == best_width && mode.height == best_height {
+-                selected = mode.id;
+-                break;
++                // In this tree the screen's own resolution is taken without asking: the list below, which
++                // waits for a key however long it takes, is only shown when the screen does not say.
++                println!();
++                return Some(*mode);
+             }
+         }
+     }
+@@ -292,6 +294,43 @@ fn select_mode(
+     mode_opt
+ }
+ 
++/// A still picture for the time from here until the system shows its own: the rings of the desktop's
++/// backdrop, in its colours, on its dark ground. Drawn with whole numbers only.
++#[cfg(target_os = "uefi")]
++fn splash(mode: &OsVideoMode) {
++    const GROUND: u32 = 0x0001_060B;
++    const LIGHT: u32 = 0x0022_E3FF;
++    const DIM: u32 = 0x000C_4A58;
++    // Each ring: its outer radius and its thickness, in pixels, and its colour.
++    const RINGS: [(i64, i64, u32); 4] = [(96, 4, LIGHT), (78, 1, DIM), (62, 7, DIM), (40, 2, LIGHT)];
++
++    let (stride, width, height) = (mode.stride as usize, mode.width as usize, mode.height as usize);
++    if mode.base == 0 || stride < width {
++        return;
++    }
++    // SAFETY: the mode just set says the screen's memory starts at `base` and holds `height` rows of
++    // `stride` pixels of four bytes each.
++    let pixels = unsafe { slice::from_raw_parts_mut(mode.base as *mut u32, stride * height) };
++    for row in pixels.chunks_mut(stride) {
++        row[..width].fill(GROUND);
++    }
++    let (centre_x, centre_y) = (width as i64 / 2, height as i64 / 2);
++    for y in cmp::max(centre_y - 100, 0)..cmp::min(centre_y + 100, height as i64) {
++        for x in cmp::max(centre_x - 100, 0)..cmp::min(centre_x + 100, width as i64) {
++            let (dx, dy) = (x - centre_x, y - centre_y);
++            let far = dx * dx + dy * dy;
++            let colour = RINGS
++                .iter()
++                .find(|(outer, thick, _)| far <= outer * outer && far >= (outer - thick) * (outer - thick))
++                .map(|(_, _, colour)| *colour)
++                .or(if far <= 36 { Some(LIGHT) } else { None });
++            if let Some(colour) = colour {
++                pixels[y as usize * stride + x as usize] = colour;
++            }
++        }
++    }
++}
++
+ fn redoxfs<O: Os>(os: &O) -> (redoxfs::FileSystem<O::D>, Option<&'static [u8]>) {
+     let attempts = 10;
+     for attempt in 0..=attempts {
+@@ -600,6 +639,8 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
+     for (output_i, mode_opt) in mode_opts.iter_mut().enumerate() {
+         if let Some(mode) = mode_opt {
+             os.set_video_mode(output_i, mode);
++            #[cfg(target_os = "uefi")]
++            splash(mode);
+         }
+     }
+ 

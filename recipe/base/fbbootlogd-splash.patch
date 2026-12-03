@@ -1,0 +1,109 @@
+--- a/drivers/graphics/console-draw/src/lib.rs
++++ b/drivers/graphics/console-draw/src/lib.rs
+@@ -176,6 +176,17 @@
+         damage
+     }
+ 
++    /// Hands the whole picture of the first display to `paint`, as rows of `stride` pixels of which
++    /// `width` by `height` are seen, and shows what it painted on every display.
++    pub fn paint(&mut self, paint: impl FnOnce(&mut [u32], usize, usize, usize)) -> io::Result<()> {
++        let damage = self.with_console_map(|map| {
++            // SAFETY: the map points at the shadow buffer of the first display, alive for this call.
++            paint(unsafe { &mut *map.offscreen }, map.stride, map.width, map.height);
++            ClipRect::new(0, 0, map.width as u16, map.height as u16)
++        });
++        self.dirty_fb(damage)
++    }
++
+     fn dirty_fb(&mut self, damage: ClipRect) -> io::Result<()> {
+         for (_crtc, fb, buffer) in &mut self.displays {
+             buffer.sync_rect(
+--- a/drivers/graphics/fbbootlogd/src/main.rs
++++ b/drivers/graphics/fbbootlogd/src/main.rs
+@@ -1,9 +1,9 @@
+-//! Fbbootlogd renders the boot log and presents it on VT1.
++//! Fbbootlogd presents the screen of VT1 while the system starts.
+ //!
+-//! In the future it could display a boot splash like plymouth instead of a boot log when booting
+-//! in quiet mode.
++//! Upstream it renders the boot log there. In this tree it shows a still picture instead (the boot
++//! splash its own notes foresee): the log keeps going to the serial console and to whoever reads
++//! the log scheme, and is no longer drawn.
+ 
+-use std::collections::VecDeque;
+ use std::io::{self, Read};
+ use std::os::fd::{AsRawFd, IntoRawFd};
+ 
+@@ -147,7 +147,7 @@
+ 
+         match V2DisplayMap::new(new_display_handle) {
+             Ok(mut display_map) => {
+-                self.text_screen.handle_handoff(&mut display_map);
++                splash(&mut display_map);
+                 if let Some(old_display_map) = &self.display_map {
+                     event_queue
+                         .unsubscribe(old_display_map.event_handle().as_raw_fd() as usize)
+@@ -209,15 +209,13 @@
+             }
+             _ => return,
+         }
+-        if let Some(map) = &mut self.display_map {
+-            self.text_screen.write(map, &[], &mut VecDeque::new());
+-        }
++        // Nothing is drawn of the log, so there is nothing to scroll.
+     }
+ 
+     fn handle_display_event(&mut self) {
+         if let Some(map) = &mut self.display_map {
+             match self.text_screen.handle_display_event(map) {
+-                Ok(()) => {}
++                Ok(()) => splash(map),
+                 Err(err) => {
+                     eprintln!("fbbootlogd: failed to create or map framebuffer: {}", err);
+                     return;
+@@ -226,9 +224,42 @@
+         }
+     }
+ 
+-    fn handle_logs(&mut self, buf: &[u8]) {
+-        if let Some(map) = &mut self.display_map {
+-            self.text_screen.write(map, buf, &mut VecDeque::new());
++    fn handle_logs(&mut self, _buf: &[u8]) {
++        // The log is read, so that its pipe never fills, and left undrawn.
++    }
++}
++
++/// The picture shown while the system starts: the rings of the desktop's own backdrop, in its
++/// colours, on its dark ground. Drawn here with whole numbers only.
++fn splash(map: &mut V2DisplayMap) {
++    const GROUND: u32 = 0xFF01_060B;
++    const LIGHT: u32 = 0xFF22_E3FF;
++    const DIM: u32 = 0xFF0C_4A58;
++    // Each ring: its outer radius and its thickness, in pixels, and its colour.
++    const RINGS: [(i64, i64, u32); 4] = [(96, 4, LIGHT), (78, 1, DIM), (62, 7, DIM), (40, 2, LIGHT)];
++
++    let painted = map.paint(|pixels, stride, width, height| {
++        for row in pixels.chunks_mut(stride).take(height) {
++            let seen = width.min(row.len());
++            row[..seen].fill(GROUND);
++        }
++        let (centre_x, centre_y) = (width as i64 / 2, height as i64 / 2);
++        for y in (centre_y - 100).max(0)..(centre_y + 100).min(height as i64) {
++            for x in (centre_x - 100).max(0)..(centre_x + 100).min(width as i64) {
++                let (dx, dy) = (x - centre_x, y - centre_y);
++                let far = dx * dx + dy * dy;
++                let colour = RINGS
++                    .iter()
++                    .find(|(outer, thick, _)| far <= outer * outer && far >= (outer - thick) * (outer - thick))
++                    .map(|(_, _, colour)| *colour)
++                    .or((far <= 36).then_some(LIGHT));
++                if let (Some(colour), Some(pixel)) = (colour, pixels.get_mut(y as usize * stride + x as usize)) {
++                    *pixel = colour;
++                }
++            }
+         }
++    });
++    if let Err(err) = painted {
++        eprintln!("fbbootlogd: failed to show the boot picture: {err}");
+     }
+ }

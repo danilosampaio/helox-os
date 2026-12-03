@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>About</title>
+<link rel="stylesheet" href="../app.css">
+<h1 id="title"></h1>
+<dl id="facts"></dl>
+<script>
+  const pt = new URLSearchParams(location.search).get("lang") === "pt";
+  const T = pt
+    ? { title: "Desktop web sobre o Redox", engine: "Motor", screen: "Tela", cores: "Núcleos", language: "Idioma" }
+    : { title: "Web desktop on Redox", engine: "Engine", screen: "Screen", cores: "Cores", language: "Language" };
+  document.documentElement.lang = pt ? "pt-BR" : "en";
+  document.getElementById("title").textContent = T.title;
+  const facts = [[T.engine, navigator.userAgent], [T.screen, `${screen.width} × ${screen.height}`], [T.cores, navigator.hardwareConcurrency], [T.language, navigator.language]];
+  for (const [name, value] of facts) {
+    const dt = document.createElement("dt"); dt.textContent = name;
+    const dd = document.createElement("dd"); dd.textContent = value;
+    document.getElementById("facts").append(dt, dd);
+  }
+</script>

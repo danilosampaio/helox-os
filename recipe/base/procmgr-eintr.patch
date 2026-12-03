@@ -1,0 +1,20 @@
+--- a/bootstrap/src/procmgr.rs
++++ b/bootstrap/src/procmgr.rs
+@@ -99,7 +99,16 @@
+             }
+         }
+         // TODO: multiple events?
+-        let event = queue.next_event().expect("failed to get next event");
++        let event = loop {
++            match queue.next_event() {
++                Ok(event) => break event,
++                // A signal that arrives during the wait is not a failure: wait again, as the read of
++                // requests just below does. Without this the process manager died on it, and with it
++                // every later attempt to start a process.
++                Err(e) if e.errno == EINTR => continue,
++                Err(e) => panic!("failed to get next event: {e}"),
++            }
++        };
+ 
+         if event.data == socket_ident {
+             'reqs: loop {

@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# The graphical session: Orbital runs this, as root, in the place of its login screen and launcher.
+# It shows the sign-in screen, then the desktop of whoever signed in, and starts over when that ends.
+# Only this script is root's: the sign-in screen runs as the user "greeter", the desktop as the person.
+
+greeter=greeter
+log=/tmp/webdesk-session.log
+
+# The user number of a name, from the users file (Redox's `id` only tells one's own).
+uid_of() {
+    local name uid rest
+    while IFS=';' read -r name uid rest; do
+        if [ "$name" = "$1" ]; then
+            echo "$uid"
+            return 0
+        fi
+    done < /etc/passwd
+    return 1
+}
+
+# Ends every process of a user number. Never root's: that would be the system itself.
+end_user() {
+    local pid uid rest
+    [ -n "$1" ] && [ "$1" != 0 ] || return
+    ps | while read -r pid uid rest; do
+        [ "$uid" = "$1" ] && kill -9 "$pid" 2>/dev/null
+    done
+}
+
+# Shuts the system down, or restarts it when told "reboot"; either way there is nothing left to do here.
+power() {
+    if [ "$1" = reboot ]; then shutdown -r; else shutdown; fi
+    sleep 60
+}
+
+# The picture behind everything, for the moments with no page on screen.
+webdesk-splash >> "$log" 2>&1 &
+
+while true; do
+    # The sign-in screen. The bridge, as root and in a mode that reaches nothing but the check of a name and
+    # a password, says on its output what was settled: "login NAME", "shutdown" or "reboot".
+    greeter_uid="$(uid_of "$greeter")"
+    end_user "$greeter_uid"
+    token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    (umask 077 && printf '%s' "$token" > /tmp/webdesk-greeter-token)
+    webdesk-as "$greeter" /usr/bin/websession-window "file:///usr/share/webdesk/login.html#token=$token&bridge=ws://127.0.0.1:7879" >> "$log" 2>&1 &
+    settled="$(webdesk-bridge --greeter --token-file /tmp/webdesk-greeter-token --listen 127.0.0.1:7879 2>> "$log")"
+    end_user "$greeter_uid"
+    case "$settled" in
+        "login "*) user="${settled#login }" ;;
+        shutdown | reboot) power "$settled"; continue ;;
+        *) sleep 2; continue ;;
+    esac
+    user_uid="$(uid_of "$user")" || continue
+
+    # The desktop, as that person. What it asks of this script (it cannot sign itself out, nor shut the
+    # system down) comes one word a line on its output; the output ending means the session is over. Read
+    # this way because root is not told when a child of another user ends.
+    coproc SESSION { exec webdesk-as "$user" /usr/bin/websession-user; }
+    while read -r -u "${SESSION[0]}" request; do
+        case "$request" in
+            logout) break ;;
+            shutdown | reboot) end_user "$user_uid"; power "$request" ;;
+        esac
+    done
+    end_user "$user_uid"
+done

@@ -1,0 +1,250 @@
+--- a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
+@@ -2,6 +2,7 @@
+ use std::io::prelude::*;
+ use std::os::unix::io::AsRawFd;
+ use std::pin::Pin;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex};
+ use std::task;
+ 
+@@ -96,6 +97,8 @@
+     irq_receiver: Receiver<NewPendingTrb>,
+     device_enumerator_sender: Sender<DeviceEnumerationRequest>,
+     states: Vec<State>,
++    /// How many times in a row the event at the head of the event ring found nobody waiting for it.
++    unclaimed_rounds: u32,
+     // TODO: Since the IRQ reactor is the only part of this driver that gets event TRBs, perhaps
+     // the event ring should be owned here?
+ }
+@@ -106,8 +109,14 @@
+     NoEvent,
+     EventRingFull,
+     RegularEvent,
++    /// The event at the head of the ring has no waiter yet. It was left in the ring.
++    Unclaimed,
+ }
+ 
++/// How many times an event without a waiter is looked at again before it is given up as lost.
++/// The reactor pauses about 2 ms between two looks, so this is about one second.
++const UNCLAIMED_ROUNDS_MAX: u32 = 500;
++
+ impl<const N: usize> IrqReactor<N> {
+     pub fn new(hci: Arc<Xhci<N>>, irq_file: Option<InterruptVector>) -> Self {
+         let device_enumerator_sender = hci.device_enumerator_sender.clone();
+@@ -119,6 +128,7 @@
+             irq_receiver,
+             device_enumerator_sender,
+             states: Vec::new(),
++            unclaimed_rounds: 0,
+         }
+     }
+     // TODO: Configure the amount of time wait when no more work can be done (for IRQ-less polling).
+@@ -145,9 +155,9 @@
+ 
+             loop {
+                 match self.process_one_event(&mut event_ring, &mut event_trb_index) {
+-                    EventProcessResult::NoEvent | EventProcessResult::EventRingFull => {
+-                        continue 'trb_loop
+-                    }
++                    EventProcessResult::NoEvent
++                    | EventProcessResult::EventRingFull
++                    | EventProcessResult::Unclaimed => continue 'trb_loop,
+                     EventProcessResult::RegularEvent => {}
+                 }
+             }
+@@ -244,6 +254,7 @@
+                         loop {
+                             match self.process_one_event(&mut event_ring, &mut event_trb_index) {
+                                 EventProcessResult::NoEvent => break,
++                                EventProcessResult::Unclaimed => self.pause(),
+                                 EventProcessResult::EventRingFull
+                                 | EventProcessResult::RegularEvent => {}
+                             }
+@@ -264,6 +275,7 @@
+                     EventProcessResult::RegularEvent => {
+                         count += 1;
+                     }
++                    EventProcessResult::Unclaimed => self.pause(),
+                 }
+             }
+         }
+@@ -306,7 +318,25 @@
+             } //TODO Handle the other unprompted events
+             _ => {
+                 trace!("Received a non-status trb");
+-                self.acknowledge(event_trb.clone());
++                if !self.acknowledge(event_trb.clone()) {
++                    // Nobody waits for this event. Its waiter may only be late: a transfer is put
++                    // on its ring before the IRQ reactor is told about it, and the controller can
++                    // run it in between (an interrupt endpoint is woken up by its device, without
++                    // a doorbell). Throwing the event away here left that waiter, and with it the
++                    // whole scheme, blocked forever. So the event stays in the ring and is looked
++                    // at again on the next round, until the waiter shows up.
++                    self.unclaimed_rounds += 1;
++                    if self.unclaimed_rounds < UNCLAIMED_ROUNDS_MAX {
++                        return EventProcessResult::Unclaimed;
++                    }
++                    warn!(
++                        "Lost event TRB type {}, completion code: {}: {:X?}",
++                        event_trb.trb_type(),
++                        event_trb.completion_code(),
++                        event_trb
++                    );
++                }
++                self.unclaimed_rounds = 0;
+             }
+         }
+ 
+@@ -383,7 +413,8 @@
+                 .inspect(|req| trace!("Received request: {:X?}", req)),
+         );
+     }
+-    fn acknowledge(&mut self, trb: Trb) {
++    /// Gives the event to the state that waits for it. Returns false when there is none.
++    fn acknowledge(&mut self, trb: Trb) -> bool {
+         //TODO: handle TRBs without an attached state
+ 
+         trace!("ACK TRB {:X?}", trb);
+@@ -426,7 +457,7 @@
+                             event_trb: trb.clone(),
+                         }));
+ 
+-                        return;
++                        return true;
+                     } else if trb.completion_trb_pointer().is_none() {
+                         warn!("Command TRB somehow resulted in an error that only can be caused by transfer TRBs. Ignoring event TRB: {:?}.", trb);
+                     }
+@@ -455,7 +486,7 @@
+                                         src_trb: src_trb,
+                                         event_trb: trb.clone(),
+                                     }));
+-                                    return;
++                                    return true;
+                                 }
+                             }
+                             None => {
+@@ -471,7 +502,7 @@
+                                 // regular commands and transfers, and send the error TRB to all of them, or
+                                 // possibly an error code wrapped in a Result.
+                                 self.acknowledge_failed_transfer_trbs(trb);
+-                                return;
++                                return true;
+                             }
+                         }
+                     }
+@@ -492,7 +523,7 @@
+                 StateKind::Other(trb_type) if trb_type as u8 == trb.trb_type() => {
+                     let state = self.states.remove(index);
+                     state.finish(None);
+-                    return;
++                    return true;
+                 }
+ 
+                 _ => (),
+@@ -500,12 +531,7 @@
+ 
+             index += 1;
+         }
+-        warn!(
+-            "Lost event TRB type {}, completion code: {}: {:X?}",
+-            trb.trb_type(),
+-            trb.completion_code(),
+-            trb
+-        );
++        false
+     }
+     fn acknowledge_failed_transfer_trbs(&mut self, trb: Trb) {
+         let mut index = 0;
+@@ -631,6 +657,45 @@
+     }
+ }
+ 
++/// Runs a future on this thread, as `futures::executor::block_on` does, but without trusting that
++/// the wake-up always arrives: it looks at its flag again every few milliseconds.
++///
++/// With `futures::executor::block_on` the scheme thread was at times left parked forever, with its
++/// transfer finished and its event handled, right after the enumerator thread had started the
++/// driver of another device (a fork). Probably the kernel loses the futex wake-up there: it finds
++/// waiters by physical address, and a fork makes the page copy-on-write.
++pub fn block_on<F: Future>(future: F) -> F::Output {
++    struct Notify {
++        woken: AtomicBool,
++        thread: std::thread::Thread,
++    }
++    impl task::Wake for Notify {
++        fn wake(self: Arc<Self>) {
++            self.woken.store(true, Ordering::Release);
++            self.thread.unpark();
++        }
++    }
++
++    let notify = Arc::new(Notify {
++        woken: AtomicBool::new(false),
++        thread: std::thread::current(),
++    });
++    let waker = task::Waker::from(Arc::clone(&notify));
++    let mut context = task::Context::from_waker(&waker);
++    let mut future = std::pin::pin!(future);
++
++    loop {
++        if let task::Poll::Ready(output) = future.as_mut().poll(&mut context) {
++            return output;
++        }
++        // The future is only polled again once it was woken: every poll of a pending
++        // EventTrbFuture registers it with the IRQ reactor again.
++        while !notify.woken.swap(false, Ordering::Acquire) {
++            std::thread::park_timeout(std::time::Duration::from_millis(5));
++        }
++    }
++}
++
+ impl<const N: usize> Xhci<N> {
+     pub fn get_transfer_trb(&self, paddr: u64, id: RingId) -> Option<Trb> {
+         self.with_ring(id, |ring| ring.phys_addr_to_entry(self.cap.ac64(), paddr))
+--- a/drivers/usb/xhcid/src/xhci/scheme.rs
++++ b/drivers/usb/xhcid/src/xhci/scheme.rs
+@@ -22,7 +22,6 @@
+ use std::{cmp, str};
+ 
+ use common::io::Io;
+-use futures::executor::block_on;
+ use log::{info, trace};
+ use redox_scheme::scheme::SchemeSync;
+ use redox_scheme::{CallerCtx, OpenResult};
+@@ -43,6 +42,7 @@
+ };
+ pub use super::device::descriptors::AnyDescriptor;
+ pub use super::transfer::{div_round_up, handle_event_trb, handle_transfer_event_trb, ControlFlow};
++use super::transfer::irq_reactor::block_on;
+ use super::{port, usb, EndpNum, PortId, Xhci};
+ use crate::driver_interface::*;
+ 
+--- a/drivers/usb/xhcid/src/xhci/device/enumerator.rs
++++ b/drivers/usb/xhcid/src/xhci/device/enumerator.rs
+@@ -7,6 +7,7 @@
+ use syscall::EAGAIN;
+ 
+ use crate::xhci::port::PortFlags;
++use crate::xhci::transfer::irq_reactor::block_on;
+ use crate::xhci::{PortId, Xhci};
+ 
+ pub struct DeviceEnumerationRequest {
+@@ -109,7 +110,7 @@
+                     }
+                 }
+ 
+-                let result = futures::executor::block_on(self.hci.attach_device(port_id));
++                let result = block_on(self.hci.attach_device(port_id));
+                 match result {
+                     Ok(_) => {
+                         info!("Device on port {} was attached", port_id);
+@@ -128,7 +129,7 @@
+                     port_id,
+                     self.hci.get_pls(port_id)
+                 );
+-                let result = futures::executor::block_on(self.hci.detach_device(port_id));
++                let result = block_on(self.hci.detach_device(port_id));
+                 match result {
+                     Ok(was_connected) => {
+                         if was_connected {

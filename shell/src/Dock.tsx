@@ -1,0 +1,129 @@
+import { useEffect, useRef } from "react";
+
+import { APPS, type App } from "./apps";
+import { draw, HORIZON, RIPPLE_LIFE, type Ripple } from "./fabric";
+import { t } from "./messages";
+
+type Props = { running: ReadonlySet<App["id"]>; onLaunch: (app: App) => void };
+
+/** How far the pointer's pull on an icon reaches, in pixels. */
+const PULL = 70;
+
+/**
+ * The dock: the apps as discs of light that hover, still, over a digital fabric that moves under them, and
+ * come forward under the pointer or the keyboard while the cloth sinks beneath them.
+ */
+export function Dock({ running, onLaunch }: Props) {
+  const footer = useRef<HTMLElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const icons = useRef<(HTMLButtonElement | null)[]>([]);
+  /** Where the pointer is across the dock, while it is over it. */
+  const pointer = useRef<number | null>(null);
+  const ripples = useRef<Ripple[]>([]);
+  const clock = useRef(0);
+
+  useEffect(() => {
+    const ctx = canvas.current?.getContext("2d");
+    if (!footer.current || !canvas.current || !ctx) return;
+    const still = matchMedia("(prefers-reduced-motion: reduce)");
+    const weights = APPS.map(() => 0);
+    const start = performance.now();
+    let frame = 0;
+    let painted = 0;
+    let busy = false;
+
+    const paint = (now: number) => {
+      frame = requestAnimationFrame(paint);
+      // The engine on Redox paints without a graphics card, and every frame costs it: the cloth is drawn
+      // twenty-five times a second while something on it is changing, and twelve when it only breathes,
+      // a pointer at rest on the dock included.
+      if (now - painted < (busy ? 40 : 80) || document.hidden || !footer.current || !canvas.current) return;
+      painted = now;
+      const width = footer.current.clientWidth;
+      const height = footer.current.clientHeight;
+      const scale = Math.min(devicePixelRatio || 1, 2);
+      if (canvas.current.width !== Math.round(width * scale) || canvas.current.height !== Math.round(height * scale)) {
+        canvas.current.width = Math.round(width * scale);
+        canvas.current.height = Math.round(height * scale);
+      }
+      const t = still.matches ? 0 : (now - start) / 1000;
+      clock.current = t;
+      ripples.current = ripples.current.filter((r) => t - r.born < RIPPLE_LIFE);
+
+      let settling = false;
+      const floaters = icons.current.map((icon, i) => {
+        if (!icon) return { x: 0, weight: 0 };
+        const x = icon.offsetLeft + icon.offsetWidth / 2;
+        const near = pointer.current === null ? 0 : Math.exp(-(((pointer.current - x) / PULL) ** 2));
+        const wanted = Math.max(near, icon === document.activeElement && icon.matches(":focus-visible") ? 1 : 0);
+        const weight = (weights[i] ?? 0) + (wanted - (weights[i] ?? 0)) * 0.2;
+        if (Math.abs(wanted - weight) > 0.01) settling = true;
+        weights[i] = weight;
+        // It stands still over the moving cloth, and comes up and forward as it is reached for.
+        const rise = 10 * weight;
+        // What moves is the disc inside: the button itself stays put, so that what is under the pointer never changes by itself.
+        (icon.firstElementChild as HTMLElement).style.transform = `translateY(${(-rise).toFixed(2)}px) scale(${(1 + 0.24 * weight).toFixed(3)})`;
+        return { x, weight };
+      });
+
+      busy = settling || ripples.current.length > 0;
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      draw(ctx, width, height, t, floaters, ripples.current);
+    };
+    frame = requestAnimationFrame(paint);
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  return (
+    <footer
+      ref={footer}
+      id="dock"
+      className="relative h-31 flex-none"
+      onPointerMove={(event) => (pointer.current = event.clientX - event.currentTarget.getBoundingClientRect().left)}
+      onPointerLeave={() => (pointer.current = null)}
+    >
+      <canvas ref={canvas} aria-hidden className="absolute inset-0 size-full" />
+      <nav aria-label={t.launcher} className="absolute inset-x-0 flex justify-center gap-6" style={{ top: HORIZON + 22 }}>
+        {APPS.map((app, i) => (
+          <button
+            key={app.id}
+            ref={(element) => void (icons.current[i] = element)}
+            type="button"
+            aria-label={app.title}
+            data-app={app.id}
+            data-running={running.has(app.id) || undefined}
+            onClick={(event) => {
+              const icon = event.currentTarget;
+              ripples.current.push({ x: icon.offsetLeft + icon.offsetWidth / 2, born: clock.current });
+              onLaunch(app);
+            }}
+            className="group relative size-14 origin-bottom rounded-full outline-none"
+          >
+            <span className="pointer-events-none absolute inset-0 grid origin-bottom place-items-center text-primary">
+            <svg aria-hidden viewBox="0 0 60 60" className="absolute inset-0 size-full overflow-visible">
+              <circle cx="30" cy="30" r="29" fill="#02121b" stroke="currentColor" strokeWidth="1.5" className="opacity-90" />
+              <circle cx="30" cy="30" r="24.5" fill="none" stroke="currentColor" strokeWidth="3" strokeDasharray="34 8 6 8" className="hud-turn opacity-70 group-hover:opacity-100 group-focus-visible:opacity-100" />
+              <circle cx="30" cy="30" r="19.5" fill="url(#dock-disc)" stroke="currentColor" strokeWidth="0.75" className="opacity-95" />
+            </svg>
+            <app.Icon aria-hidden className="relative size-6 drop-shadow-[0_0_6px_var(--primary)]" />
+            <span className="pointer-events-none absolute -top-7 border border-primary/60 bg-background/90 px-2 py-0.5 font-mono text-[11px] tracking-[0.18em] whitespace-nowrap text-foreground uppercase opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+              {app.title}
+            </span>
+            {running.has(app.id) && <span aria-hidden className="absolute -bottom-2.5 h-0.5 w-5 bg-primary shadow-[0_0_8px_var(--primary)]" />}
+            </span>
+          </button>
+        ))}
+      </nav>
+      {/* The inside of every disc: lit from above, so that it reads as a rounded thing and not a flat one. */}
+      <svg aria-hidden className="absolute size-0">
+        <defs>
+          <radialGradient id="dock-disc" cx="50%" cy="28%" r="75%">
+            <stop offset="0%" stopColor="#1b6f86" />
+            <stop offset="55%" stopColor="#06222e" />
+            <stop offset="100%" stopColor="#010a10" />
+          </radialGradient>
+        </defs>
+      </svg>
+    </footer>
+  );
+}

@@ -1,0 +1,18 @@
+# Redox's build system: a clone of its own repository (the README says which commit)
+/redox/
+# Disk images, several gigabytes
+/images/
+# What builds leave behind
+/build.log
+/shell/node_modules/
+/shell/dist/
+/bridge/target/
+# What the VM tools write beside themselves
+/vmtest/*.png
+/vmtest/*.qcow2
+/vmtest/*.sock
+/vmtest/*.log
+/vmtest/*.pid
+__pycache__/
+# The shell packed for the first stage's guest, made from shell/dist
+/stage0/webdesk.tar

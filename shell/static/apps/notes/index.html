@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Notes</title>
+<link rel="stylesheet" href="../app.css">
+<textarea id="text"></textarea>
+<script>
+  const pt = new URLSearchParams(location.search).get("lang") === "pt";
+  document.documentElement.lang = pt ? "pt-BR" : "en";
+  const text = document.getElementById("text");
+  text.placeholder = pt ? "Escreva aqui. Fica guardado neste navegador." : "Write here. It is kept in this browser.";
+  text.setAttribute("aria-label", pt ? "Notas" : "Notes");
+  // Kept in the browser's own storage until the system has a files service (stage 2).
+  try { text.value = localStorage.getItem("webdesk-notes") ?? ""; } catch {}
+  text.addEventListener("input", () => { try { localStorage.setItem("webdesk-notes", text.value); } catch {} });
+</script>

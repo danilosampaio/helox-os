@@ -1,0 +1,12 @@
+/* The small apps wear the desktop's look: cyan light on near-black blue (see src/shell.css). */
+:root { color-scheme: dark; --accent: #22e3ff; font: 14px/1.45 system-ui, "DejaVu Sans", sans-serif; }
+body { margin: 0; padding: 14px; background: #030b12; color: #d7f9ff; }
+h1 { margin: 0 0 10px; font: 600 13px/1.4 "Intel One Mono", "DejaVu Sans Mono", monospace; letter-spacing: 0.18em; text-transform: uppercase; color: var(--accent); }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+dt { color: #6fb3c4; }
+dd { margin: 0; overflow-wrap: anywhere; }
+button { font: 12px "Intel One Mono", "DejaVu Sans Mono", monospace; letter-spacing: 0.14em; text-transform: uppercase; height: 30px; padding: 0 12px; border: 1px solid var(--accent); border-radius: 2px; background: rgb(34 227 255 / 12%); color: #d7f9ff; cursor: pointer; }
+button:hover, button:focus-visible { background: rgb(34 227 255 / 28%); outline: none; }
+textarea { width: 100%; height: calc(100vh - 28px); resize: none; border: 0; outline: none; background: transparent; color: inherit; font: inherit; caret-color: var(--accent); }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: rgb(34 227 255 / 35%); }

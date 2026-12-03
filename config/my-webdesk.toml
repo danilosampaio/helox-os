@@ -1,0 +1,40 @@
+# A Redox image that boots straight into the web desktop.
+# build-image.sh copies this file to redox/config/x86_64/ and the recipes in recipe/ to redox/recipes/.
+
+include = ["../desktop.toml"]
+
+[general]
+# Filesystem size in MiB
+filesystem_size = 2000
+
+[packages]
+intel-one-mono = {}
+# Ours: built here, since no package server has them.
+webdesk = "source"
+webdesk-bridge = "source"
+# Redox's own, built here to carry our changes to them (the patches in recipe/base/ and recipe/bootloader/).
+base = "source"
+bootloader = "source"
+# What ours are built against (GTK, WebKit and all they need) comes prebuilt. It has to be said one by one:
+# the cookbook otherwise builds from source everything a source recipe depends on. build-image.sh writes the list.
+# @prebuilt-dependencies@
+
+# The account the sign-in screen runs as, so that it is neither root's nor anyone's who signs in.
+# build-image.sh puts a password made up at each build in the place of the mark.
+[users.greeter]
+password = "@greeter-password@"
+
+# GSettings schemas must be compiled, or WebKit's CSS layout breaks (as in upstream's demo.toml).
+[[files]]
+path = "/usr/lib/init.d/20_glib"
+data = """
+glib-compile-schemas /usr/share/glib-2.0/schemas/
+"""
+
+# The graphical session: Orbital owns the screen and the input, and runs the web session in the place of its login and launcher.
+[[files]]
+path = "/usr/lib/init.d/20_orbital"
+data = """
+requires_weak 10_net.target 20_audiod.service
+nowait VT=3 orbital websession
+"""

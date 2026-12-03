@@ -1,0 +1,27 @@
+[package]
+description = "The web desktop: its window (a full-screen WebKit view), its session scripts, the program that runs them as another user, and the shell's files"
+
+# The source is this folder: webdesk-view.c, webdesk-as.c, webdesk-splash.c, the websession scripts and shell/ (the built shell, copied in by build-image.sh).
+
+[build]
+dependencies = [
+    "gtk3",
+    "webkitgtk3",
+]
+template = "custom"
+script = """
+DYNAMIC_INIT
+${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} \
+    $("${PKG_CONFIG}" --cflags webkit2gtk-4.1 gtk+-3.0) \
+    "${COOKBOOK_RECIPE}/webdesk-view.c" \
+    -o webdesk-view \
+    $("${PKG_CONFIG}" --libs webkit2gtk-4.1 gtk+-3.0) -lstdc++
+
+${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} "${COOKBOOK_RECIPE}/webdesk-as.c" -o webdesk-as
+${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} $("${PKG_CONFIG}" --cflags orbital) "${COOKBOOK_RECIPE}/webdesk-splash.c" -o webdesk-splash $("${PKG_CONFIG}" --libs orbital)
+
+mkdir -pv "${COOKBOOK_STAGE}/usr/bin" "${COOKBOOK_STAGE}/usr/share/webdesk"
+cp -v webdesk-view webdesk-as webdesk-splash "${COOKBOOK_STAGE}/usr/bin/"
+install -m 755 "${COOKBOOK_RECIPE}/websession" "${COOKBOOK_RECIPE}/websession-user" "${COOKBOOK_RECIPE}/websession-window" "${COOKBOOK_STAGE}/usr/bin/"
+cp -rv "${COOKBOOK_RECIPE}/shell/." "${COOKBOOK_STAGE}/usr/share/webdesk/"
+"""

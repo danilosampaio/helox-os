@@ -1,0 +1,49 @@
+import type { Dispatch } from "react";
+
+import { cn } from "cn";
+
+import { locale } from "./messages";
+import { PowerMenu } from "./PowerMenu";
+import { useNow } from "./now";
+import type { Action, WindowState } from "./windows";
+
+type Props = { windows: readonly WindowState[]; active: WindowState | undefined; dispatch: Dispatch<Action> };
+
+/** The strip at the top: the desktop's mark, a tab for each open window, the date and time, and the way out. */
+export function Taskbar({ windows, active, dispatch }: Props) {
+  const now = useNow();
+  return (
+    <header id="taskbar" className="relative z-10 flex h-9 flex-none items-center gap-3 border-b border-primary/40 bg-background px-3 font-mono text-xs tracking-[0.18em] uppercase shadow-[0_1px_14px_-2px_var(--primary)]">
+      <span className="hud-glow flex flex-none items-center gap-2 font-semibold text-primary">
+        <svg aria-hidden viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <path d="M8 1.2 14 4.6v6.8L8 14.8 2 11.4V4.6Z" />
+          <circle cx="8" cy="8" r="2" fill="currentColor" stroke="none" />
+        </svg>
+        Helox
+      </span>
+      <div role="toolbar" className="running flex min-w-0 flex-1 gap-1.5 overflow-hidden">
+        {windows.map((win) => (
+          <button
+            key={win.id}
+            type="button"
+            aria-pressed={win === active}
+            className={cn(
+              "h-6 max-w-44 truncate border border-primary/30 px-2.5 text-[11px] tracking-[0.18em] text-muted-foreground uppercase outline-none hover:border-primary/70 hover:text-foreground focus-visible:border-primary focus-visible:text-foreground",
+              win === active && "border-primary bg-primary/15 text-foreground shadow-[inset_0_-2px_0_var(--primary)]",
+            )}
+            // The tab of the window in front puts it away; any other brings its window to the front.
+            onClick={() => dispatch({ type: win === active ? "minimize" : "focus", id: win.id })}
+          >
+            {win.app.title}
+          </button>
+        ))}
+      </div>
+      <time dateTime={now.toISOString()} className="clock flex-none text-foreground tabular-nums">
+        {now.toLocaleDateString(locale, { day: "2-digit", month: "2-digit" })}
+        <span className="mx-2 text-primary/60">//</span>
+        {now.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hour12: false })}
+      </time>
+      <PowerMenu prefix="session" />
+    </header>
+  );
+}

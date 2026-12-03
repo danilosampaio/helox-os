@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Keeps a page on screen in the desktop's window, as whoever runs this: websession-window ADDRESS
+while true; do
+    # What an earlier window of ours left behind would only take memory, and would hide a start that hangs.
+    for left in $(ps | grep -E 'bin/webdesk-view|webkit2gtk-4.1/WebK' | cut -d' ' -f1 | sort -u); do
+        kill -9 "$left" 2>/dev/null
+    done
+    /usr/bin/webdesk-view "$1" &
+    view=$!
+    # Now and then WebKit hangs on Redox while starting its helper processes, with a black screen, and stays
+    # so. If the helpers are not there after a while, the window is killed, and the loop starts it again.
+    sleep 15
+    if ! ps | grep -q 'webkit2gtk-4.1/WebK'; then
+        echo "websession-window: the page did not start; starting it again"
+        kill -9 "$view"
+    fi
+    wait "$view"
+    sleep 1
+done
