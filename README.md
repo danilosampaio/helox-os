@@ -9,12 +9,164 @@ Inside the code the desktop is still called by its working name, "webdesk" (`web
 | Path | What it is |
 |---|---|
 | `shell/` | The web desktop: a strip at the top with a tab for each window, a dock at the bottom whose icons float over a digital fabric, windows, and a few sample apps, all in a head-up-display look (cyan light in the dark). React, Tailwind, shadcn/ui components and Lucide icons, the same base as the Andarilho app, bundled into one script and one stylesheet (no server, no Next.js). `npm run build` writes `shell/dist/` |
-| `bridge/` | The service bridge, in Rust: a small program beside the desktop that reaches the system for it (files, terminals) over a WebSocket on the loopback address, behind a token made at each start |
-| `recipe/`, `config/` | The Redox cookbook recipes (the desktop's window in C, the bridge), our patches to Redox's own `base` package (`recipe/base/`) and the image configuration; `build-image.sh` copies them into `redox/` and builds the image |
+| `bridge/` | The service bridge, in Rust: a small program beside the desktop that reaches the system for it (files, terminals, the machine's figures) over connections on the loopback address, behind a token made at each start |
+| `recipe/`, `config/` | The Redox cookbook recipes (the desktop's window in C, the bridge), our patches to Redox's own packages (`recipe/base/`, `bootloader/`, `gtk3/`, `kernel/`) and the image configuration; `build-image.sh` copies them into `redox/` and builds the image |
 | `vmtest/` | For trying an image without a window: `boot.sh` starts a headless VM on a throwaway copy of the built image and signs in on its serial console, `ser.sh 'command'` runs a line there, `qmp.py shot NAME` / `click X Y` / `text '...'` / `key ret` take a screenshot and drive the mouse and keyboard (the default PS/2 keyboard and the "vmmouse" pointer; add `-device usb-kbd -device usb-tablet` to `start.sh` for USB ones), `killview.sh` kills the desktop's window again and again to see whether the system survives |
 | `stage0/` | Probe page, the small server that hands files to the guest, and the measurements (`RESULTS.md`) |
 | `images/` | Redox disk images from stage 0 and 1: `redox_demo.img` is the official demo image; `redox_web.img` is that image changed by hand to boot into the web desktop (WebKit's MiniBrowser, no bridge) |
 | `redox/` | Checkout of the Redox build system, not kept in this repository (see below). `build-image.sh` writes our recipes and configuration into it and leaves the image at `redox/build/x86_64/my-webdesk/harddrive.img` |
+
+## Architecture
+
+Redox comes with a desktop of its own: Orbital, its display server and window manager, starts a sign-in
+program (`orblogin`) and a panel with an app menu (`launcher`), and the apps are native programs that each
+open windows on Orbital. Helox keeps Orbital for the screen, the keyboard and the pointer, and nothing
+else of that desktop. One line of the system's start-up is what changes hands:
+
+```
+Redox:  nowait VT=3 orbital orblogin launcher
+Helox:  nowait VT=3 orbital websession
+```
+
+From there on everything a person sees is a web page inside a single full-screen window.
+
+### What takes the place of what
+
+Redox as it comes:
+
+```mermaid
+flowchart TB
+  sApps["Native apps<br/>COSMIC Files, Terminal, Edit, NetSurf"]
+  sUi["orblogin: sign-in screen<br/>launcher: panel and app menu"]
+  sOrb["Orbital<br/>display server and window manager:<br/>title bars, placing, focus"]
+  sBase["Kernel, drivers, RedoxFS, relibc"]
+  sApps -->|"a window each"| sOrb
+  sUi -->|"windows"| sOrb
+  sOrb --> sBase
+```
+
+Helox:
+
+```mermaid
+flowchart TB
+  hApps["Apps: web pages in frames<br/>Files, Terminal, Editor, Settings, Monitor<br/>and sites, each in a view of its own"]
+  hShell["Web desktop, one page (React)<br/>top strip, dock, windows, app list,<br/>locked screen; and the sign-in page"]
+  hView["webdesk-view<br/>one full-screen WebKit window"]
+  hBridge["webdesk-bridge<br/>files, terminals, figures of the machine"]
+  hSession["websession<br/>sign-in loop, the only part that is root"]
+  hOrb["Orbital<br/>screen and input only: one window,<br/>no title bar, nothing to manage"]
+  hBase["Kernel, drivers, RedoxFS, relibc<br/>with our patches"]
+  hApps -->|"drawn inside"| hShell
+  hShell -->|"is the page of"| hView
+  hShell -.->|"asks"| hBridge
+  hSession -->|"starts"| hView
+  hSession -->|"starts"| hBridge
+  hView -->|"the one window"| hOrb
+  hOrb --> hBase
+  hBridge --> hBase
+```
+
+| Redox's own | In Helox |
+|---|---|
+| `orblogin` | `shell/dist/login.html`, checked by the bridge in its sign-in mode |
+| `launcher` (panel, app menu) | the page's top strip, dock and app list |
+| Orbital as window manager | windows drawn by the page (`shell/src/Window.tsx`, `windows.ts`); Orbital sees the desktop's one window, and a still picture kept behind it |
+| Native apps, a process and a window each | pages in frames of the one page; sites in WebKit views laid over it |
+| Each app reaching the system by itself | apps ask the desktop, the desktop asks the bridge |
+
+### Who runs as whom, and how they talk
+
+```mermaid
+flowchart TB
+  subgraph rootSide["root"]
+    direction LR
+    init["init<br/>20_orbital"] --> orbital["orbital"] --> websession["websession"]
+  end
+  subgraph userSide["the person signed in"]
+    direction TB
+    subgraph view["webdesk-view (WebKit)"]
+      direction LR
+      apps["App pages<br/>frames, another origin"]
+      shell["Desktop page<br/>index.html"]
+      sites["Site views<br/>web browser"]
+      apps -->|"postMessage;<br/>permissions checked"| shell
+      shell -->|"place, show, go"| sites
+    end
+    bridge["webdesk-bridge"]
+    shells["Shells on<br/>pseudo-terminals"]
+    shell -->|"lines of JSON on 127.0.0.1,<br/>behind a token"| bridge
+    bridge --> shells
+  end
+  system[("Redox: files,<br/>processes, network")]
+
+  websession -->|"starts, as that person"| view
+  websession -->|"starts, as that person"| bridge
+  view -.->|"one full-screen window"| orbital
+  bridge -.->|"control line:<br/>logout, check, set"| websession
+  bridge --> system
+```
+
+Three walls follow from this picture. An app's page is of another origin and in a frame: it can only
+ask the desktop's page, which knows what each app is allowed. A site is in a view of its own, with no way
+to the desktop at all. And the desktop itself is not root: what needs root goes, a line at a time, to
+`websession`, which looks at each request again before doing it.
+
+### From power-on to the desktop
+
+```mermaid
+sequenceDiagram
+  participant K as Boot loader,<br/>kernel, init
+  participant O as Orbital
+  participant W as websession<br/>(root)
+  participant G as Sign-in page<br/>(user "greeter")
+  participant R as Bridge at sign-in<br/>(root)
+  participant D as Desktop page<br/>(the person)
+  participant S as Bridge in session<br/>(the person)
+
+  K->>O: the ring picture, drivers, then "orbital websession"
+  O->>W: runs it in the place of orblogin and launcher
+  loop until shutdown
+    W->>G: opens login.html in webdesk-view
+    W->>R: starts the bridge with --greeter
+    G->>R: name and password
+    R-->>W: prints "login NAME" and ends
+    W->>D: opens index.html in webdesk-view, as NAME
+    W->>S: starts the bridge with a line back to itself
+    D->>S: everything the desktop needs
+    S-->>W: "logout" (or shutdown, reboot)
+    W->>W: ends every process of NAME
+  end
+```
+
+### One request, end to end
+
+```mermaid
+sequenceDiagram
+  participant A as Files app (frame)
+  participant P as Desktop page
+  participant V as webdesk-view
+  participant S as Bridge (the person)
+  participant W as websession (root)
+
+  Note over A,S: Listing a folder: no root involved
+  A->>P: postMessage fs.list /home/user
+  P->>P: is this the Files app? may it read files?
+  P->>V: the request, as a line
+  V->>S: over its connection to the bridge
+  S-->>V: the folder's entries
+  V-->>P: handed to the page
+  P-->>A: postMessage with the answer
+
+  Note over A,W: Changing the keyboard layout from Settings: root's to do
+  A->>P: postMessage settings.set keymap br
+  P->>S: through webdesk-view, as above
+  S->>W: "set keymap br" on the control line
+  W->>W: is "br" a layout the system has?
+  W-->>S: ok (file written, layout applied)
+  S-->>A: the answer, back the same way
+```
+
+The sections below say how each of these parts works and what Redox made necessary.
 
 ## What is not in the repository
 
