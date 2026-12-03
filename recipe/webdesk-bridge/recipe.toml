@@ -3,5 +3,12 @@ description = "The service bridge of the web desktop: files and terminals over a
 
 # The source is the lab's bridge/ folder, copied to source/ here by build-image.sh.
 
+# What the "cargo" template would run, written out: under that template a pinned build (PINNED=1) makes
+# cargo work offline, with only the crates this machine already has; this way it fetches the versions
+# Cargo.lock names, whatever the build's mode.
 [build]
-template = "cargo"
+template = "custom"
+script = """
+DYNAMIC_INIT
+COOKBOOK_CARGO_PATH=. cookbook_cargo
+"""

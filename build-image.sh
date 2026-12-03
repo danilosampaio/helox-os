@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the web shell and a Redox image that boots into it: redox/build/x86_64/my-webdesk/harddrive.img
 # With the argument "live" it also builds the image to write to a USB stick: .../my-webdesk/redox-live.iso
+# With PINNED=1 in the environment it takes no newer prebuilt package from Redox's server than it already has.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -90,9 +91,58 @@ cd "$here/redox"
 [ -t 0 ] || export CI=1
 # Whatever still has to be compiled must not take all the memory of the machine.
 export COOKBOOK_MAKE_JOBS=8
+# PINNED=1 builds from the prebuilt packages that are already here (downloaded by an earlier build, or put
+# back from a kept copy: see the README), whatever Redox's server has by now. That is the cookbook's offline
+# mode, in which it fetches nothing at all; so the sources of the packages we patch, where they are not
+# here, are fetched first, by hand, the way the cookbook would have: that revision, its submodules, and
+# our patches on top.
+if [ "${PINNED:-}" = 1 ]; then
+    for rev in "$here"/recipe/*/rev; do
+        name="$(basename "$(dirname "$rev")")"
+        theirs="$(dirname "$(find "$here/redox/recipes" \( -name source -o -name target \) -prune -o -type f -path "*/$name/recipe.toml" -print | head -n 1)")"
+        [ -d "$theirs/source" ] && continue
+        url="$(sed -n 's/^git = "\(.*\)"$/\1/p' "$theirs/recipe.toml" | head -n 1)"
+        git init -q "$theirs/source"
+        git -C "$theirs/source" remote add origin "$url"
+        git -C "$theirs/source" fetch -q --depth 1 origin "$(cat "$rev")"
+        git -C "$theirs/source" checkout -q FETCH_HEAD
+        git -C "$theirs/source" submodule update -q --init --recursive --depth 1
+        for patch in "$here/recipe/$name"/*.patch; do
+            git -C "$theirs/source" apply "$patch"
+        done
+    done
+    export REPO_OFFLINE=1
+fi
 # The recipes are ours and change often: clean them, so that they are cooked again each time.
 make c.webdesk c.webdesk-bridge || true
 make all
 if [ "${1:-}" = live ]; then
     make live
 fi
+
+# What came ready-made, written down: Redox's server only ever has the latest build of each package and
+# of the cross compiler, so this list is the one record of what this image was made of. A change in it
+# after a build means the server had newer packages. The files themselves are kept apart (see the README).
+python3 - "$here" > "$here/config/prebuilt-packages.lock" <<'PY'
+import hashlib, pathlib, subprocess, sys, tomllib
+
+here = pathlib.Path(sys.argv[1])
+redox = here / "redox"
+print("# Prebuilt packages and cross compiler of the last image built here. Written by build-image.sh.")
+print("# Redox build system at", subprocess.run(["git", "-C", redox, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip())
+for archive in sorted((redox / "prefix" / "x86_64-unknown-redox").glob("*.tar.gz")):
+    digest = hashlib.sha256()
+    with archive.open("rb") as data:
+        while chunk := data.read(1 << 20):
+            digest.update(chunk)
+    print("# compiler", archive.name, archive.stat().st_size, "sha256", digest.hexdigest())
+print("# name\tbuilt at\trecipes commit\tblake3 of the package\tbytes to download")
+rows = []
+for record in redox.glob("recipes/**/target/x86_64-unknown-redox/source*.toml"):
+    if record.name == "source_info.toml":
+        continue
+    package = tomllib.loads(record.read_text())
+    rows.append((package["name"], package.get("time_identifier", ""), package.get("commit_identifier", ""), package["blake3"], str(package.get("network_size", ""))))
+for row in sorted(set(rows)):
+    print("\t".join(row))
+PY

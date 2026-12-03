@@ -416,8 +416,37 @@ their names, and throws the fetched source away when either changes. A new folde
 all it takes to change another of Redox's packages (its recipe is looked for by name under
 `redox/recipes/`), plus marking it `"source"` in `config/my-webdesk.toml`. To move to a newer Redox: put the new revision in `rev`,
 run `git apply --check` for each patch against that revision, and mend the ones that no longer apply. The
-rest of Redox (C library, Orbital, WebKit) comes prebuilt from Redox's package server, which serves
-only its latest build: a build of ours made on another day gets other versions of those.
+rest of Redox (C library, Orbital, WebKit) comes prebuilt from Redox's package server.
+
+### The rest of Redox, which comes ready-made
+
+That server keeps one build of each package, the latest, and so does the one the cross compiler comes
+from: a build of ours made on another day gets other versions, and a version once replaced cannot be
+downloaded again. Three things stand against that:
+
+- **A list in the repository**, `config/prebuilt-packages.lock`, written by every build: each prebuilt
+  package with the day it was built, the commit of Redox's recipes it came from, its hash and size, and
+  the hashes of the cross compiler's archives. A change in it after a build means the server had newer
+  packages, and says which.
+- **A kept copy of the files themselves**, outside the repository (they are binaries, 800 MB): the 137
+  packages as downloaded and the three archives of the cross compiler, in one tar. It is kept beside the
+  repository where the image is built (`../helox-os-packages/`) and attached to a release of the
+  repository on GitHub named for its day, `packages-2026-12-03` for the images of that day. With the list
+  alone the same image could still be made, by compiling every package from Redox's sources at the commits
+  the list names: hours of it, WebKit alone two to four by estimate.
+- **A pinned build**, `PINNED=1 ./build-image.sh`, which takes nothing newer from the server than what is
+  already under `redox/`. To build an old image again: `tar -xf helox-prebuilt-DAY.tar -C redox/` and then
+  the pinned build. It still reads from the network what stays available by version: the sources of the
+  packages we patch (Redox's GitLab, at the revisions in `recipe/*/rev`) and the Rust crates named in the
+  `Cargo.lock` files.
+
+To move everything to a newer Redox: build without `PINNED`, run the tests, and when the image is good
+commit the new list and keep a new copy:
+
+```bash
+cd redox && { find recipes -path '*/target/x86_64-unknown-redox/source*' \( -name '*.pkgar' -o -name '*.toml' \) ! -name source_info.toml; \
+  ls prefix/x86_64-unknown-redox/*.tar.gz; } | tar -cf ../../helox-os-packages/helox-prebuilt-$(date +%F).tar -T -
+```
 
 ## Known problems
 
