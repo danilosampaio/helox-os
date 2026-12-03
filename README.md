@@ -408,6 +408,7 @@ patches applied when the image is built. Today that is four packages, `base`, `b
 | `netstack-tcp-timing.patch` | The network stack's clock runs, and TCP sends small pieces at once (see above) |
 | `inputd-keymap-br.patch` | A Brazilian ABNT2 layout for the input daemon, with dead keys, and the PS/2 driver passes on the key that layout has beside the right Shift |
 | `gtk3/keyboard-layout.patch` | GTK takes the keyboard layout from `XKB_DEFAULT_LAYOUT` instead of always the American one |
+| `kernel/futex-private-key.patch` | A thread that waits since before a fork is woken again: waits on a process's own memory are filed by address space and address, not by the frame, which a fork's copy-on-write changes |
 | `kernel/one-processor.patch` | The kernel is built to use one processor, whatever the machine has (see the known problems) |
 | `xhcid-usb-input.patch` | The USB controller driver no longer loses an event that arrives before its reader is ready, nor trusts a wake-up that a fork can lose: USB keyboards and pointers keep working |
 
@@ -457,17 +458,32 @@ cd redox && { find recipes -path '*/target/x86_64-unknown-redox/source*' \( -nam
   before the window goes full screen.
 - An account whose password was never set is entered with any password, as Redox's own login does; `user`
   is such an account in this image.
-- The system uses one processor only (`recipe/kernel/one-processor.patch` builds the kernel so). With more
-  than one, processes sometimes hang right after being forked, before they run their program, and stay
-  so: the desktop does not come up or come back (black screen), or a shell stops answering, until a
-  reboot. `ps` shows the child with the parent's name and about 65 KB, and `kill -9` says "No such
-  process" for it. Measured with `vmtest/killview.sh` (kill the desktop's window, let the session start it
-  again, 25 rounds) on a VM with four processors: with Redox's kernel a shell hung in every run, also after
-  the network stack's clock was mended; with the kernel built for one processor all 25 rounds passed,
-  with no hung process and the shell and the desktop answering afterwards. A lead, not checked: the
-  kernel keys a futex's waiters by physical address, which a fork's copy-on-write changes, so a wake-up
-  can be lost across a fork. To have all processors again, remove `recipe/kernel/` and the
-  `kernel = "source"` line.
+- The system uses one processor only (`recipe/kernel/one-processor.patch` builds the kernel so), because
+  Redox does not hold up with more. What was found, with `vmtest/killview.sh` (kill the desktop's window,
+  let the session start it again, 25 rounds) and two small programs, on a VM with four processors:
+  - **Found and mended: a wake-up lost across a fork.** The kernel filed a wait (a futex) under the frame
+    of the memory waited on; a fork leaves that frame shared copy-on-write, the parent's next write to it
+    (the one that goes before a wake) moves the parent to a new frame, and the wake looked where nobody
+    waited. A thread waiting since before the fork then slept for ever: any program with threads that
+    starts another program, the desktop's window among them. `vmtest/futex-after-fork.c` shows it in its
+    first round, **with one processor too**; with `recipe/kernel/futex-private-key.patch` 200 rounds of 200
+    pass. With that patch and all four processors the 25 rounds passed in 2 runs of 3; without it in none.
+  - **Not mended: Redox's C library frees a thread's control block while the thread is still ending.**
+    Whoever joins the thread unmaps the block as soon as it has the result, and the thread, not yet out,
+    still uses it: a page fault at the block's address in the library's signal entry, and the kernel ends
+    the thread (6 times in 17 000 threads made and joined by `vmtest/thread-join-storm.c`). With one
+    processor the two hardly ever run at the same moment.
+  - **Not mended: the kernel panics when it runs out of memory.** It ends a process to free memory, and
+    when that process is running on another processor at that moment an assertion of its own fails
+    (`src/context/context.rs:426`, `assertion failed: !self.running`, from `exit_context` in the page
+    fault handler). Everything stops.
+  - **Not explained: a join that never returns.** In the run that failed, the session's own `sort` waited
+    for ever for a thread of its own that was already gone, with no fault reported. The desktop's window
+    is not started again while that `sort` hangs.
+  - **A leak:** a process killed while it is creating a thread leaves a context of 64.8 KB that never runs
+    and cannot be killed (`kill -9` says "No such process"). Seen in every run; nothing hangs on it.
+
+  To have all processors again, remove `recipe/kernel/one-processor.patch`.
 - Redox's process manager could die of an interrupted read (`panicked at src/procmgr.rs:102:40: failed to
   get next event: Interrupted system call` on the serial console, three times in one test run), after which
   nothing could start a process. `recipe/base/procmgr-eintr.patch` makes it wait again. The panic could not
