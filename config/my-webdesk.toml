@@ -13,11 +13,13 @@ intel-one-mono = {}
 webdesk = "source"
 webdesk-bridge = "source"
 helox-install = "source"
-# Redox's own, built here to carry our changes to them (the patches in recipe/base/, bootloader/, gtk3/ and kernel/).
+# Redox's own, built here to carry our changes to them (the patches in recipe/base/, bootloader/, gtk3/, kernel/
+# and pkgutils/).
 base = "source"
 bootloader = "source"
 gtk3 = "source"
 kernel = "source"
+pkgutils = "source"
 # What ours are built against (GTK, WebKit and all they need) comes prebuilt. It has to be said one by one:
 # the cookbook otherwise builds from source everything a source recipe depends on. build-image.sh writes the list.
 # @prebuilt-dependencies@
@@ -44,6 +46,23 @@ data = "pt\n"
 
 # Accented letters at the command line: without this bash takes each byte of one for a command of its own
 # (ç vanished, õ became "(arg: 5)").
+# What `pkg` leaves as it is: the packages above, which Redox's server has under the same names without our
+# changes, and the C library, which has to match the kernel it was tested with. Everything else is installed
+# and updated from Redox's server as on Redox.
+[[files]]
+path = "/etc/pkg/hold"
+data = """
+# Packages that pkg neither updates nor installs over, one name to a line.
+# Helox changes the first five; the server's packages of the same names would undo that.
+base
+bootloader
+gtk3
+kernel
+pkgutils
+# Kept in step with the kernel above.
+relibc
+"""
+
 [[files]]
 path = "/etc/inputrc"
 data = """

@@ -1,0 +1,79 @@
+diff --git a/pkg-cli/src/main.rs b/pkg-cli/src/main.rs
+index d040f9e..e367344 100644
+--- a/pkg-cli/src/main.rs
++++ b/pkg-cli/src/main.rs
+@@ -122,6 +122,28 @@ fn process_packages(input: Vec<String>, library: &mut Library, all: bool) -> Vec
+     }
+ }
+ 
++/// Leaves out the packages this system holds back: the names in `/etc/pkg/hold`, one to a line. They are
++/// the packages the system was built with in a form of its own, which the server's packages of the same
++/// names would silently undo. To let one go, take its line out of that file.
++fn without_held(packages: Vec<PackageName>) -> Vec<PackageName> {
++    let Ok(list) = std::fs::read_to_string("/etc/pkg/hold") else {
++        return packages;
++    };
++    let held: Vec<&str> = list
++        .lines()
++        .map(str::trim)
++        .filter(|line| !line.is_empty() && !line.starts_with('#'))
++        .collect();
++    let (kept, free): (Vec<PackageName>, Vec<PackageName>) = packages
++        .into_iter()
++        .partition(|package| held.contains(&package.as_str()));
++    if !kept.is_empty() {
++        let names: Vec<&str> = kept.iter().map(|package| package.as_str()).collect();
++        eprintln!("Held back by /etc/pkg/hold: {}", names.join(", "));
++    }
++    free
++}
++
+ fn main() {
+     let mut args = Cli::parse();
+     let mut callback = IndicatifCallback::new();
+@@ -270,7 +292,10 @@ fn execute_command(
+     let library = &mut library;
+     match cli.command {
+         Commands::Install { packages, all } => {
+-            let packages = process_packages(packages, library, all);
++            let packages = without_held(process_packages(packages, library, all));
++            if packages.is_empty() {
++                return Ok(());
++            }
+             library.install(packages)?;
+             needs_apply = true;
+         }
+@@ -281,7 +306,7 @@ fn execute_command(
+         }
+         Commands::Update { packages, all } => {
+             let empty = packages.is_empty();
+-            let packages = process_packages(packages, library, all || empty);
++            let packages = without_held(process_packages(packages, library, all || empty));
+             library.update(packages)?;
+             needs_apply = true;
+         }
+diff --git a/pkg-lib/src/net_backend/ureq_backend.rs b/pkg-lib/src/net_backend/ureq_backend.rs
+index fa6ba90..1473e5e 100644
+--- a/pkg-lib/src/net_backend/ureq_backend.rs
++++ b/pkg-lib/src/net_backend/ureq_backend.rs
+@@ -33,7 +33,19 @@ impl DownloadBackend for UreqBackend {
+         callback: Rc<RefCell<dyn Callback>>,
+     ) -> Result<(), DownloadError> {
+         let mut callback = callback.borrow_mut();
+-        let mut resp = self.client.get(remote_path).call()?;
++        // On Redox a name is sometimes not resolved at the first asking ("failed to lookup address
++        // information: Try again"), and a download that has not begun loses nothing by being asked
++        // for again. An answer from the server, whatever its status, is not asked for twice.
++        let mut tries = 0;
++        let mut resp = loop {
++            match self.client.get(remote_path).call() {
++                Err(ureq::Error::StatusCode(code)) => {
++                    return Err(ureq::Error::StatusCode(code).into());
++                }
++                Err(_) if tries < 3 => tries += 1,
++                other => break other?,
++            }
++        };
+ 
+         callback.download_start(remote_len.unwrap_or(0), remote_path);
+         let mut resp = resp.body_mut().as_reader();
