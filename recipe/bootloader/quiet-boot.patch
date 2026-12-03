@@ -1,8 +1,35 @@
 diff --git a/src/main.rs b/src/main.rs
-index 28d1e24..de17556 100644
+index 28d1e24..33e9a0c 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -163,8 +163,10 @@ fn select_mode(
+@@ -12,6 +12,7 @@ use core::{
+     cmp,
+     fmt::{self, Write},
+     mem, ptr, slice, str,
++    sync::atomic::{AtomicBool, Ordering},
+ };
+ use redoxfs::{Disk, Node, TreeData};
+ 
+@@ -30,6 +31,18 @@ const KIBI: usize = 1024;
+ const MIBI: usize = KIBI * KIBI;
+ 
+ //TODO: allocate this in a more reasonable manner
++/// Whether the screen shows this tree's picture instead of the firmware's text.
++static PICTURED: AtomicBool = AtomicBool::new(false);
++
++/// Prints what is only news of progress, unless the picture is up: there it would be written across it.
++macro_rules! told {
++    ($($arg:tt)*) => {
++        if !PICTURED.load(Ordering::Relaxed) {
++            print!($($arg)*);
++        }
++    };
++}
++
+ static mut AREAS: [OsMemoryEntry; 1024] = [OsMemoryEntry {
+     base: 0,
+     size: 0,
+@@ -163,8 +176,10 @@ fn select_mode(
          print!(", best resolution: {}x{}", best_width, best_height);
          for (mode, _text) in modes.iter() {
              if mode.width == best_width && mode.height == best_height {
@@ -15,14 +42,14 @@ index 28d1e24..de17556 100644
              }
          }
      }
-@@ -292,6 +294,43 @@ fn select_mode(
+@@ -292,6 +307,73 @@ fn select_mode(
      mode_opt
  }
  
 +/// A still picture for the time from here until the system shows its own: the rings of the desktop's
 +/// backdrop, in its colours, on its dark ground. Drawn with whole numbers only.
 +#[cfg(target_os = "uefi")]
-+fn splash(mode: &OsVideoMode) {
++fn splash(mode: &OsVideoMode) -> bool {
 +    const GROUND: u32 = 0x0001_060B;
 +    const LIGHT: u32 = 0x0022_E3FF;
 +    const DIM: u32 = 0x000C_4A58;
@@ -31,7 +58,7 @@ index 28d1e24..de17556 100644
 +
 +    let (stride, width, height) = (mode.stride as usize, mode.width as usize, mode.height as usize);
 +    if mode.base == 0 || stride < width {
-+        return;
++        return false;
 +    }
 +    // SAFETY: the mode just set says the screen's memory starts at `base` and holds `height` rows of
 +    // `stride` pixels of four bytes each.
@@ -54,17 +81,130 @@ index 28d1e24..de17556 100644
 +            }
 +        }
 +    }
++    PICTURED.store(true, Ordering::Relaxed);
++    true
++}
++
++/// Under the rings of a screen `splash` has drawn on: how much of something long is done, as a thin line
++/// that fills from the left; or, with nothing to tell, no line.
++#[cfg(target_os = "uefi")]
++fn bar(mode: &OsVideoMode, done_of: Option<(u64, u64)>) {
++    const GROUND: u32 = 0x0001_060B;
++    const LIGHT: u32 = 0x0022_E3FF;
++    const DIM: u32 = 0x000C_4A58;
++    const LONG: usize = 192;
++
++    let (stride, width, height) = (mode.stride as usize, mode.width as usize, mode.height as usize);
++    let (left, top) = (width / 2, height / 2 + 132);
++    if left < LONG / 2 || top + 2 > height {
++        return;
++    }
++    let left = left - LONG / 2;
++    let lit = match done_of {
++        Some((done, of)) if of > 0 => (cmp::min(done, of) * LONG as u64 / of) as usize,
++        _ => 0,
++    };
++    // SAFETY: as in `splash`, which found this mode's memory usable.
++    let pixels = unsafe { slice::from_raw_parts_mut(mode.base as *mut u32, stride * height) };
++    for row in pixels.chunks_mut(stride).skip(top).take(2) {
++        let line = &mut row[left..left + LONG];
++        line.fill(if done_of.is_some() { DIM } else { GROUND });
++        line[..lit].fill(LIGHT);
++    }
 +}
 +
  fn redoxfs<O: Os>(os: &O) -> (redoxfs::FileSystem<O::D>, Option<&'static [u8]>) {
      let attempts = 10;
      for attempt in 0..=attempts {
-@@ -600,6 +639,8 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
+@@ -387,7 +469,7 @@ fn load_to_memory<O: Os>(
+ 
+         let size = node.data().size();
+ 
+-        print!("{}: 0/{} MiB", path, size / MIBI as u64);
++        told!("{}: 0/{} MiB", path, size / MIBI as u64);
+ 
+         let ptr = os.alloc_zeroed_page_aligned(size as usize);
+         if ptr.is_null() {
+@@ -398,13 +480,13 @@ fn load_to_memory<O: Os>(
+ 
+         let mut i = 0;
+         for chunk in slice.chunks_mut(MIBI) {
+-            print!("\r{}: {}/{} MiB", path, i / MIBI as u64, size / MIBI as u64);
++            told!("\r{}: {}/{} MiB", path, i / MIBI as u64, size / MIBI as u64);
+             i += tx
+                 .read_node_inner(&node, i, chunk)
+                 .unwrap_or_else(|err| panic!("Failed to read `{}` file: {}", path, err))
+                 as u64;
+         }
+-        println!("\r{}: {}/{} MiB", path, i / MIBI as u64, size / MIBI as u64);
++        told!("\r{}: {}/{} MiB\n", path, i / MIBI as u64, size / MIBI as u64);
+ 
+         if filetype == Filetype::Elf {
+             let magic = &slice[..4];
+@@ -502,6 +584,20 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
+         mode_opts.push(select_mode(os, output_i, &mut live, &mut edit_env));
+     }
+ 
++    // In this tree the screen changes to its final mode here, before anything long is read, so that the
++    // picture is what is seen meanwhile: from a USB stick the copy below takes a minute or more.
++    #[cfg(target_os = "uefi")]
++    let mut pictured = None;
++    #[cfg(target_os = "uefi")]
++    for (output_i, mode_opt) in mode_opts.iter_mut().enumerate() {
++        if let Some(mode) = mode_opt {
++            os.set_video_mode(output_i, mode);
++            if splash(mode) {
++                pictured.get_or_insert(*mode);
++            }
++        }
++    }
++
+     let stack_size = 128 * KIBI;
+     let stack_base = os.alloc_zeroed_page_aligned(stack_size);
+     if stack_base.is_null() {
+@@ -511,7 +607,7 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
+     let live_opt = if live {
+         let size = fs.header.size();
+ 
+-        print!("live: 0/{} MiB", size / MIBI as u64);
++        told!("live: 0/{} MiB", size / MIBI as u64);
+ 
+         let ptr = os.alloc_zeroed_page_aligned(size as usize);
+         if ptr.is_null() {
+@@ -526,7 +622,11 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
+             let mut num_attempts = 0;
+ 
+             while failed {
+-                print!("\rlive: {}/{} MiB", i / MIBI as u64, size / MIBI as u64);
++                told!("\rlive: {}/{} MiB", i / MIBI as u64, size / MIBI as u64);
++                #[cfg(target_os = "uefi")]
++                if let Some(mode) = &pictured {
++                    bar(mode, Some((i, size)));
++                }
+                 i += unsafe {
+                     let increment = fs
+                         .disk
+@@ -546,9 +646,13 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
+                 };
+             }
+         }
+-        println!("\rlive: {}/{} MiB", i / MIBI as u64, size / MIBI as u64);
++        told!("\rlive: {}/{} MiB\n", i / MIBI as u64, size / MIBI as u64);
++        #[cfg(target_os = "uefi")]
++        if let Some(mode) = &pictured {
++            bar(mode, None);
++        }
+ 
+-        println!("Switching to live disk");
++        told!("Switching to live disk\n");
+         unsafe {
+             LIVE_OPT = Some((fs.block, slice::from_raw_parts_mut(ptr, size as usize)));
+         }
+@@ -597,6 +701,7 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
+     // Select the final video modes before taking the UEFI memory-map snapshot
+     // used to build the AArch64 page tables. SetMode may change the framebuffer
+     // address and its cacheability descriptors.
++    #[cfg(not(target_os = "uefi"))]
      for (output_i, mode_opt) in mode_opts.iter_mut().enumerate() {
          if let Some(mode) = mode_opt {
              os.set_video_mode(output_i, mode);
-+            #[cfg(target_os = "uefi")]
-+            splash(mode);
-         }
-     }
- 
