@@ -292,7 +292,7 @@ are the things worth noting when trying one:
 | The keyboard types and the pointer moves | Redox has drivers for USB and PS/2 input; a laptop's touchpad on I2C has none |
 | The top strip shows a network address (the last meter) | Wired network on a few Intel and Realtek cards only; no Wi-Fi |
 | The Install app lists the machine's disk | NVMe and SATA (AHCI) disks are known to Redox; a disk it does not list cannot be installed to |
-| Programs open and the Terminal answers | One processor is in use, whatever the machine has (see the known problems) |
+| Programs open and the Terminal answers | All the machine's processors are in use since 2026-12-03; until then the kernel was built for one (see the known problems) |
 
 To use the stick for something else afterwards, give it a new partition table and file system with the
 system's disk tool (on Fedora, "Disks": Format Disk).
@@ -507,13 +507,14 @@ In the VM the sign-in screen is there about five and a half seconds after power-
 ## Changes we keep to Redox's own code
 
 Redox takes no contributions written with a language model, so what we fix in its code stays here, as
-patches applied when the image is built. Today that is four packages, `base`, `bootloader`, `gtk3` and
-`kernel`, each with a folder in `recipe/`:
+patches applied when the image is built. Today that is five packages, `base`, `bootloader`, `gtk3`,
+`kernel` and `pkgutils`, each with a folder in `recipe/`:
 
 | File | What it does |
 |---|---|
 | `base/rev`, `bootloader/rev`, `gtk3/rev`, `kernel/rev` | The revision of Redox's repository the patches are made for: the one the prebuilt package came from |
 | `bootloader/boot-entry.patch` | The boot loader, when it finds a Helox installed on a disk of the machine with no boot entry for it, adds one to the firmware (see "Install Helox beside another system") |
+| `pkgutils/hold-and-retry.patch` | `pkg` leaves alone the packages named in `/etc/pkg/hold`, and asks again when a name is not resolved at the first try |
 | `bootloader/quiet-boot.patch` | The boot loader takes the screen's own resolution without showing its list, and paints the boot picture |
 | `fbbootlogd-splash.patch` | The boot log program shows a still picture instead of the log |
 | `procmgr-eintr.patch` | The process manager waits again when a signal interrupts it, instead of dying |
@@ -521,7 +522,9 @@ patches applied when the image is built. Today that is four packages, `base`, `b
 | `inputd-keymap-br.patch` | A Brazilian ABNT2 layout for the input daemon, with dead keys, and the PS/2 driver passes on the key that layout has beside the right Shift |
 | `gtk3/keyboard-layout.patch` | GTK takes the keyboard layout from `XKB_DEFAULT_LAYOUT` instead of always the American one |
 | `kernel/futex-private-key.patch` | A thread that waits since before a fork is woken again: waits on a process's own memory are filed by address space and address, not by the frame, which a fork's copy-on-write changes |
-| `kernel/one-processor.patch` | The kernel is built to use one processor, whatever the machine has (see the known problems) |
+| `kernel/futex-wake-unmapped.patch` | A wake at an address that is no longer mapped wakes nobody and is no error: the C library does that when a thread ends after whoever joined it has freed its control block, and the error made the thread abort |
+| `kernel/kill-while-blocking.patch` | A thread marked to be killed by another processor while it is going to sleep is not put to sleep, so that a program with several threads finishes ending (see the known problems) |
+| `kernel/oom-other-processor.patch` | Out of memory, the kernel does not take apart a process that is running on another processor: it marks it and waits for it to end itself |
 | `xhcid-usb-input.patch` | The USB controller driver no longer loses an event that arrives before its reader is ready, nor trusts a wake-up that a fork can lose: USB keyboards and pointers keep working |
 
 `build-image.sh` pins each package to its `rev`, applies every `*.patch` of its folder in the order of
@@ -530,6 +533,22 @@ all it takes to change another of Redox's packages (its recipe is looked for by 
 `redox/recipes/`), plus marking it `"source"` in `config/my-webdesk.toml`. To move to a newer Redox: put the new revision in `rev`,
 run `git apply --check` for each patch against that revision, and mend the ones that no longer apply. The
 rest of Redox (C library, Orbital, WebKit) comes prebuilt from Redox's package server.
+
+### Installing and updating packages with `pkg`
+
+Redox's package manager works as on Redox: `pkg search`, `pkg install nano`, `pkg remove`, `pkg update`,
+from Redox's server (`/etc/pkg.d/50_redox`). One thing had to change. `pkg update` replaces every installed
+package that differs from the server's of the same name, and the packages built here with our patches
+differ: unchanged, it put Redox's own `base`, `bootloader`, `gtk3` and `kernel` back and undid every fix
+above. So this image's `pkg` skips the names in `/etc/pkg/hold`, for `update` and for `install` alike, and
+says so (`Held back by /etc/pkg/hold: ...`). The file names the five patched packages and `relibc`, the C
+library, which stays in step with the kernel. To let one go, take its line out.
+
+Tried in a VM: `nano` installed and ran; `pkg install base` did nothing; `pkg update` replaced 130 packages
+and held those six; after a restart the desktop came up and a terminal opened. What this does not give: the
+held packages only change with a new Helox image, and a package from the server may one day want a newer C
+library than the one held (it then fails to start; nothing else is harmed). The cure for both is a package
+server of Helox's own, which does not exist.
 
 ### The rest of Redox, which comes ready-made
 
@@ -570,32 +589,45 @@ cd redox && { find recipes -path '*/target/x86_64-unknown-redox/source*' \( -nam
   before the window goes full screen.
 - An account whose password was never set is entered with any password, as Redox's own login does; `user`
   is such an account in this image.
-- The system uses one processor only (`recipe/kernel/one-processor.patch` builds the kernel so), because
-  Redox does not hold up with more. What was found, with `vmtest/killview.sh` (kill the desktop's window,
-  let the session start it again, 25 rounds) and two small programs, on a VM with four processors:
-  - **Found and mended: a wake-up lost across a fork.** The kernel filed a wait (a futex) under the frame
-    of the memory waited on; a fork leaves that frame shared copy-on-write, the parent's next write to it
-    (the one that goes before a wake) moves the parent to a new frame, and the wake looked where nobody
-    waited. A thread waiting since before the fork then slept for ever: any program with threads that
-    starts another program, the desktop's window among them. `vmtest/futex-after-fork.c` shows it in its
-    first round, **with one processor too**; with `recipe/kernel/futex-private-key.patch` 200 rounds of 200
-    pass. With that patch and all four processors the 25 rounds passed in 2 runs of 3; without it in none.
-  - **Not mended: Redox's C library frees a thread's control block while the thread is still ending.**
-    Whoever joins the thread unmaps the block as soon as it has the result, and the thread, not yet out,
-    still uses it: a page fault at the block's address in the library's signal entry, and the kernel ends
-    the thread (6 times in 17 000 threads made and joined by `vmtest/thread-join-storm.c`). With one
-    processor the two hardly ever run at the same moment.
-  - **Not mended: the kernel panics when it runs out of memory.** It ends a process to free memory, and
-    when that process is running on another processor at that moment an assertion of its own fails
-    (`src/context/context.rs:426`, `assertion failed: !self.running`, from `exit_context` in the page
-    fault handler). Everything stops.
-  - **Not explained: a join that never returns.** In the run that failed, the session's own `sort` waited
-    for ever for a thread of its own that was already gone, with no fault reported. The desktop's window
-    is not started again while that `sort` hangs.
-  - **A leak:** a process killed while it is creating a thread leaves a context of 64.8 KB that never runs
-    and cannot be killed (`kill -9` says "No such process"). Seen in every run; nothing hangs on it.
+- With more than one processor Redox did not hold up: programs hung when they ended, and running out of
+  memory stopped the machine. What was found on a VM with four processors, and what was done:
+  - **Mended: a wake-up lost across a fork.** The kernel filed a wait (a futex) under the frame of the
+    memory waited on; a fork leaves that frame shared copy-on-write, the parent's next write to it (the
+    one that goes before a wake) moves the parent to a new frame, and the wake looked where nobody waited.
+    A thread waiting since before the fork then slept for ever: any program with threads that starts
+    another program, the desktop's window among them. `vmtest/futex-after-fork.c` shows it in its first
+    round, **with one processor too**; with `recipe/kernel/futex-private-key.patch` 200 rounds of 200 pass.
+  - **Mended: a kill lost when a program ends.** When a program's main thread ends, its other threads are
+    marked to be killed and made runnable. The mark is acted on where a system call ends, from a copy each
+    processor takes when it switches to a thread. A thread marked by another processor at the moment it
+    was going to sleep, between blocking and switching away, found itself runnable, went back to its
+    program as if woken, came round to wait again, and then slept for good; its program never finished
+    ending, and whatever waited for that program waited for ever. This was the hang: four loops of
+    `echo b | sort -u` side by side all stopped within 15 seconds (`sort` keeps a thread waiting for work).
+    With `recipe/kernel/kill-while-blocking.patch` a thread so marked is not put to sleep: more than
+    10 000 such runs went by without a stop, and `vmtest/killview.sh` (kill the desktop's window, let the
+    session start it again) passed its 25 rounds.
+  - **Mended: the kernel panicked when it ran out of memory.** It ends a process to free memory, and when
+    that process was running on another processor an assertion of its own failed (`assertion failed:
+    !self.running`, from `exit_context` in the page fault handler) and everything stopped. With
+    `recipe/kernel/oom-other-processor.patch` such a process is marked instead, and ends itself within a
+    moment: three programs eating memory at once were killed one after another and the rest went on.
+  - **Mended from the kernel's side: a thread that aborted as it ended.** Redox's C library ends a
+    thread by marking its result ready and then waking whoever joins it, through a word in the thread's
+    control block. A joiner that was not yet asleep sees the mark and unmaps the block at once; the wake
+    then named memory that was gone, the kernel answered with an error, and the library aborted the
+    thread, in a handler that needs the same block (an invalid opcode, then a page fault at the block's
+    address, 5 times in 19 000 threads of `vmtest/thread-join-storm.c`, after which the program stood
+    still). With `recipe/kernel/futex-wake-unmapped.patch` such a wake is no error: 20 000 threads made
+    and joined with no fault. The library still frees the block too early; nothing else was seen to
+    trip on it.
+  - **Not mended: the kernel loses memory for every thread that ends.** About 77 KB each, never given
+    back, not even when the program is gone: 34 000 threads made and joined took 2.6 GB and the machine
+    ran out. A run of `sort`, which has threads, costs about 80 KB; a program of one thread about 4 KB.
+    It is so with one processor and without our patches too. Not found yet.
 
-  To have all processors again, remove `recipe/kernel/one-processor.patch`.
+  The kernel is built for all processors again (`recipe/kernel/one-processor.patch` is gone). To build it
+  for one, comment `"multi_core"` and `"numa"` out of the default features in the kernel's `Cargo.toml`.
 - Redox's process manager could die of an interrupted read (`panicked at src/procmgr.rs:102:40: failed to
   get next event: Interrupted system call` on the serial console, three times in one test run), after which
   nothing could start a process. `recipe/base/procmgr-eintr.patch` makes it wait again. The panic could not
