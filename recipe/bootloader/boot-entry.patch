@@ -1,0 +1,173 @@
+diff --git a/src/os/uefi/helox.rs b/src/os/uefi/helox.rs
+new file mode 100644
+index 0000000..be4a518
+--- /dev/null
++++ b/src/os/uefi/helox.rs
+@@ -0,0 +1,145 @@
++//! Tells the firmware of a Helox that was installed beside another system.
++//!
++//! The installer runs under Redox, which cannot reach the firmware's variables: it leaves the boot loader
++//! in the disk's EFI partition, as `\EFI\helox\bootx64.efi`, and nothing more. This program can reach them,
++//! and it runs at every start, from the USB stick or from a disk: when it finds that file and no boot entry
++//! that names it, it adds one, called "Helox", at the end of the boot order. The system that started the
++//! machine before goes on starting it; Helox is there to be chosen in the firmware's boot menu.
++
++use alloc::{format, string::String, vec::Vec};
++use core::{ptr, slice};
++use std::{ffi::wstr, fs::FileSystem, loaded_image::LoadedImage, proto::Protocol, vars};
++use uefi::{
++    Handle,
++    boot::LocateSearchType,
++    device::{DevicePath, DevicePathType},
++    status::Status,
++};
++
++use super::device::DevicePathProtocol;
++
++const LOADER: &str = "\\EFI\\helox\\bootx64.efi";
++const NAME: &str = "Helox";
++
++/// The bytes of a device path, without the node that ends it.
++fn path_bytes(path: &DevicePath) -> Vec<u8> {
++    let mut bytes = Vec::new();
++    let mut node = path as *const DevicePath;
++    loop {
++        let (kind, length) = unsafe { ((*node).Type, (*node).Length as usize) };
++        // A node shorter than its own header would be walked for ever.
++        if kind == DevicePathType::End as u8 || length < 4 {
++            return bytes;
++        }
++        bytes.extend_from_slice(unsafe { slice::from_raw_parts(node as *const u8, length) });
++        node = (node as usize + length) as *const DevicePath;
++    }
++}
++
++/// The path the firmware is to start: the partition's own, then the file in it, then the end.
++fn loader_path(partition: &DevicePath) -> Vec<u8> {
++    let mut path = path_bytes(partition);
++    let name = wstr(LOADER);
++    // A file node: media (4), file path (4), its length, the name in 16-bit letters with its zero.
++    path.extend_from_slice(&[4, 4]);
++    path.extend_from_slice(&((4 + name.len() * 2) as u16).to_le_bytes());
++    for letter in &name {
++        path.extend_from_slice(&letter.to_le_bytes());
++    }
++    path.extend_from_slice(&[0x7f, 0xff, 4, 0]);
++    path
++}
++
++/// The path a boot entry names: after its attributes, the length of the path and its description.
++fn entry_path(entry: &[u8]) -> Option<&[u8]> {
++    let length = u16::from_le_bytes([*entry.get(4)?, *entry.get(5)?]) as usize;
++    let mut at = 6;
++    while u16::from_le_bytes([*entry.get(at)?, *entry.get(at + 1)?]) != 0 {
++        at += 2;
++    }
++    entry.get(at + 2..at + 2 + length)
++}
++
++/// Whether this very program is the installed loader. Then the entry that started it is there, and there
++/// is nothing to look for.
++fn is_the_installed_one() -> bool {
++    let Ok(image) = LoadedImage::handle_protocol(std::handle()) else { return false };
++    if image.0.FilePath == 0 {
++        return false;
++    }
++    // The file this program was started from, as the firmware names it: the letters of its file nodes.
++    let mut name = String::new();
++    for pair in path_bytes(unsafe { &*(image.0.FilePath as *const DevicePath) }).chunks_exact(2) {
++        if let Some(letter) = char::from_u32(u32::from(u16::from_le_bytes([pair[0], pair[1]]))) {
++            name.extend(letter.to_uppercase());
++        }
++    }
++    name.contains("\\EFI\\HELOX\\")
++}
++
++/// Has the firmware bring up every device it knows. Started from a USB stick, it has brought up the stick
++/// and little else: the disk Helox was installed on may not be among its file systems yet.
++fn connect_everything() {
++    let services = &std::system_table().BootServices;
++    let mut count = 0;
++    let mut handles: *mut Handle = ptr::null_mut();
++    if (services.LocateHandleBuffer)(LocateSearchType::AllHandles, ptr::null(), ptr::null(), &mut count, &mut handles) != Status::SUCCESS {
++        return;
++    }
++    // The library names this call without its arguments and keeps it to itself; it is the entry of the
++    // firmware's table that follows SetWatchdogTimer, as the UEFI specification lays the table out.
++    type Connect = extern "efiapi" fn(Handle, *const Handle, *const DevicePath, bool) -> Status;
++    let connect: Connect = unsafe { *(ptr::addr_of!(services.SetWatchdogTimer).cast::<usize>().add(1).cast::<Connect>()) };
++    for handle in unsafe { slice::from_raw_parts(handles, count) } {
++        let _ = connect(*handle, ptr::null(), ptr::null(), true);
++    }
++}
++
++pub fn register() {
++    if is_the_installed_one() {
++        return;
++    }
++    connect_everything();
++    let Ok(handles) = FileSystem::locate_handle() else { return };
++    for handle in handles {
++        let Ok(mut files) = FileSystem::handle_protocol(handle) else { continue };
++        let Ok(mut root) = files.root() else { continue };
++        if root.open(&wstr(LOADER)).is_err() {
++            continue;
++        }
++        let Ok(partition) = DevicePathProtocol::handle_protocol(handle) else { continue };
++        let wanted = loader_path(partition.0);
++
++        // Every entry there is, in the boot order or out of it: is this loader named already?
++        let order = vars::get_boot_order().unwrap_or_default();
++        let mut free = None;
++        let mut known = false;
++        for number in 0..=0x00ff_u16 {
++            match vars::get_boot_item(number) {
++                Ok(entry) => known |= entry_path(&entry) == Some(&wanted[..]),
++                Err(_) if free.is_none() && !order.contains(&number) => free = Some(number),
++                Err(_) => {}
++            }
++        }
++        if known {
++            continue;
++        }
++        let Some(number) = free else { continue };
++
++        // Active (1); the length of the path; the name; the path.
++        let mut entry = Vec::new();
++        entry.extend_from_slice(&1u32.to_le_bytes());
++        entry.extend_from_slice(&(wanted.len() as u16).to_le_bytes());
++        for letter in wstr(NAME) {
++            entry.extend_from_slice(&letter.to_le_bytes());
++        }
++        entry.extend_from_slice(&wanted);
++
++        let mut new_order = order;
++        new_order.push(number);
++        match vars::set_boot_item(number, &entry).and_then(|_| vars::set_boot_order(&new_order)) {
++            Ok(_) => log::info!("{}", format!("Helox: boot entry Boot{number:04X} added for {LOADER}")),
++            Err(status) => log::warn!("Helox: the firmware refused the boot entry: {:?}", status),
++        }
++    }
++}
+diff --git a/src/os/uefi/mod.rs b/src/os/uefi/mod.rs
+index f55d8e8..ab6f220 100644
+--- a/src/os/uefi/mod.rs
++++ b/src/os/uefi/mod.rs
+@@ -25,6 +25,7 @@ mod arch;
+ mod device;
+ mod disk;
+ mod display;
++mod helox;
+ #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+ pub mod dtb;
+ mod memory_map;
+@@ -419,6 +420,9 @@ pub extern "C" fn main() -> Status {
+         println!("Failed to set max mode: {:?}", err);
+     }
+ 
++    // Before anything is started: a Helox installed on a disk of this machine gets its boot entry.
++    helox::register();
++
+     if let Err(err) = arch::main() {
+         panic!("App error: {:?}", err);
+     }
