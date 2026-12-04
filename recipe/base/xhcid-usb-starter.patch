@@ -1,0 +1,303 @@
+diff --git a/drivers/usb/xhcid/src/main.rs b/drivers/usb/xhcid/src/main.rs
+index 82170d6..023dbbc 100644
+--- a/drivers/usb/xhcid/src/main.rs
++++ b/drivers/usb/xhcid/src/main.rs
+@@ -42,6 +42,7 @@ use crate::xhci::{InterruptMethod, Xhci};
+ // mean anything.
+ pub mod driver_interface;
+ 
++mod spawner;
+ mod usb;
+ mod xhci;
+ 
+@@ -122,6 +123,9 @@ fn main() {
+ }
+ 
+ fn daemon(daemon: daemon::Daemon, mut pcid_handle: PciFunctionHandle) -> ! {
++    // Before any thread is started.
++    spawner::start();
++
+     let address = unsafe { pcid_handle.map_bar(0, MemoryType::Uncacheable) }
+         .ptr
+         .as_ptr()
+diff --git a/drivers/usb/xhcid/src/spawner.rs b/drivers/usb/xhcid/src/spawner.rs
+new file mode 100644
+index 0000000..8871709
+--- /dev/null
++++ b/drivers/usb/xhcid/src/spawner.rs
+@@ -0,0 +1,147 @@
++//! Starts the drivers of the devices from a process of its own, which has a single thread.
++//!
++//! A process made by `fork` keeps, for ever, the locks that the other threads of its parent held
++//! at that instant. When one of them was inside the C library's allocator, the new process stood
++//! still at its first allocation, before it became the device's driver, and so did the thread that
++//! was enumerating the ports: no device after that one was ever set up. So the forking is left to
++//! a process without other threads. It is split off before this driver starts any thread, and is
++//! told through a pipe what to start and what to end.
++
++use std::collections::HashMap;
++use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
++use std::process::{Child, Command, Stdio};
++use std::sync::{Mutex, OnceLock};
++use std::time::Duration;
++
++struct Link {
++    requests: PipeWriter,
++    answers: BufReader<PipeReader>,
++}
++
++static LINK: OnceLock<Mutex<Link>> = OnceLock::new();
++
++/// Between the fields of a request. Each request and each answer is one line.
++const SEPARATOR: char = '\x1f';
++
++/// Splits the starter off. To be called while this process has one thread only.
++pub fn start() {
++    let (request_reader, request_writer) = io::pipe().expect("xhcid: failed to create a pipe");
++    let (answer_reader, answer_writer) = io::pipe().expect("xhcid: failed to create a pipe");
++
++    unsafe extern "C" {
++        fn fork() -> i32;
++    }
++
++    match unsafe { fork() } {
++        -1 => panic!(
++            "xhcid: failed to fork the driver starter: {}",
++            io::Error::last_os_error()
++        ),
++        0 => {
++            drop(request_writer);
++            drop(answer_reader);
++            run(BufReader::new(request_reader), answer_writer)
++        }
++        _ => {
++            let link = Link {
++                requests: request_writer,
++                answers: BufReader::new(answer_reader),
++            };
++            if LINK.set(Mutex::new(link)).is_err() {
++                panic!("xhcid: the driver starter was started twice");
++            }
++        }
++    }
++}
++
++fn run(requests: BufReader<PipeReader>, mut answers: PipeWriter) -> ! {
++    let mut children: HashMap<u32, Child> = HashMap::new();
++
++    for line in requests.lines() {
++        let Ok(line) = line else { break };
++        let mut fields = line.split(SEPARATOR);
++
++        let answer = match (fields.next(), fields.next()) {
++            (Some("start"), Some(command)) => {
++                match Command::new(command)
++                    .args(fields)
++                    .stdin(Stdio::null())
++                    .spawn()
++                {
++                    Ok(child) => {
++                        let id = child.id();
++                        children.insert(id, child);
++                        id.to_string()
++                    }
++                    Err(err) => format!("failed: {err}"),
++                }
++            }
++            (Some("end"), Some(id)) => {
++                match id.parse().ok().and_then(|id: u32| children.remove(&id)) {
++                    Some(mut child) => {
++                        let killed = child.kill();
++                        let mut gone = false;
++                        for _ in 0..50 {
++                            if !matches!(child.try_wait(), Ok(None)) {
++                                gone = true;
++                                break;
++                            }
++                            std::thread::sleep(Duration::from_millis(10));
++                        }
++                        match killed {
++                            Ok(()) if gone => String::from("ended"),
++                            Ok(()) => String::from("failed: still running"),
++                            Err(err) => format!("failed: {err}"),
++                        }
++                    }
++                    None => String::from("failed: not a driver that was started here"),
++                }
++            }
++            _ => String::from("failed: unknown request"),
++        };
++
++        if writeln!(answers, "{answer}").is_err() {
++            break;
++        }
++    }
++
++    // The controller's driver is gone.
++    std::process::exit(0)
++}
++
++fn ask(request: String) -> io::Result<String> {
++    let mut link = LINK
++        .get()
++        .expect("xhcid: the driver starter was not started")
++        .lock()
++        .unwrap();
++
++    writeln!(link.requests, "{request}")?;
++    let mut answer = String::new();
++    if link.answers.read_line(&mut answer)? == 0 {
++        return Err(io::Error::other("the driver starter is gone"));
++    }
++    let answer = answer.trim_end();
++
++    match answer.strip_prefix("failed: ") {
++        Some(reason) => Err(io::Error::other(reason.to_owned())),
++        None => Ok(answer.to_owned()),
++    }
++}
++
++/// Starts a device's driver, and returns the number of its process.
++pub fn start_driver(command: &str, args: &[String]) -> io::Result<u32> {
++    let mut request = format!("start{SEPARATOR}{command}");
++    for arg in args {
++        request.push(SEPARATOR);
++        request.push_str(arg);
++    }
++    ask(request)?
++        .parse()
++        .map_err(|_| io::Error::other("the driver starter gave no process number"))
++}
++
++/// Ends a driver that `start_driver` started.
++pub fn end_driver(id: u32) -> io::Result<()> {
++    ask(format!("end{SEPARATOR}{id}")).map(|_| ())
++}
+diff --git a/drivers/usb/xhcid/src/xhci.rs b/drivers/usb/xhcid/src/xhci.rs
+index 49f70cb..aff20c2 100644
+--- a/drivers/usb/xhcid/src/xhci.rs
++++ b/drivers/usb/xhcid/src/xhci.rs
+@@ -12,7 +12,7 @@
+ use std::collections::BTreeMap;
+ use std::sync::atomic::AtomicUsize;
+ use std::sync::{Arc, Mutex};
+-use std::{process, thread};
++use std::thread;
+ 
+ use chashmap::CHashMap;
+ use common::dma::Dma;
+@@ -116,7 +116,7 @@ pub struct Xhci<const N: usize> {
+     handles: CHashMap<usize, scheme::Handle>,
+     next_handle: AtomicUsize,
+     port_states: CHashMap<PortId, PortState<N>>,
+-    drivers: CHashMap<PortId, Vec<process::Child>>,
++    drivers: CHashMap<PortId, Vec<u32>>,
+     scheme_name: String,
+ 
+     interrupt_method: InterruptMethod,
+diff --git a/drivers/usb/xhcid/src/xhci/device.rs b/drivers/usb/xhcid/src/xhci/device.rs
+index d18ebd6..fb4f34c 100644
+--- a/drivers/usb/xhcid/src/xhci/device.rs
++++ b/drivers/usb/xhcid/src/xhci/device.rs
+@@ -233,48 +233,14 @@ impl<const N: usize> Xhci<N> {
+ 
+     pub async fn detach_device(&self, port_id: PortId) -> Result<bool> {
+         if let Some(children) = self.drivers.remove(&port_id) {
+-            for mut child in children {
+-                info!("killing driver process {} for port {}", child.id(), port_id);
+-                match child.kill() {
+-                    Ok(()) => {
+-                        info!("killed driver process {} for port {}", child.id(), port_id);
+-                        match child.try_wait() {
+-                            Ok(status_opt) => match status_opt {
+-                                Some(status) => {
+-                                    debug!(
+-                                        "driver process {} for port {} exited with status {}",
+-                                        child.id(),
+-                                        port_id,
+-                                        status
+-                                    );
+-                                }
+-                                None => {
+-                                    //TODO: kill harder
+-                                    warn!(
+-                                        "driver process {} for port {} still running",
+-                                        child.id(),
+-                                        port_id
+-                                    );
+-                                }
+-                            },
+-                            Err(err) => {
+-                                warn!(
+-                                    "failed to wait for the driver process {} for port {}: {}",
+-                                    child.id(),
+-                                    port_id,
+-                                    err
+-                                );
+-                            }
+-                        }
+-                    }
+-                    Err(err) => {
+-                        warn!(
+-                            "failed to kill the driver process {} for port {}: {}",
+-                            child.id(),
+-                            port_id,
+-                            err
+-                        );
+-                    }
++            for child in children {
++                info!("killing driver process {} for port {}", child, port_id);
++                match crate::spawner::end_driver(child) {
++                    Ok(()) => info!("killed driver process {} for port {}", child, port_id),
++                    Err(err) => warn!(
++                        "failed to kill the driver process {} for port {}: {}",
++                        child, port_id, err
++                    ),
+                 }
+             }
+         }
+diff --git a/drivers/usb/xhcid/src/xhci/device/drivers.rs b/drivers/usb/xhcid/src/xhci/device/drivers.rs
+index 3164473..397683f 100644
+--- a/drivers/usb/xhcid/src/xhci/device/drivers.rs
++++ b/drivers/usb/xhcid/src/xhci/device/drivers.rs
+@@ -1,6 +1,5 @@
+ use std::collections::BTreeMap;
+ use std::convert::TryFrom;
+-use std::process;
+ 
+ use log::{debug, info, trace};
+ use serde::Deserialize;
+@@ -117,20 +116,19 @@ impl<const N: usize> Xhci<N> {
+                 } else {
+                     "/usr/lib/drivers/".to_owned() + command
+                 };
+-                let process = process::Command::new(command)
+-                    .args(
+-                        args.into_iter()
+-                            .map(|arg| {
+-                                arg.replace("$SCHEME", &self.scheme_name)
+-                                    .replace("$PORT", &format!("{}", port))
+-                                    .replace("$IF_NUM", &format!("{}", ifdesc.number))
+-                                    .replace("$IF_PROTO", &format!("{}", ifdesc.protocol))
+-                            })
+-                            .collect::<Vec<_>>(),
+-                    )
+-                    .stdin(process::Stdio::null())
+-                    .spawn()
+-                    .or(Err(Error::new(ENOENT)))?;
++                let args = args
++                    .into_iter()
++                    .map(|arg| {
++                        arg.replace("$SCHEME", &self.scheme_name)
++                            .replace("$PORT", &format!("{}", port))
++                            .replace("$IF_NUM", &format!("{}", ifdesc.number))
++                            .replace("$IF_PROTO", &format!("{}", ifdesc.protocol))
++                    })
++                    .collect::<Vec<_>>();
++                let process = crate::spawner::start_driver(&command, &args).map_err(|err| {
++                    log::error!("failed to start {}: {}", command, err);
++                    Error::new(ENOENT)
++                })?;
+                 self.drivers.alter(port, |children_opt| {
+                     let mut children = children_opt.unwrap_or_else(|| Vec::new());
+                     children.push(process);
