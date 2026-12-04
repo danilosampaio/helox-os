@@ -290,7 +290,7 @@ are the things worth noting when trying one:
 | The rings appear after choosing the stick | The firmware did not start the boot loader: Secure Boot on, or the machine starts by BIOS, not UEFI |
 | The sign-in screen appears | The system did not come up: note what is on screen and how long it was left |
 | The keyboard types and the pointer moves | Redox has drivers for USB and PS/2 input; a laptop's touchpad on I2C has none |
-| The top strip shows a network address (the last meter) | Wired network on a few Intel and Realtek cards only; no Wi-Fi |
+| The top strip shows a network address (the last meter) | Wired network on a few Intel and Realtek cards (the RTL8125 among them); wireless on the Intel AX200 only, joined in Settings |
 | The Install app lists the machine's disk | NVMe and SATA (AHCI) disks are known to Redox; a disk it does not list cannot be installed to |
 | Programs open and the Terminal answers | All the machine's processors are in use since 2026-12-03; until then the kernel was built for one (see the known problems) |
 
@@ -341,6 +341,49 @@ if "Helox" does not show in the boot menu after step 4, the firmware's own "boot
 or boot menu) can start `\EFI\helox\bootx64.efi` directly. To remove Helox again: delete its partition
 and the `EFI/helox` folder of the EFI partition from the other system, and the "Helox" entry with
 `efibootmgr` (`sudo efibootmgr` lists the entries, `sudo efibootmgr -b NNNN -B` deletes one).
+
+## The wireless network
+
+Redox has no wireless networking. Helox has a first one, for one card: the Intel Wi-Fi 6 AX200.
+
+- **The driver** is `wifi/iwlwifid`, in Rust, after OpenBSD's `iwx(4)`: it loads the card's firmware
+  (`firmware/iwlwifi-cc-a0-77.ucode`, Intel's, with its licence beside it; installed to
+  `/usr/lib/firmware/`), scans, joins a network and carries Ethernet frames for the network stack as
+  `network.<card>_iwlwifi`, which the stack names `wlan0`. With it go `wifi/wpa` (the WPA2 key handshake,
+  with its own SHA-1, HMAC, PBKDF2 and AES: no outside code) and `wifi/ieee80211` (the frames). The three
+  are built inside Redox's base package: `build-image.sh` copies them in and `recipe/base/wifi-crates.patch`
+  names them there. `cargo test` runs on the host in `wifi/wpa`, `wifi/ieee80211` and
+  `wifi/iwlwifid/hosttest`.
+- **What it can do:** open networks and WPA2 with a passphrase (CCMP), on 2.4 and 5 GHz, at the plain
+  802.11a/g rates: about 12 Mb/s measured on the real card. Not yet: the faster modes (HT, VHT, HE), WPA3,
+  WPA1/TKIP, hidden networks, roaming between access points, power saving.
+- **The driver's own files**, in the scheme `wifi`: `status` (`state=idle|scanning|connecting|connected|failed`,
+  the network, the signal, the reason of a failure), `networks` (a line a network heard: address, signal,
+  channel, `open`, `wpa2` or `unsupported`, the name in hexadecimal), both for anyone to read, and
+  `control`, for root to write: `scan`, `connect NAME-HEX [PASSPHRASE-HEX]`, `disconnect`.
+- **Choosing a network** is in Settings. The desktop asks the session's root script, which keeps the
+  choice in `/etc/webdesk/wifi` (root's alone: the passphrase is in it) and tells the driver.
+  `helox-net`, root's too and started with the system, joins that network again whenever the card is
+  idle, and asks for an address (`dhcpd wlan0`) once it is on.
+
+## Test a driver on a real card of this machine
+
+A PCI card can be handed to a VM while Linux goes on using the machine's other cards, so a driver for
+it is tried with the serial console at hand and no restart. The card must be alone in its IOMMU group
+(`ls /sys/bus/pci/devices/0000:63:00.0/iommu_group/devices`), and QEMU must be allowed to lock the
+VM's memory:
+
+```bash
+sudo prlimit --pid $$ --memlock=unlimited:unlimited      # the shell that will start the VM
+sudo vmtest/pci-to-vm.sh take 0000:63:00.0               # Linux lets go of the card
+NET="-nic none -device vfio-pci,host=0000:63:00.0,x-no-mmap=on" vmtest/boot.sh
+sudo vmtest/pci-to-vm.sh give 0000:63:00.0               # afterwards: Linux's driver takes it back
+```
+
+`x-no-mmap=on` is needed: Redox's PCI daemon measures a 64-bit region with the card still decoding it,
+which for a moment puts the region at an address beyond what KVM can map, and QEMU ends. After
+`make r.base` in `redox/` (seconds, from the edited source tree), the new programs can be fetched into
+a VM that has the emulated card and the VM started again on the real one with `KEEP=1`.
 
 ## Run the desktop with the bridge on the host
 
@@ -460,6 +503,11 @@ In the VM the sign-in screen is there about five and a half seconds after power-
   arriving one question late, a terminal one keystroke behind, apps taking 9 to 14 s to open. The patch
   also turns that rule off for every connection, since programs cannot here (`TCP_NODELAY` is unknown to
   Redox's C library) and the stack looks at its clock only every half second when nothing else stirs it.
+- **The network stack starts without a network adapter** (`recipe/base/netstack-two-adapters.patch`).
+  Redox's gave up when it found none, and with it went `127.0.0.1`: the sign-in screen's bridge could not
+  listen, and the session started the sign-in screen over every two seconds behind the boot picture. That
+  is what a real machine showed whose adapters (Realtek RTL8125, Intel AX200 Wi-Fi) Redox has no driver
+  for: the rings and a pointer, for ever. `-nic none` on a VM shows the same.
   After it: twenty questions over the bridge's connections answered in under a millisecond each, the
   desktop there 2 s after signing in, Terminal and Files open 0.2 to 0.7 s after the click.
 - **The desktop's page speaks to the bridge through the window program**, not through a WebSocket of its
@@ -519,12 +567,17 @@ patches applied when the image is built. Today that is five packages, `base`, `b
 | `fbbootlogd-splash.patch` | The boot log program shows a still picture instead of the log |
 | `procmgr-eintr.patch` | The process manager waits again when a signal interrupts it, instead of dying |
 | `netstack-tcp-timing.patch` | The network stack's clock runs, and TCP sends small pieces at once (see above) |
+| `netstack-two-adapters.patch` | The network stack takes every adapter (cable ones as `eth0`..., wireless ones as `wlan0`...) instead of the first only, with its files for `eth0` and `wlan0`, and starts with none at all, for the machine's own addresses (see above) |
+| `rtl8125.patch` | A driver for the Realtek RTL8125 (2.5 Gb/s) network adapter, as a second chip inside Redox's `rtl8168d` |
+| `dhcpd-interfaces.patch` | The DHCP client takes the interface and how many times to ask (`dhcpd [-v] [INTERFACE [TRIES]]`), and asks again every three seconds instead of once: at start-up the link is often not up yet |
+| `wifi-crates.patch` | Names our wireless driver and its two libraries (`wifi/`) among base's crates and drivers |
 | `inputd-keymap-br.patch` | A Brazilian ABNT2 layout for the input daemon, with dead keys, and the PS/2 driver passes on the key that layout has beside the right Shift |
 | `gtk3/keyboard-layout.patch` | GTK takes the keyboard layout from `XKB_DEFAULT_LAYOUT` instead of always the American one |
 | `kernel/futex-private-key.patch` | A thread that waits since before a fork is woken again: waits on a process's own memory are filed by address space and address, not by the frame, which a fork's copy-on-write changes |
 | `kernel/futex-wake-unmapped.patch` | A wake at an address that is no longer mapped wakes nobody and is no error: the C library does that when a thread ends after whoever joined it has freed its control block, and the error made the thread abort |
 | `kernel/kill-while-blocking.patch` | A thread marked to be killed by another processor while it is going to sleep is not put to sleep, so that a program with several threads finishes ending (see the known problems) |
 | `kernel/oom-other-processor.patch` | Out of memory, the kernel does not take apart a process that is running on another processor: it marks it and waits for it to end itself |
+| `kernel/irq-vector-reservation.patch` | An interrupt vector handed to a driver is recorded as taken (a mask was shifted twice), so each driver gets its own instead of all sharing one and being woken for each other's interrupts |
 | `xhcid-usb-input.patch` | The USB controller driver no longer loses an event that arrives before its reader is ready, nor trusts a wake-up that a fork can lose: USB keyboards and pointers keep working |
 
 `build-image.sh` pins each package to its `rev`, applies every `*.patch` of its folder in the order of
@@ -582,6 +635,24 @@ cd redox && { find recipes -path '*/target/x86_64-unknown-redox/source*' \( -nam
 
 ## Known problems
 
+- Network adapters without a driver leave the machine without a network (the desktop itself works).
+  Driven: Intel e1000 and ixgbe, Realtek RTL8139, RTL8168/8169 and, ours, RTL8125 (seen on the real card
+  handed to a VM: address by DHCP, HTTPS, a 20 MB download at 0.6 to 2.3 MB/s, which is slow and not yet
+  looked into), and virtio. No USB adapters. `helox-net` (root, from start-up) asks for an address on
+  every interface that has none, every few seconds, so a cable plugged in later is taken up; but once one
+  interface has an address the other is left without, and that does not change until a restart: two
+  interfaces on one network confuse Redox's stack (it picks the source address by one rule and the way
+  out by another).
+- While on a wireless network the card does not look for others: after a minute and a half the list in
+  Settings shows only the network it is on, and "look again" does nothing. To change networks, forget
+  the present one first.
+- The wireless network: an address, once given, is never asked for again (a lease that runs out is not
+  renewed), and it stays after another network is chosen, until a restart; a card that stops answering
+  is noticed only when something is sent; on the 2.4 GHz band one run lost 4 pings of 40.
+- Names are often not resolved at the first try (`curl: Could not resolve host`), more often on a real
+  network than in a VM; asking again works.
+- A keyboard or pointer plugged into a USB hub does not work: Redox's hub driver ends at its start
+  (`usbhubd`: "Failed to open XhciClientHandle"). Plug them into the machine itself.
 - The boot loader no longer offers its list of resolutions, live mode or the editing of the boot
   environment when the screen reports its own resolution. To get them back, build without
   `recipe/bootloader/quiet-boot.patch`.
