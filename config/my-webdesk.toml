@@ -78,6 +78,15 @@ data = """
 glib-compile-schemas /usr/share/glib-2.0/schemas/
 """
 
+# The network, kept up from start-up on: the wireless network chosen in Settings is joined again, and
+# every interface is given an address when it can have one (helox-net, in the webdesk package).
+[[files]]
+path = "/usr/lib/init.d/15_helox-net"
+data = """
+requires_weak 10_net.target
+nowait helox-net
+"""
+
 # The graphical session: Orbital owns the screen and the input, and runs the web session in the place of its login and launcher.
 [[files]]
 path = "/usr/lib/init.d/20_orbital"

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Keeps the machine on the network, as root, from start-up on: joins the wireless network that was chosen
+# in Settings (kept in /etc/webdesk/wifi: name and passphrase, in hexadecimal), and asks for an address
+# while no interface has one. Redox asked once, at start-up, on the one interface it knew.
+
+wifi=/scheme/wifi
+refused=0
+
+while true; do
+    # The wireless card, when there is one: its driver says where it stands and takes orders on "control".
+    state=""
+    if [ -r "$wifi/status" ]; then
+        while IFS='=' read -r name value; do
+            [ "$name" = state ] && state="$value"
+        done < "$wifi/status"
+        if [ -r /etc/webdesk/wifi ]; then
+            read -r ssid passphrase < /etc/webdesk/wifi
+            # A network that refused (a wrong passphrase, mostly) is tried again only now and then.
+            if [ "$state" = failed ]; then
+                refused=$((refused + 1))
+                [ "$refused" -ge 10 ] && state=idle
+            fi
+            if [ "$state" = idle ]; then
+                refused=0
+                echo "connect $ssid $passphrase" > "$wifi/control"
+            fi
+        fi
+    fi
+
+    # An address for the first interface that can have one: the cable's whenever, the wireless one's once
+    # it is on a network. Only one at a time is given an address: two interfaces on the same network
+    # confuse Redox's stack. And one request at a time: the answer comes to one port, whoever asked.
+    on=""
+    for iface in eth0 wlan0; do
+        at="/scheme/netcfg/ifaces/$iface/addr/list"
+        [ -r "$at" ] && read -r address < "$at" && [[ "$address" == */* ]] && on="$iface"
+    done
+    if [ -z "$on" ]; then
+        for iface in eth0 wlan0; do
+            at="/scheme/netcfg/ifaces/$iface/addr/list"
+            [ -r "$at" ] || continue
+            read -r address < "$at"
+            [ "$address" = "Not configured" ] || continue
+            [ "$iface" = wlan0 ] && [ "$state" != connected ] && continue
+            dhcpd "$iface" 2 > /dev/null 2>&1 && break
+        done
+    fi
+
+    sleep 3
+done
