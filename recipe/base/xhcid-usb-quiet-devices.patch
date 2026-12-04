@@ -1,0 +1,677 @@
+--- a/drivers/input/usbhidd/src/device/interface.rs
++++ b/drivers/input/usbhidd/src/device/interface.rs
+@@ -115,9 +115,10 @@ pub(crate) fn configure(
+ 
+     // Only set idle on actual HID devices (this driver also supports mapping some non-HID devices)
+     if if_desc.class == 3 {
+-        //TODO: dynamically create good values, fix xhcid so it does not block on each request
+-        // This sets all reports to a duration of 4ms
+-        if let Err(err) = requests::set_idle(handle, 1, 0, u16::from(interface_num)) {
++        // A report only when something changed. (This used to ask for one every 4 ms, changed
++        // or not, because xhcid answered one read at a time and a quiet device held back all the
++        // others. Many devices refuse or ignore that request, and then they did hold them back.)
++        if let Err(err) = requests::set_idle(handle, 0, 0, u16::from(interface_num)) {
+             log::warn!("failed to set idle: {}", err);
+         }
+     }
+--- a/drivers/input/usbhidd/src/device/report_reader.rs
++++ b/drivers/input/usbhidd/src/device/report_reader.rs
+@@ -26,18 +26,18 @@ pub(crate) fn read(
+     interface_num: u8,
+     report_buffer: &mut [u8],
+ ) -> Result<()> {
+-    //TODO: get frequency from device
+-    //TODO: use sleeps when accuracy is better: thread::sleep(time::Duration::from_millis(10));
+-    while timer.elapsed() < time::Duration::from_millis(1) {
+-        thread::yield_now();
+-    }
+-
+     if let Some(endpoint) = endpoint_opt {
+-        // interrupt transfer
++        // interrupt transfer: comes back when the device has a report
+         endpoint
+             .transfer_read(report_buffer)
+             .context("failed to get report")?;
+     } else {
++        //TODO: get frequency from device
++        //TODO: use sleeps when accuracy is better: thread::sleep(time::Duration::from_millis(10));
++        while timer.elapsed() < time::Duration::from_millis(1) {
++            thread::yield_now();
++        }
++
+         // control transfer
+         requests::get_report(
+             handle,
+--- a/drivers/input/usbhidd/src/input.rs
++++ b/drivers/input/usbhidd/src/input.rs
+@@ -10,6 +10,9 @@ use self::keyboard::send_key_event;
+ mod gamepad;
+ mod keyboard;
+ mod pointer;
++mod repeat;
++
++pub(super) use self::repeat::KeyRepeat;
+ 
+ type ReportCollections = HashMap<(Option<u8>, u32), Vec<Collection>>;
+ 
+@@ -43,6 +46,7 @@ pub(super) fn process_report(
+     last_mouse_pos: &mut (i32, i32),
+     last_buttons: &mut [bool; 3],
+     gamepad_state: &mut HashMap<(u16, u16), (i64, i64)>,
++    key_repeat: &KeyRepeat,
+ ) {
+     let mut mouse_pos = *last_mouse_pos;
+     let mut mouse_dx = 0i32;
+@@ -120,6 +124,7 @@ pub(super) fn process_report(
+                     *right_shift = pressed;
+                 }
+                 send_key_event(display, event.usage_page, event.usage, pressed);
++                key_repeat.key(event.usage_page, event.usage, pressed);
+             }
+             Some(UsagePage::Button) => {
+                 pointer::accumulate_button(&event, &mut buttons);
+--- /dev/null
++++ b/drivers/input/usbhidd/src/input/repeat.rs
+@@ -0,0 +1,89 @@
++//! A key held down types again and again.
++//!
++//! A USB keyboard says when a key goes down and when it comes up, and nothing in between (a PS/2
++//! keyboard repeats by itself). So the key held last is pressed again from here, on a thread of
++//! its own: the main one is waiting for the keyboard's next report.
++
++use std::sync::{Arc, Condvar, Mutex};
++use std::thread;
++use std::time::Duration;
++
++use inputd::ProducerHandle;
++
++use super::keyboard::send_key_event;
++
++/// How long a key is held before it repeats, and how long between two repeats after that.
++const DELAY: Duration = Duration::from_millis(400);
++const PERIOD: Duration = Duration::from_millis(33);
++
++#[derive(Default)]
++struct Held {
++    /// Usage page and usage of the key that repeats.
++    key: Option<(u16, u16)>,
++    /// Counts the changes of `key`, so that the same key pressed twice is two holds.
++    changes: u64,
++}
++
++pub(crate) struct KeyRepeat {
++    shared: Arc<(Mutex<Held>, Condvar)>,
++}
++
++impl KeyRepeat {
++    pub(crate) fn new() -> Self {
++        let shared = Arc::new((Mutex::new(Held::default()), Condvar::new()));
++        let for_thread = Arc::clone(&shared);
++        thread::spawn(move || {
++            let mut display = match ProducerHandle::new() {
++                Ok(display) => display,
++                Err(err) => {
++                    log::warn!("no key repeat, failed to open input socket: {}", err);
++                    return;
++                }
++            };
++            let (held, changed) = &*for_thread;
++            loop {
++                let (usage_page, usage, changes) = {
++                    let mut held = held.lock().unwrap();
++                    loop {
++                        if let Some((usage_page, usage)) = held.key {
++                            break (usage_page, usage, held.changes);
++                        }
++                        held = changed.wait(held).unwrap();
++                    }
++                };
++                // Plain sleeps, and a look at the key after each: a wait with a time limit
++                // (`Condvar::wait_timeout`) never runs out on Redox. Its C library reads the
++                // limit, which Rust counts from the start of the system, as a date.
++                let mut wait = DELAY;
++                loop {
++                    thread::sleep(wait);
++                    if held.lock().unwrap().changes != changes {
++                        break;
++                    }
++                    send_key_event(&mut display, usage_page, usage, true);
++                    wait = PERIOD;
++                }
++            }
++        });
++        Self { shared }
++    }
++
++    /// Tells that a key went down or came up.
++    pub(crate) fn key(&self, usage_page: u16, usage: u16, pressed: bool) {
++        // Not the modifiers (0xE0 to 0xE7), and not the "no key" that fills a report.
++        if usage_page != 0x07 || usage < 0x04 || usage >= 0xE0 {
++            return;
++        }
++        let (held, changed) = &*self.shared;
++        let mut held = held.lock().unwrap();
++        if pressed {
++            held.key = Some((usage_page, usage));
++        } else if held.key == Some((usage_page, usage)) {
++            held.key = None;
++        } else {
++            return;
++        }
++        held.changes += 1;
++        changed.notify_all();
++    }
++}
+--- a/drivers/input/usbhidd/src/main.rs
++++ b/drivers/input/usbhidd/src/main.rs
+@@ -98,6 +98,7 @@ fn main() -> Result<()> {
+     let mut last_mouse_pos = (0, 0);
+     let mut last_buttons = [false, false, false];
+     let mut gamepad_state = HashMap::new();
++    let key_repeat = input::KeyRepeat::new();
+     loop {
+         let timer = time::Instant::now();
+         report_reader::read(
+@@ -120,6 +121,7 @@ fn main() -> Result<()> {
+             &mut last_mouse_pos,
+             &mut last_buttons,
+             &mut gamepad_state,
++            &key_repeat,
+         );
+ 
+         // log::trace!("took {}ms", timer.elapsed().as_millis())
+--- a/drivers/usb/xhcid/src/main.rs
++++ b/drivers/usb/xhcid/src/main.rs
+@@ -34,7 +34,6 @@ use pcid_interface::irq_helpers::{self, pci_try_allocate_interrupt_vector, Inter
+ use pcid_interface::PciFunctionHandle;
+ use redox_scheme::scheme::register_sync_scheme;
+ use redox_scheme::Socket;
+-use scheme_utils::Blocking;
+ 
+ use crate::xhci::{InterruptMethod, Xhci};
+ 
+@@ -100,13 +99,12 @@ fn daemon_with_context_size<const N: usize>(
+ 
+     let scheme_name = format!("usb.{}", name);
+     let socket = Socket::create().expect("xhcid: failed to create usb scheme");
+-    let handler = Blocking::new(Box::new(socket), 16);
+ 
+     let hci = Arc::new(
+         Xhci::<N>::new(scheme_name.clone(), address, interrupt_method, pcid_handle)
+             .expect("xhcid: failed to allocate device"),
+     );
+-    register_sync_scheme(handler.socket(), &scheme_name, &mut &*hci)
++    register_sync_scheme(&socket, &scheme_name, &mut &*hci)
+         .expect("xhcid: failed to regsiter scheme to namespace");
+ 
+     daemon.ready();
+@@ -116,9 +114,7 @@ fn daemon_with_context_size<const N: usize>(
+ 
+     hci.poll();
+ 
+-    handler
+-        .process_requests_blocking(&*hci)
+-        .expect("xhcid: failed to process requests");
++    xhci::scheme::serve(&hci, socket)
+ }
+ 
+ fn main() {
+--- a/drivers/usb/xhcid/src/xhci/scheme.rs
++++ b/drivers/usb/xhcid/src/xhci/scheme.rs
+@@ -49,6 +49,9 @@ use crate::driver_interface::*;
+ mod endpoint;
+ mod path;
+ mod port_request;
++mod serve;
++
++pub use self::serve::serve;
+ 
+ /// The Handle to a specific scheme that is returned by an open() operation.
+ ///
+--- a/drivers/usb/xhcid/src/xhci/scheme/endpoint.rs
++++ b/drivers/usb/xhcid/src/xhci/scheme/endpoint.rs
+@@ -541,12 +541,26 @@ impl<const N: usize> Xhci<N> {
+         endp_num: EndpNum,
+         buf: &mut [u8],
+     ) -> Result<usize> {
++        self.begin_read_endp_data(port_num, endp_num, buf.len())?;
++
++        let (completion_code, some_bytes_transferred) =
++            self.transfer_read(port_num, endp_num, buf).await?;
++
++        self.finish_read_endp_data(port_num, endp_num, completion_code, some_bytes_transferred)
++    }
++    /// The first half of a read of an endpoint's data: is the endpoint waiting for one this long?
++    pub fn begin_read_endp_data(
++        &self,
++        port_num: PortId,
++        endp_num: EndpNum,
++        len: usize,
++    ) -> Result<()> {
+         let mut port_state = self
+             .port_states
+             .get_mut(&port_num)
+             .ok_or(Error::new(EBADF))?;
+ 
+-        let mut ep_if_state = &mut port_state
++        let ep_if_state = &mut port_state
+             .endpoint_states
+             .get_mut(&endp_num)
+             .ok_or(Error::new(EBADF))?
+@@ -558,50 +572,69 @@ impl<const N: usize> Xhci<N> {
+                 bytes_transferred,
+                 bytes_to_transfer: total_bytes_to_transfer,
+             } => {
+-                if buf.len() > total_bytes_to_transfer as usize - bytes_transferred as usize {
++                if len == 0 || len > total_bytes_to_transfer as usize - bytes_transferred as usize
++                {
+                     return Err(Error::new(EINVAL));
+                 }
++                Ok(())
++            }
++            _ => Err(Error::new(EBADF)),
++        }
++    }
++    /// The second half, once the transfer is over: what the driver will be told about it.
++    pub fn finish_read_endp_data(
++        &self,
++        port_num: PortId,
++        endp_num: EndpNum,
++        completion_code: u8,
++        some_bytes_transferred: u32,
++    ) -> Result<usize> {
++        // Just as with on_write_endp_data, a client issuing multiple reads must always
++        // stop reading if one read returns fewer bytes than expected.
+ 
+-                drop(port_state);
+-                let (completion_code, some_bytes_transferred) =
+-                    self.transfer_read(port_num, endp_num, buf).await?;
+-
+-                // Just as with on_write_endp_data, a client issuing multiple reads must always
+-                // stop reading if one read returns fewer bytes than expected.
+-
+-                let result = Self::transfer_result(completion_code, some_bytes_transferred);
+-
+-                let mut port_state = self
+-                    .port_states
+-                    .get_mut(&port_num)
+-                    .ok_or(Error::new(EBADF))?;
++        let result = Self::transfer_result(completion_code, some_bytes_transferred);
+ 
+-                let mut ep_state = port_state
+-                    .endpoint_states
+-                    .get_mut(&endp_num)
+-                    .ok_or(Error::new(EBADF))?;
++        let mut port_state = self
++            .port_states
++            .get_mut(&port_num)
++            .ok_or(Error::new(EBADF))?;
+ 
+-                let ep_if_state = &mut ep_state.driver_if_state;
++        let mut ep_state = port_state
++            .endpoint_states
++            .get_mut(&endp_num)
++            .ok_or(Error::new(EBADF))?;
+ 
+-                if let &mut EndpIfState::WaitingForDataPipe {
+-                    direction: XhciEndpCtlDirection::In,
+-                    bytes_to_transfer,
+-                    ref mut bytes_transferred,
+-                } = ep_if_state
+-                {
+-                    if *bytes_transferred + some_bytes_transferred == bytes_to_transfer
+-                        || completion_code != TrbCompletionCode::Success as u8
+-                    {
+-                        *ep_if_state = EndpIfState::WaitingForTransferResult(result);
+-                    } else {
+-                        *bytes_transferred += some_bytes_transferred;
+-                    }
+-                } else {
+-                    unreachable!()
+-                }
+-                Ok(some_bytes_transferred as usize)
++        let ep_if_state = &mut ep_state.driver_if_state;
++
++        if let &mut EndpIfState::WaitingForDataPipe {
++            direction: XhciEndpCtlDirection::In,
++            bytes_to_transfer,
++            ref mut bytes_transferred,
++        } = ep_if_state
++        {
++            if *bytes_transferred + some_bytes_transferred == bytes_to_transfer
++                || completion_code != TrbCompletionCode::Success as u8
++            {
++                *ep_if_state = EndpIfState::WaitingForTransferResult(result);
++            } else {
++                *bytes_transferred += some_bytes_transferred;
+             }
+-            _ => return Err(Error::new(EBADF)),
++        } else {
++            return Err(Error::new(EBADF));
+         }
++        Ok(some_bytes_transferred as usize)
++    }
++    /// The port and endpoint behind a handle, when it is the data of an endpoint that a device
++    /// answers only when it has something to say (interrupt, towards the host). Reads of those
++    /// are the ones that can take for ever.
++    pub fn waiting_read_target(&self, fd: usize) -> Option<(PortId, EndpNum)> {
++        let (port_num, endp_num) = match &*self.handles.get(&fd)? {
++            Handle::Endpoint(port_num, endp_num, EndpointHandleTy::Data) => (*port_num, *endp_num),
++            _ => return None,
++        };
++        let port_state = self.port_states.get(&port_num)?;
++        let endp_desc = port_state.get_endp_desc(endp_num)?;
++        (endp_desc.is_interrupt() && endp_desc.direction() == EndpDirection::In)
++            .then_some((port_num, endp_num))
+     }
+ }
+--- /dev/null
++++ b/drivers/usb/xhcid/src/xhci/scheme/serve.rs
+@@ -0,0 +1,227 @@
++//! The loop that answers what is asked of the scheme.
++//!
++//! Requests are answered one at a time, each to its end, except one kind: the read of an endpoint
++//! that its device answers only when it has something to say (a keyboard between two key strokes,
++//! a mouse standing still, an interface that never speaks at all). Answering those to the end
++//! held back every other request, of every device of the controller, for as long as that device
++//! kept quiet: with a mouse and a keyboard plugged in, each waited for the other. Such a read is
++//! now set aside with its transfer under way, and answered when the transfer is over.
++//!
++//! Everything still happens on this one thread. A second thread only reads the requests from the
++//! socket, so that this one can wait for a request and for a finished transfer at the same time.
++
++use std::cmp;
++use std::collections::BTreeMap;
++use std::future::Future;
++use std::pin::Pin;
++use std::sync::{mpsc, Arc, Mutex};
++use std::task::{self, Poll, Wake, Waker};
++use std::thread;
++
++use common::dma::Dma;
++use redox_scheme::scheme::{IntoTag, Op, OpRead, SchemeState, SchemeSync};
++use redox_scheme::{Request, RequestKind, Response, SignalBehavior, Socket};
++use syscall::{Error, Result, EBUSY, EINTR, ENOSYS};
++
++use super::super::{EndpNum, PortId, Xhci};
++use crate::driver_interface::PortReqDirection;
++
++type Key = (PortId, EndpNum);
++type Outcome = Result<(u8, u32, Option<Dma<[u8]>>)>;
++
++enum Event {
++    Request(Request),
++    /// The transfer of this endpoint has something new to tell.
++    Woken(Key),
++}
++
++struct Wakeup {
++    key: Key,
++    events: Mutex<mpsc::Sender<Event>>,
++}
++impl Wake for Wakeup {
++    fn wake(self: Arc<Self>) {
++        let _ = self.events.lock().unwrap().send(Event::Woken(self.key));
++    }
++}
++
++/// One endpoint with a read set aside, or with a transfer that outlived its read.
++struct Waiting<'a> {
++    waker: Waker,
++    /// The transfer under way. It belongs to the endpoint, not to the read that started it: when
++    /// that read is called off, the controller still has the transfer and its buffer, so it goes
++    /// on and serves the next read.
++    transfer: Option<Pin<Box<dyn Future<Output = Outcome> + 'a>>>,
++    /// How the transfer ended, until a read takes it.
++    outcome: Option<Outcome>,
++    reader: Option<OpRead>,
++}
++
++impl Waiting<'_> {
++    /// Looks at the transfer. Only to be called right after it was made and when it woke us: every
++    /// look at an unfinished transfer registers it with the IRQ reactor once more.
++    fn poll(&mut self) {
++        let Some(transfer) = self.transfer.as_mut() else {
++            return;
++        };
++        let mut context = task::Context::from_waker(&self.waker);
++        if let Poll::Ready(outcome) = transfer.as_mut().poll(&mut context) {
++            self.transfer = None;
++            self.outcome = Some(outcome);
++        }
++    }
++
++    /// The answer for the read set aside, when the transfer is over.
++    fn answer<const N: usize>(&mut self, hci: &Xhci<N>, key: Key) -> Option<Response> {
++        let outcome = self.outcome.take()?;
++        let Some(mut read) = self.reader.take() else {
++            // Nobody reads. What a device said is kept for the next read; a failure is not, it
++            // belongs to a device that has been unplugged since.
++            if outcome.is_ok() {
++                self.outcome = Some(outcome);
++            }
++            return None;
++        };
++        let status = outcome.and_then(|(completion_code, bytes_transferred, buffer)| {
++            let buf = read.buf();
++            let count = match &buffer {
++                Some(buffer) => {
++                    let count = cmp::min(buf.len(), buffer.len());
++                    buf[..count].copy_from_slice(&buffer[..count]);
++                    cmp::min(count as u32, bytes_transferred)
++                }
++                None => 0,
++            };
++            hci.finish_read_endp_data(key.0, key.1, completion_code, count)
++        });
++        Some(Response::new(status, read))
++    }
++}
++
++pub fn serve<const N: usize>(hci: &Xhci<N>, socket: Socket) -> ! {
++    let socket = Arc::new(socket);
++    let (events, incoming) = mpsc::channel();
++
++    {
++        let socket = Arc::clone(&socket);
++        let events = events.clone();
++        thread::spawn(move || loop {
++            match socket.next_request(SignalBehavior::Restart) {
++                Ok(Some(request)) => {
++                    if events.send(Event::Request(request)).is_err() {
++                        return;
++                    }
++                }
++                Ok(None) => panic!("xhcid: the scheme's socket was closed"),
++                Err(err) => panic!("xhcid: failed to read a request: {}", err),
++            }
++        });
++    }
++
++    let respond = |response: Response| {
++        socket
++            .write_response(response, SignalBehavior::Restart)
++            .expect("xhcid: failed to write a response");
++    };
++
++    let mut scheme = hci;
++    let mut state = SchemeState::new();
++    let mut waiting: BTreeMap<Key, Waiting> = BTreeMap::new();
++
++    loop {
++        let event = incoming
++            .recv()
++            .expect("xhcid: the thread that reads the requests stopped");
++
++        let request = match event {
++            Event::Woken(key) => {
++                if let Some(entry) = waiting.get_mut(&key) {
++                    entry.poll();
++                    if let Some(response) = entry.answer(hci, key) {
++                        respond(response);
++                    }
++                }
++                continue;
++            }
++            Event::Request(request) => request,
++        };
++
++        match request.kind() {
++            RequestKind::Call(call) => {
++                let caller = call.caller();
++                match call.op() {
++                    Ok(Op::Read(mut read)) => {
++                        let Some(key) = hci.waiting_read_target(read.fd) else {
++                            respond(Op::Read(read).handle_sync(caller, &mut scheme, &mut state));
++                            continue;
++                        };
++                        let entry = waiting.entry(key).or_insert_with(|| Waiting {
++                            waker: Waker::from(Arc::new(Wakeup {
++                                key,
++                                events: Mutex::new(events.clone()),
++                            })),
++                            transfer: None,
++                            outcome: None,
++                            reader: None,
++                        });
++                        if entry.reader.is_some() {
++                            respond(Response::new(Err(Error::new(EBUSY)), read));
++                            continue;
++                        }
++                        let len = read.buf().len();
++                        if let Err(err) = hci.begin_read_endp_data(key.0, key.1, len) {
++                            respond(Response::new(Err(err), read));
++                            continue;
++                        }
++                        entry.reader = Some(read);
++                        if entry.transfer.is_none() && entry.outcome.is_none() {
++                            match unsafe { hci.alloc_dma_zeroed_unsized(len) } {
++                                Ok(buffer) => {
++                                    entry.transfer = Some(Box::pin(hci.transfer(
++                                        key.0,
++                                        key.1,
++                                        Some(buffer),
++                                        PortReqDirection::DeviceToHost,
++                                    )));
++                                    entry.poll();
++                                }
++                                Err(err) => entry.outcome = Some(Err(err)),
++                            }
++                        }
++                        if let Some(response) = entry.answer(hci, key) {
++                            respond(response);
++                        }
++                    }
++                    Ok(op) => respond(op.handle_sync(caller, &mut scheme, &mut state)),
++                    Err(call) => respond(Response::new(Err(Error::new(ENOSYS)), call)),
++                }
++            }
++            RequestKind::Cancellation(cancellation) => {
++                // The driver that reads was interrupted or is being ended. Its transfer stays.
++                for entry in waiting.values_mut() {
++                    if entry
++                        .reader
++                        .as_ref()
++                        .is_some_and(|read| read.req_id() == cancellation.id)
++                    {
++                        let read = entry.reader.take().unwrap();
++                        respond(Response::new(Err(Error::new(EINTR)), read));
++                    }
++                }
++            }
++            RequestKind::OnClose { id } => scheme.on_close(id),
++            RequestKind::SendFd(sendfd_request) => {
++                let result = scheme.on_sendfd(&sendfd_request);
++                respond(Response::new(result, sendfd_request));
++            }
++            RequestKind::RecvFd(recvfd_request) => {
++                let result = scheme.on_recvfd(&recvfd_request);
++                respond(Response::open_dup_like(result, recvfd_request));
++            }
++            RequestKind::MsyncMsg | RequestKind::MunmapMsg | RequestKind::MmapMsg => {
++                unreachable!()
++            }
++            RequestKind::OnDetach { .. } => {}
++        }
++    }
++}
+--- a/drivers/usb/xhcid/src/xhci/transfer.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer.rs
+@@ -10,7 +10,8 @@ use syscall::{Error, Result, EBADF, EBADFD, EINVAL, EIO, ENOSYS};
+ use self::irq_reactor::{EventDoorbell, RingId};
+ use self::trb::{TransferKind, Trb, TrbCompletionCode, TrbType};
+ use super::{usb, EndpNum, EndpointState, PortId, Xhci};
+-use crate::driver_interface::{EndpDesc, EndpDirection, PortReqDirection};
++use crate::driver_interface::{EndpDesc, EndpDirection, EndpointStatus, PortReqDirection};
++use crate::xhci::context::StreamContextType;
+ 
+ pub(super) mod event;
+ pub mod irq_reactor;
+@@ -140,6 +141,22 @@ impl<const N: usize> Xhci<N> {
+ 
+         let trbs = future.await;
+         let event_trb = trbs.event_trb;
++
++        if event_trb.completion_code() != TrbCompletionCode::Success as u8
++            && event_trb.completion_code() != TrbCompletionCode::ShortPacket as u8
++        {
++            // A device that does not know a request refuses it (a stall), which is an ordinary
++            // answer: many mice refuse SET_IDLE. The controller then halts the control endpoint
++            // until it is told to go on. Left halted, the next request to this device never
++            // ended, and nothing else was answered meanwhile.
++            if let Err(err) = self.restart_control_endpoint(port_num).await {
++                error!(
++                    "failed to restart the control endpoint of port {}: {}",
++                    port_num, err
++                );
++            }
++        }
++
+         let status_trb = trbs.src_trb.ok_or(Error::new(EIO))?;
+ 
+         handle_transfer_event_trb("CONTROL_TRANSFER", &event_trb, &status_trb)?;
+@@ -148,6 +165,44 @@ impl<const N: usize> Xhci<N> {
+ 
+         Ok(event_trb)
+     }
++    /// Brings a halted control endpoint back to work: the controller is told to leave the halted
++    /// state, and to go on at the place in the ring where the next request will be written (what
++    /// was left of the failed one is skipped).
++    async fn restart_control_endpoint(&self, port_num: PortId) -> Result<()> {
++        if self.get_endp_status(port_num, EndpNum::new(0))? != EndpointStatus::Halted {
++            return Ok(());
++        }
++        let (slot, deque_ptr_and_cycle) = {
++            let mut port_state = self.port_state_mut(port_num)?;
++            let slot = port_state.slot;
++            let endpoint_state = port_state
++                .endpoint_states
++                .get_mut(&EndpNum::new(0))
++                .ok_or(Error::new(EIO))?;
++            let ring = endpoint_state.ring().ok_or(Error::new(EIO))?;
++            (slot, ring.register())
++        };
++
++        let (event_trb, command_trb) = self
++            .execute_command(|trb, cycle| trb.reset_endpoint(slot, 1, false, cycle))
++            .await;
++        handle_event_trb("RESET_ENDPOINT", &event_trb, &command_trb)?;
++
++        let (event_trb, command_trb) = self
++            .execute_command(|trb, cycle| {
++                trb.set_tr_deque_ptr(
++                    deque_ptr_and_cycle,
++                    cycle,
++                    // The value 0: an endpoint without streams.
++                    StreamContextType::SecondaryRing,
++                    0,
++                    1,
++                    slot,
++                )
++            })
++            .await;
++        handle_event_trb("SET_TR_DEQUEUE_PTR", &event_trb, &command_trb)
++    }
+     /// NOTE: There has to be AT LEAST one successful invocation of `d`, that actually updates the
+     /// TRB (it could be a NO-OP in the worst case).
+     /// The function is also required to set the Interrupt on Completion flag, or this function
