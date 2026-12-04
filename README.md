@@ -281,15 +281,31 @@ contents are lost**.
    from half a minute to a few minutes), then the sign-in screen with a clock. Sign in as `user` with no password. The desktop has a strip at the top and a dock at the
    bottom; the session menu at the top right shuts the machine down.
 
-It has been done in a VM only, with the image as a read-only USB stick and no other disk (sign-in screen
-about 20 s after power-on). On a real machine it is Redox's own hardware support that decides, and these
-are the things worth noting when trying one:
+In a VM this works with the image as a read-only USB stick and no other disk (sign-in screen about 20 s
+after power-on). On a real PC (AMD, 24 processors) it has been started five times so far (2026-12-03 and 04).
+The first two times the USB keyboard and mouse stopped answering within seconds of the sign-in screen:
+both causes were in Redox's USB controller driver and are mended
+(`recipe/base/xhcid-usb-quiet-devices.patch`). The third time keyboard and mouse worked and the desktop
+was used, and after a few minutes the whole screen stood still: the kernel's clock went wrong each time
+the machine's 32-bit timer started again from zero, which a VM never shows
+(`recipe/kernel/hpet-counter-rollover.patch`). The fourth time (2026-12-04) the sign-in screen was alive
+and neither keyboard nor mouse answered: the USB controller driver starts each device's driver with a
+fork, and now and then the new process hung on a lock that another thread held at that instant, before
+any device was set up. With the machine's USB controller handed to a VM that happened in 2 starts of 9
+(`recipe/base/xhcid-usb-starter.patch`; all three under "Changes we keep to Redox's own code"). The
+fifth time, with that fix, keyboard and mouse worked and the system was used for 20 to 25 minutes without
+standing still; told to shut down, it stayed on the picture of the rings for ever. Redox's ACPI driver
+wrote the power-off state into the wrong bits of the machine's power register, which only a VM takes for
+"power off", and a restart would have hung as well, the kernel waiting for a PS/2 controller that this PC
+does not have (`recipe/base/acpid-shutdown-sleep-type.patch`, `recipe/kernel/reset-without-8042.patch`).
+The image with these two has not been on the real PC yet. On a real machine it is Redox's own hardware
+support that decides, and these are the things worth noting when trying one:
 
 | Check | If it fails |
 |---|---|
 | The rings appear after choosing the stick | The firmware did not start the boot loader: Secure Boot on, or the machine starts by BIOS, not UEFI |
 | The sign-in screen appears | The system did not come up: note what is on screen and how long it was left |
-| The keyboard types and the pointer moves | Redox has drivers for USB and PS/2 input; a laptop's touchpad on I2C has none |
+| The keyboard types and the pointer moves | Redox has drivers for USB and PS/2 input; a laptop's touchpad on I2C has none. A Bluetooth keyboard or mouse does nothing (Redox has no Bluetooth); a wireless set works through its own USB receiver. Plug into the machine itself, not into a hub |
 | The top strip shows a network address (the last meter) | Wired network on a few Intel and Realtek cards (the RTL8125 among them); wireless on the Intel AX200 only, joined in Settings |
 | The Install app lists the machine's disk | NVMe and SATA (AHCI) disks are known to Redox; a disk it does not list cannot be installed to |
 | Programs open and the Terminal answers | All the machine's processors are in use since 2026-12-03; until then the kernel was built for one (see the known problems) |
@@ -384,6 +400,13 @@ sudo vmtest/pci-to-vm.sh give 0000:63:00.0               # afterwards: Linux's d
 which for a moment puts the region at an address beyond what KVM can map, and QEMU ends. After
 `make r.base` in `redox/` (seconds, from the edited source tree), the new programs can be fetched into
 a VM that has the emulated card and the VM started again on the real one with `KEEP=1`.
+
+A USB controller is handed over the same way, with everything plugged into it (`lsusb -t` and
+`readlink /sys/bus/usb/devices/usb3` tell which controller a keyboard is on). If that is the keyboard
+and mouse in use, Linux has neither meanwhile, so the give-back has to be timed in the same command:
+`sudo sh -c 'vmtest/pci-to-vm.sh take 0000:66:00.0 && sleep 780; kill "$(cat qemu.pid)"; sleep 5;
+vmtest/pci-to-vm.sh give 0000:66:00.0'`, with the VM started by a script that was already waiting for
+the card. That is how the driver-start hang of 2026-12-04 was caught, which no emulated device showed.
 
 ## Run the desktop with the bridge on the host
 
@@ -578,7 +601,12 @@ patches applied when the image is built. Today that is five packages, `base`, `b
 | `kernel/kill-while-blocking.patch` | A thread marked to be killed by another processor while it is going to sleep is not put to sleep, so that a program with several threads finishes ending (see the known problems) |
 | `kernel/oom-other-processor.patch` | Out of memory, the kernel does not take apart a process that is running on another processor: it marks it and waits for it to end itself |
 | `kernel/irq-vector-reservation.patch` | An interrupt vector handed to a driver is recorded as taken (a mask was shifted twice), so each driver gets its own instead of all sharing one and being woken for each other's interrupts |
+| `kernel/hpet-counter-rollover.patch` | The clock of a real machine no longer jumps. Outside a VM the kernel tells the time from the HPET, and took the time since the last tick as counter minus comparator without minding that both start again from zero: on a 32-bit HPET (AMD's, every five minutes) the clock leapt five minutes ahead for a few milliseconds and back, and whatever went to sleep in that moment, and every processor that switched tasks in it, stood still until the next leap, so the screen froze for minutes. It also went back 4 ms at almost every tick, when read between the timer firing and the tick being counted. The count at the last tick that was counted is now kept beside the time and both are taken modulo 2^32; a late or lost tick is made up for. To see it in a VM the KVM clock must be off (`-cpu host,kvmclock=off,kvmclock-stable-bit=off`), or the kernel never uses this path, and since QEMU's HPET has 64 bits the unpatched code must be made to read its two values as 32 (`& 0xFFFF_FFFF`): the screen then freezes every 43 s |
+| `kernel/reset-without-8042.patch` | Restarting works on a machine without a PS/2 controller. The kernel waited, with no limit, for that controller to be ready before asking it for the reset; where there is none the wait never ended. It now gives up after a while and asks the chipset through port 0xCF9, before the triple fault that was already the last resort. To see it in a VM: `-machine q35,i8042=off` and `shutdown -r` |
+| `acpid-shutdown-sleep-type.patch` | Shutting down turns a real machine off. The ACPI driver put the sleep type of `\_S5` into the lowest bits of the PM1 control register instead of bits 10 to 12, and wrote over the rest of the register. QEMU's type for power-off is 0, so there it made no difference; on a real machine the type is not 0, the write asked for nothing, and the system stood on the boot picture for ever. The type now goes where it belongs, to both control blocks when the machine has two, first alone and then with the enable bit, and the other bits are kept as the firmware left them. A VM cannot show the difference (its type is 0): only a real machine does |
 | `xhcid-usb-input.patch` | The USB controller driver no longer loses an event that arrives before its reader is ready, nor trusts a wake-up that a fork can lose: USB keyboards and pointers keep working |
+| `xhcid-usb-quiet-devices.patch` | The USB controller driver answered one request at a time, to its end, so the read of a device with nothing to say (a mouse standing still, a receiver's extra interface) held back every other device of the controller; drivers hid that by asking each device to repeat itself every 4 ms, which real devices often refuse. Such reads are now set aside and answered when the device speaks (`xhci/scheme/serve.rs`), and devices are asked to speak only on a change. A refused request (a stall) no longer leaves the device's control endpoint halted, which also stopped everything. And a key held on a USB keyboard repeats (`usbhidd`), which nothing did |
+| `xhcid-usb-starter.patch` | The USB controller driver starts the drivers of the devices (keyboard, mouse) from a process of its own with a single thread, split off before the driver has other threads (`xhcid/src/spawner.rs`). It used to fork where it stood, and a process made by a fork keeps for ever the locks that the parent's other threads held at that instant: when one of them was inside the C library's allocator, the new process stood still before it became the device's driver, the thread that enumerates the ports waited for it, and no USB device worked until a restart. To see it at will, give the driver a thread that does nothing but allocate: no device comes up; with the patch all do |
 
 `build-image.sh` pins each package to its `rev`, applies every `*.patch` of its folder in the order of
 their names, and throws the fetched source away when either changes. A new folder with a `rev` file is
@@ -653,6 +681,21 @@ cd redox && { find recipes -path '*/target/x86_64-unknown-redox/source*' \( -nam
   network than in a VM; asking again works.
 - A keyboard or pointer plugged into a USB hub does not work: Redox's hub driver ends at its start
   (`usbhubd`: "Failed to open XhciClientHandle"). Plug them into the machine itself.
+- No Bluetooth: Redox has neither a stack nor a driver for it, so a Bluetooth keyboard or mouse does
+  nothing on Helox.
+- A wait with a time limit never runs out in Rust programs (`Condvar::wait_timeout`, `park_timeout`,
+  `recv_timeout`): Rust counts the limit from the start of the system and asks the C library to do the
+  same, and Redox's C library reads it as a date (`pthread_cond_timedwait` ignores the clock set on the
+  condition). `thread::sleep` is not affected. Our own code avoids such waits; other programs may hang
+  where they meant to give up.
+- A program with several threads that starts another program can leave it hung before it begins: the
+  new process is a copy made by a fork, and in the copy the C library's allocator stays locked if
+  another thread was allocating at that instant (Redox's C library does not hold that lock across a
+  fork). The USB controller driver no longer forks with threads around
+  (`recipe/base/xhcid-usb-starter.patch`); still exposed are the bridge when it starts a shell for the
+  Terminal, and WebKit when it starts its helpers, which is what the window's start-up watchdog catches.
+  The sign of it: a process with its parent's name, waiting in `futex` on an address inside
+  `relibc::ALLOCATOR` (`cat /scheme/sys/syscall`).
 - The boot loader no longer offers its list of resolutions, live mode or the editing of the boot
   environment when the screen reports its own resolution. To get them back, build without
   `recipe/bootloader/quiet-boot.patch`.
