@@ -1,0 +1,18 @@
+--- a/src/arch/x86_shared/idt.rs
++++ b/src/arch/x86_shared/idt.rs
+@@ -50,10 +50,13 @@
+         let bit = 1 << (index % 32);
+         let word = &mut self.reservations[usize::from(index / 32)];
+ 
++        // Helox: `bit` is the mask already. It was shifted once more here, which recorded some other
++        // vector (or none) as taken: every driver that asked for an interrupt vector of its own was
++        // given the same one, and each was woken for the interrupts of all the others.
+         if reserved {
+-            *word |= 1 << bit;
++            *word |= bit;
+         } else {
+-            *word &= !(1 << bit);
++            *word &= !bit;
+         }
+     }
+ }
