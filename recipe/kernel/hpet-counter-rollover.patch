@@ -1,0 +1,147 @@
+diff --git a/src/arch/x86_shared/device/hpet.rs b/src/arch/x86_shared/device/hpet.rs
+index 62a2f69..213ba1b 100644
+--- a/src/arch/x86_shared/device/hpet.rs
++++ b/src/arch/x86_shared/device/hpet.rs
+@@ -2,7 +2,10 @@
+ 
+ use super::pit;
+ use crate::acpi::hpet::Hpet;
+-use core::time::Duration;
++use core::{
++    sync::atomic::{AtomicU32, AtomicU64, Ordering},
++    time::Duration,
++};
+ 
+ const LEG_RT_CNF: u64 = 2;
+ const ENABLE_CNF: u64 = 1;
+@@ -22,6 +25,13 @@ pub(crate) const T0_COMPARATOR_OFFSET: usize = 0x108;
+ 
+ const PER_INT_CAP: u64 = 0x10;
+ 
++/// The counter's period in femtoseconds; zero until the HPET is the system timer.
++pub(crate) static PERIOD_FS: AtomicU64 = AtomicU64::new(0);
++/// Counts between two interrupts; zero until the HPET is the system timer.
++pub(crate) static DIVISOR: AtomicU32 = AtomicU32::new(0);
++/// The low 32 bits of the count at the last interrupt that `time::OFFSET` was advanced for.
++pub(crate) static LAST_TICK: AtomicU32 = AtomicU32::new(0);
++
+ pub unsafe fn init(hpet: &mut Hpet) -> bool {
+     unsafe {
+         debug!("HPET @ {:#x}", { hpet.base_address.address });
+@@ -54,6 +64,10 @@ pub unsafe fn init(hpet: &mut Hpet) -> bool {
+ 
+         let counter = hpet.read_u64(MAIN_COUNTER_OFFSET);
+ 
++        LAST_TICK.store(counter as u32, Ordering::Relaxed);
++        DIVISOR.store(divisor as u32, Ordering::Relaxed);
++        PERIOD_FS.store(period_fs, Ordering::Relaxed);
++
+         let t0_config_word: u64 = TN_VAL_SET_CNF | TN_TYPE_CNF | TN_INT_ENB_CNF;
+         hpet.write_u64(T0_CONFIG_CAPABILITY_OFFSET, t0_config_word);
+         // set accumulator value
+diff --git a/src/arch/x86_shared/interrupt/irq.rs b/src/arch/x86_shared/interrupt/irq.rs
+index 2d5a928..2dde310 100644
+--- a/src/arch/x86_shared/interrupt/irq.rs
++++ b/src/arch/x86_shared/interrupt/irq.rs
+@@ -185,7 +185,8 @@ interrupt_stack!(pit_stack, |_stack| {
+ 
+     let mut token = unsafe { CleanLockToken::new() };
+     {
+-        *time::OFFSET.write(token.token()) += pit::RATE;
++        let mut offset = time::OFFSET.write(token.token());
++        *offset += pit::RATE * crate::arch::time::timer_periods_passed();
+     }
+ 
+     unsafe { eoi(0) };
+diff --git a/src/arch/x86_shared/time.rs b/src/arch/x86_shared/time.rs
+index 79c3f13..ba33d53 100644
+--- a/src/arch/x86_shared/time.rs
++++ b/src/arch/x86_shared/time.rs
+@@ -1,5 +1,6 @@
+ use super::device::{hpet, pit};
+ use crate::sync::CleanLockToken;
++use core::sync::atomic::Ordering;
+ 
+ pub fn monotonic_absolute(token: &mut CleanLockToken) -> u128 {
+     // The paravirtualized TSC is already guaranteed to be monotonic, and thus doesn't need to be
+@@ -9,37 +10,25 @@ pub fn monotonic_absolute(token: &mut CleanLockToken) -> u128 {
+         return ns;
+     }
+ 
+-    let offset = { *crate::time::OFFSET.read(token.token()) };
+-    offset + hpet_or_pit()
++    // The time at the last tick and the timer's count at that tick are read as one pair: the tick
++    // handler changes both with OFFSET locked for writing.
++    let (offset, hpet_tick) = {
++        let offset = crate::time::OFFSET.read(token.token());
++        (*offset, hpet::LAST_TICK.load(Ordering::Relaxed))
++    };
++    offset + hpet_or_pit(hpet_tick)
+ }
+-fn hpet_or_pit() -> u128 {
+-    if cfg!(feature = "acpi")
++fn hpet_or_pit(hpet_tick: u32) -> u128 {
++    let period_fs = hpet::PERIOD_FS.load(Ordering::Relaxed);
++    if period_fs != 0
+         && let Some(ref hpet) = *crate::acpi::ACPI_TABLE.hpet.read()
+     {
+-        //TODO: handle rollover?
+-        //TODO: improve performance
+-
+         // Current count
+         let counter = unsafe { hpet.read_u64(hpet::MAIN_COUNTER_OFFSET) };
+-        // Comparator holds next interrupt count
+-        let comparator = unsafe { hpet.read_u64(hpet::T0_COMPARATOR_OFFSET) };
+-        // Get period in femtoseconds
+-        let capability = unsafe { hpet.read_u64(hpet::CAPABILITY_OFFSET) };
+-
+-        // There seems to be a bug in qemu on macos that causes the calculation to produce 0 for
+-        // period_fs and hence a divide by zero calculating the divisor - workaround it while we
+-        // try and get a fix from qemu: https://gitlab.com/qemu-project/qemu/-/issues/1570
+-        let mut period_fs = capability >> 32;
+-        if period_fs == 0 {
+-            period_fs = 10_000_000;
+-        }
+-
+-        // Calculate divisor
+-        let divisor = (pit::RATE as u64 * 1_000_000) / period_fs;
+-        // Calculate last interrupt
+-        let last_interrupt = comparator.saturating_sub(divisor);
+-        // Calculate ticks since last interrupt
+-        let elapsed = counter.saturating_sub(last_interrupt);
++        // Ticks since the last interrupt that was accounted for, modulo 2^32: a 32-bit counter
++        // (every AMD chipset has one) starts again from zero every five minutes, and the time
++        // since an interrupt is far below that on a 64-bit one too.
++        let elapsed = (counter as u32).wrapping_sub(hpet_tick);
+         // Calculate nanoseconds since last interrupt
+         return (elapsed as u128 * period_fs as u128) / 1_000_000;
+     }
+@@ -49,6 +38,28 @@ fn hpet_or_pit() -> u128 {
+     (elapsed as u128 * pit::PERIOD_FS) / 1_000_000
+ }
+ 
++/// Called by the timer interrupt with `time::OFFSET` locked for writing: how many timer periods
++/// passed since the last call. With the HPET that is read from its comparator, so that an
++/// interrupt that came late, or was lost, does not make the clock stand still or go back.
++pub fn timer_periods_passed() -> u128 {
++    let divisor = hpet::DIVISOR.load(Ordering::Relaxed);
++    if divisor != 0
++        && let Some(ref hpet) = *crate::acpi::ACPI_TABLE.hpet.read()
++    {
++        // The comparator holds the count of the next interrupt
++        let comparator = unsafe { hpet.read_u64(hpet::T0_COMPARATOR_OFFSET) };
++        let tick = (comparator as u32).wrapping_sub(divisor);
++        let last = hpet::LAST_TICK.load(Ordering::Relaxed);
++        let periods = tick.wrapping_sub(last) / divisor;
++        hpet::LAST_TICK.store(
++            last.wrapping_add(periods.wrapping_mul(divisor)),
++            Ordering::Relaxed,
++        );
++        return periods as u128;
++    }
++    1
++}
++
+ pub fn monotonic_resolution() -> u128 {
+     #[cfg(feature = "x86_kvm_pv")]
+     if super::device::tsc::monotonic_absolute().is_some() {
