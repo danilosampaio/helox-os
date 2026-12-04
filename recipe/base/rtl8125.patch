@@ -1,0 +1,545 @@
+--- a/drivers/net/rtl8168d/config.toml
++++ b/drivers/net/rtl8168d/config.toml
+@@ -1,5 +1,5 @@
+ [[drivers]]
+ name = "RTL8168 NIC"
+ class = 0x02
+-ids = { 0x10ec = [0x8168, 0x8169] }
++ids = { 0x10ec = [0x8125, 0x8168, 0x8169] }
+ command = ["rtl8168d"]
+--- a/drivers/net/rtl8168d/src/main.rs
++++ b/drivers/net/rtl8168d/src/main.rs
+@@ -8,6 +8,55 @@
+ use pcid_interface::PciFunctionHandle;
+ 
+ pub mod device;
++pub mod device8125;
++
++use driver_network::NetworkAdapter;
++use syscall::error::Result;
++
++/// Helox: the chips this driver knows. The RTL8125 is another chip behind the same kind of rings.
++enum Device {
++    Rtl8168(device::Rtl8168),
++    Rtl8125(device8125::Rtl8125),
++}
++
++impl Device {
++    unsafe fn irq(&mut self) -> bool {
++        match self {
++            Device::Rtl8168(device) => device.irq(),
++            Device::Rtl8125(device) => device.irq(),
++        }
++    }
++}
++
++impl NetworkAdapter for Device {
++    fn mac_address(&mut self) -> [u8; 6] {
++        match self {
++            Device::Rtl8168(device) => device.mac_address(),
++            Device::Rtl8125(device) => device.mac_address(),
++        }
++    }
++
++    fn available_for_read(&mut self) -> usize {
++        match self {
++            Device::Rtl8168(device) => device.available_for_read(),
++            Device::Rtl8125(device) => device.available_for_read(),
++        }
++    }
++
++    fn read_packet(&mut self, buf: &mut [u8]) -> Result<Option<usize>> {
++        match self {
++            Device::Rtl8168(device) => device.read_packet(buf),
++            Device::Rtl8125(device) => device.read_packet(buf),
++        }
++    }
++
++    fn write_packet(&mut self, buf: &[u8]) -> Result<usize> {
++        match self {
++            Device::Rtl8168(device) => device.write_packet(buf),
++            Device::Rtl8125(device) => device.write_packet(buf),
++        }
++    }
++}
+ 
+ use std::ops::{Add, Div, Rem};
+ pub fn div_round_up<T>(a: T, b: T) -> T
+@@ -63,9 +112,21 @@
+ 
+     let irq_file = pci_allocate_interrupt_vector(&mut pcid_handle, "rtl8168d");
+ 
++    let is_8125 = pci_config.func.full_device_id.device_id == 0x8125;
++
+     let mut scheme = NetworkScheme::new(
+         move || unsafe {
+-            device::Rtl8168::new(bar as usize).expect("rtl8168d: failed to allocate device")
++            if is_8125 {
++                Device::Rtl8125(
++                    device8125::Rtl8125::new(bar as usize)
++                        .expect("rtl8168d: failed to start the RTL8125"),
++                )
++            } else {
++                Device::Rtl8168(
++                    device::Rtl8168::new(bar as usize)
++                        .expect("rtl8168d: failed to allocate device"),
++                )
++            }
+         },
+         daemon,
+         format!("network.{name}"),
+--- /dev/null
++++ b/drivers/net/rtl8168d/src/device8125.rs
+@@ -0,0 +1,452 @@
++//! Realtek RTL8125 (2.5 Gb/s). Helox: Redox had no driver for it.
++//!
++//! The descriptor rings are those of the RTL8168; what differs is where the interrupt and transmit
++//! registers are, and a start-up that goes through the chip's indirect ("OCP") registers. The
++//! sequence follows Linux's r8169 for the RTL8125B, without its tuning of the cable side: the chip's
++//! own defaults negotiate the link.
++
++use std::convert::TryInto;
++use std::ptr;
++use std::thread;
++use std::time::{Duration, Instant};
++
++use common::dma::Dma;
++use common::io::{Io, Mmio};
++use driver_network::NetworkAdapter;
++use syscall::error::{Error, Result, EIO, EMSGSIZE};
++
++const OWN: u32 = 1 << 31;
++const EOR: u32 = 1 << 30;
++const FS: u32 = 1 << 29;
++const LS: u32 = 1 << 28;
++
++// Registers, by their offset.
++const MAC0: usize = 0x00;
++const MAR0: usize = 0x08;
++const TX_DESC_LOW: usize = 0x20;
++const TX_DESC_HIGH: usize = 0x24;
++const INT_CFG0: usize = 0x34;
++const CHIP_CMD: usize = 0x37;
++const INTR_MASK: usize = 0x38;
++const INTR_STATUS: usize = 0x3C;
++const TX_CONFIG: usize = 0x40;
++const RX_CONFIG: usize = 0x44;
++const CFG9346: usize = 0x50;
++const CONFIG1: usize = 0x52;
++const CONFIG3: usize = 0x54;
++const PHY_STATUS: usize = 0x6C;
++const INT_CFG1: usize = 0x7A;
++const EPHYAR: usize = 0x80;
++const TX_POLL: usize = 0x90;
++const OCPDR: usize = 0xB0;
++const GPHY_OCP: usize = 0xB8;
++const MCU: usize = 0xD3;
++const RX_MAX_SIZE: usize = 0xDA;
++const CPLUS_CMD: usize = 0xE0;
++const INTR_MITIGATE: usize = 0xE2;
++const RX_DESC_LOW: usize = 0xE4;
++const RX_DESC_HIGH: usize = 0xE8;
++const MISC: usize = 0xF0;
++const RSS_CTRL: usize = 0x4500;
++const Q_NUM_CTRL: usize = 0x4800;
++
++const CMD_RESET: u8 = 1 << 4;
++const CMD_RX_ENABLE: u8 = 1 << 3;
++const CMD_TX_ENABLE: u8 = 1 << 2;
++const CMD_STOP_REQ: u8 = 1 << 7;
++const RXDV_GATED: u32 = 1 << 19;
++const MCU_NOW_IS_OOB: u8 = 1 << 7;
++const MCU_LINK_LIST_READY: u8 = 1 << 1;
++const MCU_RXTX_EMPTY: u8 = 1 << 5 | 1 << 4;
++const LINK_UP: u8 = 1 << 1;
++
++// Receive ok and error, transmit ok and error, receive overflow, link change, system error.
++const INTERRUPTS: u32 = 1 << 15 | 1 << 6 | 1 << 5 | 1 << 4 | 1 << 3 | 1 << 2 | 1 << 1 | 1;
++
++#[repr(C, packed)]
++struct Desc {
++    ctrl: Mmio<u32>,
++    _vlan: Mmio<u32>,
++    buffer_low: Mmio<u32>,
++    buffer_high: Mmio<u32>,
++}
++
++pub struct Rtl8125 {
++    base: usize,
++    receive_buffer: [Dma<[Mmio<u8>; 0x1FF8]>; 64],
++    receive_ring: Dma<[Desc; 64]>,
++    receive_i: usize,
++    transmit_buffer: [Dma<[Mmio<u8>; 7552]>; 16],
++    transmit_ring: Dma<[Desc; 16]>,
++    transmit_i: usize,
++    mac_address: [u8; 6],
++}
++
++impl NetworkAdapter for Rtl8125 {
++    fn mac_address(&mut self) -> [u8; 6] {
++        self.mac_address
++    }
++
++    fn available_for_read(&mut self) -> usize {
++        self.next_read()
++    }
++
++    fn read_packet(&mut self, buf: &mut [u8]) -> Result<Option<usize>> {
++        if self.receive_i >= self.receive_ring.len() {
++            self.receive_i = 0;
++        }
++
++        let rd = &mut self.receive_ring[self.receive_i];
++        if rd.ctrl.readf(OWN) {
++            return Ok(None);
++        }
++        let rd_len = (rd.ctrl.read() & 0x3FFF) as usize;
++        let data = &self.receive_buffer[self.receive_i];
++
++        let mut i = 0;
++        while i < buf.len() && i < rd_len && i < data.len() {
++            buf[i] = data[i].read();
++            i += 1;
++        }
++
++        let eor = rd.ctrl.read() & EOR;
++        rd.ctrl.write(OWN | eor | data.len() as u32);
++        self.receive_i += 1;
++
++        Ok(Some(i))
++    }
++
++    fn write_packet(&mut self, buf: &[u8]) -> Result<usize> {
++        if self.transmit_i >= self.transmit_ring.len() {
++            self.transmit_i = 0;
++        }
++        if buf.len() > self.transmit_buffer[self.transmit_i].len() {
++            return Err(Error::new(EMSGSIZE));
++        }
++
++        // With no cable the chip sends nothing and its ring stays full. A network may lose a
++        // packet; whoever writes here (the network stack, for the whole system) must not be held.
++        let wait = Instant::now();
++        while self.transmit_ring[self.transmit_i].ctrl.readf(OWN) {
++            if wait.elapsed() > Duration::from_millis(20) {
++                return Ok(buf.len());
++            }
++            std::hint::spin_loop();
++        }
++
++        let data = &mut self.transmit_buffer[self.transmit_i];
++        let mut i = 0;
++        while i < buf.len() {
++            data[i].write(buf[i]);
++            i += 1;
++        }
++        // The shortest frame the cable takes, in case the chip does not fill it up itself.
++        while i < 60 {
++            data[i].write(0);
++            i += 1;
++        }
++
++        let td = &mut self.transmit_ring[self.transmit_i];
++        let eor = td.ctrl.read() & EOR;
++        td.ctrl.write(OWN | eor | FS | LS | i as u32);
++        self.w16(TX_POLL, 1);
++        self.transmit_i += 1;
++
++        Ok(buf.len())
++    }
++}
++
++impl Rtl8125 {
++    pub unsafe fn new(base: usize) -> Result<Self> {
++        let mut module = Rtl8125 {
++            base,
++            receive_buffer: (0..64)
++                .map(|_| Ok(Dma::zeroed()?.assume_init()))
++                .collect::<Result<Vec<_>>>()?
++                .try_into()
++                .unwrap_or_else(|_| unreachable!()),
++            receive_ring: Dma::zeroed()?.assume_init(),
++            receive_i: 0,
++            transmit_buffer: (0..16)
++                .map(|_| Ok(Dma::zeroed()?.assume_init()))
++                .collect::<Result<Vec<_>>>()?
++                .try_into()
++                .unwrap_or_else(|_| unreachable!()),
++            transmit_ring: Dma::zeroed()?.assume_init(),
++            transmit_i: 0,
++            mac_address: [0; 6],
++        };
++
++        module.init()?;
++
++        Ok(module)
++    }
++
++    fn r8(&self, reg: usize) -> u8 {
++        unsafe { ptr::read_volatile((self.base + reg) as *const u8) }
++    }
++    fn r16(&self, reg: usize) -> u16 {
++        unsafe { ptr::read_volatile((self.base + reg) as *const u16) }
++    }
++    fn r32(&self, reg: usize) -> u32 {
++        unsafe { ptr::read_volatile((self.base + reg) as *const u32) }
++    }
++    fn w8(&self, reg: usize, value: u8) {
++        unsafe { ptr::write_volatile((self.base + reg) as *mut u8, value) }
++    }
++    fn w16(&self, reg: usize, value: u16) {
++        unsafe { ptr::write_volatile((self.base + reg) as *mut u16, value) }
++    }
++    fn w32(&self, reg: usize, value: u32) {
++        unsafe { ptr::write_volatile((self.base + reg) as *mut u32, value) }
++    }
++
++    /// Waits, for at most the given milliseconds, until the condition holds. Says whether it did.
++    fn wait(&self, millis: u64, condition: impl Fn(&Self) -> bool) -> bool {
++        let start = Instant::now();
++        loop {
++            if condition(self) {
++                return true;
++            }
++            if start.elapsed() > Duration::from_millis(millis) {
++                return false;
++            }
++            thread::yield_now();
++        }
++    }
++
++    // The chip's indirect registers.
++    fn mac_ocp_read(&self, reg: u32) -> u16 {
++        self.w32(OCPDR, reg << 15);
++        self.r32(OCPDR) as u16
++    }
++    fn mac_ocp_write(&self, reg: u32, value: u16) {
++        self.w32(OCPDR, 1 << 31 | reg << 15 | u32::from(value));
++    }
++    fn mac_ocp_modify(&self, reg: u32, clear: u16, set: u16) {
++        let value = self.mac_ocp_read(reg);
++        self.mac_ocp_write(reg, (value & !clear) | set);
++    }
++
++    // The registers of the cable side (the PHY), by their OCP address.
++    fn phy_read(&self, reg: u32) -> u16 {
++        self.w32(GPHY_OCP, reg << 15);
++        self.wait(25, |s| s.r32(GPHY_OCP) & 1 << 31 != 0);
++        self.r32(GPHY_OCP) as u16
++    }
++    fn phy_write(&self, reg: u32, value: u16) {
++        self.w32(GPHY_OCP, 1 << 31 | reg << 15 | u32::from(value));
++        self.wait(25, |s| s.r32(GPHY_OCP) & 1 << 31 == 0);
++    }
++
++    // The registers of the PCI Express side.
++    fn ephy_read(&self, reg: u32) -> u16 {
++        self.w32(EPHYAR, (reg & 0x1F) << 16);
++        self.wait(10, |s| s.r32(EPHYAR) & 1 << 31 != 0);
++        self.r32(EPHYAR) as u16
++    }
++    fn ephy_write(&self, reg: u32, value: u16) {
++        self.w32(EPHYAR, 1 << 31 | (reg & 0x1F) << 16 | u32::from(value));
++        self.wait(10, |s| s.r32(EPHYAR) & 1 << 31 == 0);
++        thread::sleep(Duration::from_micros(10));
++    }
++    fn ephy_modify(&self, reg: u32, clear: u16, set: u16) {
++        let value = self.ephy_read(reg);
++        self.ephy_write(reg, (value & !clear) | set);
++    }
++
++    /// Holds received packets back and waits for what is on its way to drain.
++    fn close_receive_gate(&self) {
++        self.w32(MISC, self.r32(MISC) | RXDV_GATED);
++        thread::sleep(Duration::from_millis(2));
++        self.w8(CHIP_CMD, self.r8(CHIP_CMD) | CMD_STOP_REQ);
++        self.wait(42, |s| s.r8(MCU) & MCU_RXTX_EMPTY == MCU_RXTX_EMPTY);
++        self.wait(42, |s| s.r16(INTR_MITIGATE) & 0x0103 == 0x0103);
++    }
++
++    pub unsafe fn irq(&mut self) -> bool {
++        let isr = self.r32(INTR_STATUS);
++        self.w32(INTR_STATUS, isr);
++        if isr & 1 << 5 != 0 {
++            log::info!("link {}", if self.link_up() { "up" } else { "down" });
++        }
++        isr & self.r32(INTR_MASK) != 0
++    }
++
++    pub fn link_up(&self) -> bool {
++        self.r8(PHY_STATUS) & LINK_UP != 0
++    }
++
++    pub fn next_read(&self) -> usize {
++        let mut receive_i = self.receive_i;
++        if receive_i >= self.receive_ring.len() {
++            receive_i = 0;
++        }
++
++        let rd = &self.receive_ring[receive_i];
++        if !rd.ctrl.readf(OWN) {
++            (rd.ctrl.read() & 0x3FFF) as usize
++        } else {
++            0
++        }
++    }
++
++    pub unsafe fn init(&mut self) -> Result<()> {
++        let mac_low = self.r32(MAC0);
++        let mac_high = self.r32(MAC0 + 4);
++        self.mac_address = [
++            mac_low as u8,
++            (mac_low >> 8) as u8,
++            (mac_low >> 16) as u8,
++            (mac_low >> 24) as u8,
++            mac_high as u8,
++            (mac_high >> 8) as u8,
++        ];
++        let version = (self.r32(TX_CONFIG) >> 20) & 0x7CF;
++        log::info!(
++            "RTL8125 version {:03X}, MAC {:02X?}",
++            version,
++            self.mac_address
++        );
++
++        // Out of the state the firmware of the machine may have left it in.
++        self.w32(INTR_MASK, 0);
++        self.w32(INTR_STATUS, 0xFFFF_FFFF);
++        self.close_receive_gate();
++        self.w8(
++            CHIP_CMD,
++            self.r8(CHIP_CMD) & !(CMD_TX_ENABLE | CMD_RX_ENABLE),
++        );
++        thread::sleep(Duration::from_millis(1));
++        self.w8(MCU, self.r8(MCU) & !MCU_NOW_IS_OOB);
++        self.mac_ocp_modify(0xE8DE, 1 << 14, 0);
++        self.wait(42, |s| s.r8(MCU) & MCU_LINK_LIST_READY != 0);
++        self.mac_ocp_write(0xC0AA, 0x07D0);
++        self.mac_ocp_write(0xC0A6, 0x0150);
++        self.mac_ocp_write(0xC01E, 0x5555);
++        self.wait(42, |s| s.r8(MCU) & MCU_LINK_LIST_READY != 0);
++
++        // Reset: stops both directions and empties the chip's queues.
++        self.w8(CHIP_CMD, CMD_RESET);
++        if !self.wait(1000, |s| s.r8(CHIP_CMD) & CMD_RESET == 0) {
++            log::error!("the chip did not come out of its reset");
++            return Err(Error::new(EIO));
++        }
++
++        for i in 0..self.receive_ring.len() {
++            let rd = &mut self.receive_ring[i];
++            let data = &mut self.receive_buffer[i];
++            rd.buffer_low.write(data.physical() as u32);
++            rd.buffer_high.write((data.physical() as u64 >> 32) as u32);
++            rd.ctrl.write(OWN | data.len() as u32);
++        }
++        if let Some(rd) = self.receive_ring.last_mut() {
++            rd.ctrl.writef(EOR, true);
++        }
++        for i in 0..self.transmit_ring.len() {
++            self.transmit_ring[i]
++                .buffer_low
++                .write(self.transmit_buffer[i].physical() as u32);
++            self.transmit_ring[i]
++                .buffer_high
++                .write((self.transmit_buffer[i].physical() as u64 >> 32) as u32);
++        }
++        if let Some(td) = self.transmit_ring.last_mut() {
++            td.ctrl.writef(EOR, true);
++        }
++
++        // Unlock the configuration registers.
++        self.w8(CFG9346, 1 << 7 | 1 << 6);
++
++        self.w16(CPLUS_CMD, self.r16(CPLUS_CMD) & 0x2063);
++        self.w8(INT_CFG0, 0);
++        // No holding back of interrupts.
++        for reg in (0xA00..0xA80).step_by(4) {
++            self.w32(reg, 0);
++        }
++        self.w16(INT_CFG1, 0);
++        self.mac_ocp_modify(0xEA84, 0, 1 << 1 | 1);
++
++        // The PCI Express side, as tuned for the RTL8125B (version 641).
++        if version == 0x641 {
++            self.ephy_write(0x0B, 0xA908);
++            self.ephy_write(0x1E, 0x20EB);
++            self.ephy_write(0x4B, 0xA908);
++            self.ephy_write(0x5E, 0x20EB);
++            self.ephy_modify(0x22, 0x0030, 0x0020);
++            self.ephy_modify(0x62, 0x0030, 0x0020);
++        }
++
++        self.w8(CONFIG3, self.r8(CONFIG3) & !(1 << 1));
++        self.w16(0x382, 0x221B);
++        self.w32(RSS_CTRL, 0);
++        self.w16(Q_NUM_CTRL, 0);
++        self.mac_ocp_modify(0xD40A, 0x0010, 0);
++        self.w8(CONFIG1, self.r8(CONFIG1) & !0x10);
++        self.mac_ocp_write(0xC140, 0xFFFF);
++        self.mac_ocp_write(0xC142, 0xFFFF);
++        self.mac_ocp_modify(0xD3E2, 0x0FFF, 0x03A9);
++        self.mac_ocp_modify(0xD3E4, 0x00FF, 0);
++        self.mac_ocp_modify(0xE860, 0, 0x0080);
++        // The descriptors here are the old ones, not the chip's newer transmit format.
++        self.mac_ocp_modify(0xEB58, 0x0001, 0);
++        if version == 0x641 {
++            self.mac_ocp_modify(0xE614, 0x0700, 0x0200);
++            self.mac_ocp_modify(0xE63E, 0x0C30, 0);
++        } else {
++            self.mac_ocp_modify(0xE614, 0x0700, 0x0300);
++            self.mac_ocp_modify(0xE63E, 0x0C30, 0x0020);
++        }
++        self.mac_ocp_modify(0xC0B4, 0, 0x000C);
++        self.mac_ocp_modify(0xEB6A, 0x00FF, 0x0033);
++        self.mac_ocp_modify(0xEB50, 0x03E0, 0x0040);
++        self.mac_ocp_modify(0xE056, 0x00F0, 0);
++        self.mac_ocp_modify(0xE040, 0x1000, 0);
++        self.mac_ocp_modify(0xEA1C, 0x0003, 0x0001);
++        self.mac_ocp_modify(0xEA1C, 0x0004, 0);
++        self.mac_ocp_modify(0xE0C0, 0x4F0F, 0x4403);
++        self.mac_ocp_modify(0xE052, 0x0080, 0x0068);
++        self.mac_ocp_modify(0xD430, 0x0FFF, 0x047F);
++        self.mac_ocp_modify(0xEB54, 0, 0x0001);
++        thread::sleep(Duration::from_micros(10));
++        self.mac_ocp_modify(0xEB54, 0x0001, 0);
++        self.w16(0x1880, self.r16(0x1880) & !0x0030);
++        self.mac_ocp_write(0xE098, 0xC302);
++        self.wait(10, |s| s.mac_ocp_read(0xE00E) & 1 << 13 == 0);
++        // Let received packets through again.
++        self.w32(MISC, self.r32(MISC) & !RXDV_GATED);
++
++        self.mac_ocp_modify(0xC0AC, 0, 0x1F80);
++        self.w16(RX_MAX_SIZE, 0x1FF8);
++        self.w32(TX_DESC_HIGH, (self.transmit_ring.physical() as u64 >> 32) as u32);
++        self.w32(TX_DESC_LOW, self.transmit_ring.physical() as u32);
++        self.w32(RX_DESC_HIGH, (self.receive_ring.physical() as u64 >> 32) as u32);
++        self.w32(RX_DESC_LOW, self.receive_ring.physical() as u32);
++        self.w32(RSS_CTRL, 0);
++
++        // Lock the configuration registers.
++        self.w8(CFG9346, 0);
++
++        self.w8(CHIP_CMD, CMD_TX_ENABLE | CMD_RX_ENABLE);
++        // Receive: fetch as soon as there is something, unlimited burst, pause slot; packets for
++        // this address, for everyone and for groups (all of them: the filter is left open).
++        self.w32(MAR0, 0xFFFF_FFFF);
++        self.w32(MAR0 + 4, 0xFFFF_FFFF);
++        self.w32(RX_CONFIG, 8 << 27 | 7 << 8 | 1 << 11 | 0x08 | 0x04 | 0x02);
++        // Transmit: unlimited burst, the standard gap between frames, automatic queue.
++        self.w32(TX_CONFIG, 0x03 << 24 | 7 << 8 | 1 << 7);
++
++        // The cable side: awake, and negotiating speed with the other end. Left alone when it
++        // already does: starting the negotiation over takes the link away for about three seconds.
++        let control = self.phy_read(0xA400);
++        if control & (1 << 12 | 1 << 11 | 1 << 10) != 1 << 12 {
++            self.phy_write(0xA400, (control & !(1 << 11 | 1 << 10)) | 1 << 12 | 1 << 9);
++        }
++
++        self.w32(INTR_STATUS, 0xFFFF_FFFF);
++        self.w32(INTR_MASK, INTERRUPTS);
++
++        log::info!("RTL8125 started, link {}", if self.link_up() { "up" } else { "down" });
++        Ok(())
++    }
++}
