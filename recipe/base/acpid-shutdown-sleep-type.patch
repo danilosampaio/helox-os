@@ -1,0 +1,50 @@
+diff --git a/drivers/acpid/src/acpi.rs b/drivers/acpid/src/acpi.rs
+index 774c8c8..577a734 100644
+--- a/drivers/acpid/src/acpi.rs
++++ b/drivers/acpid/src/acpi.rs
+@@ -572,7 +572,7 @@ impl AcpiContext {
+         };
+ 
+         let port = fadt.pm1a_control_block as u16;
+-        let mut val = 1 << 13;
++        let val: u16 = 1 << 13;
+ 
+         let aml_symbols = self.aml_symbols.read();
+ 
+@@ -622,16 +622,31 @@ impl AcpiContext {
+         };
+ 
+         log::trace!("Shutdown SLP_TYPa {:X}, SLP_TYPb {:X}", slp_typa, slp_typb);
+-        val |= slp_typa as u16;
+ 
+         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+         {
+-            log::warn!("Shutdown with ACPI outw(0x{:X}, 0x{:X})", port, val);
+-            Pio::<u16>::new(port).write(val);
++            // In the PM1 control register the sleep type is bits 10 to 12 and SLP_EN is bit 13; the
++            // other bits stay as the firmware left them. The type is written first, to both blocks,
++            // and then again with SLP_EN.
++            const SLP_TYP: u16 = 7 << 10;
++            let blocks = [
++                (port, slp_typa),
++                (fadt.pm1b_control_block as u16, slp_typb),
++            ];
++            for enable in [0, val] {
++                for (port, slp_typ) in blocks {
++                    if port == 0 {
++                        continue;
++                    }
++                    let mut register = Pio::<u16>::new(port);
++                    let kept = register.read() & !(SLP_TYP | val);
++                    let value = kept | ((slp_typ as u16) << 10) & SLP_TYP | enable;
++                    log::warn!("Shutdown with ACPI outw(0x{:X}, 0x{:X})", port, value);
++                    register.write(value);
++                }
++            }
+         }
+ 
+-        // TODO: Handle SLP_TYPb
+-
+         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+         {
+             log::error!(

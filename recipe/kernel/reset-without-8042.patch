@@ -1,0 +1,35 @@
+diff --git a/src/arch/x86_shared/stop.rs b/src/arch/x86_shared/stop.rs
+index 498345b..e08a281 100644
+--- a/src/arch/x86_shared/stop.rs
++++ b/src/arch/x86_shared/stop.rs
+@@ -14,10 +14,29 @@ pub unsafe fn kreset() -> ! {
+         {
+             println!("Reset with 8042");
+             let mut port = Pio::<u8>::new(0x64);
+-            while port.readf(2) {}
++            // A machine without this controller reads 0xFF here for ever: give up after a while.
++            for _ in 0..100_000 {
++                if !port.readf(2) {
++                    break;
++                }
++            }
+             port.write(0xFE);
+         }
+ 
++        // The chipset's reset control register, for machines without an 8042.
++        {
++            println!("Reset with port 0xCF9");
++            let mut port = Pio::<u8>::new(0xCF9);
++            port.write(0x02);
++            for _ in 0..100_000 {
++                core::hint::spin_loop();
++            }
++            port.write(0x06);
++            for _ in 0..100_000 {
++                core::hint::spin_loop();
++            }
++        }
++
+         emergency_reset();
+     }
+ }
