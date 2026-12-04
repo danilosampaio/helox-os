@@ -128,6 +128,21 @@ while true; do
                 answer=no
                 [ -z "$rest" ] && set_setting "$what" "$value" && answer=ok
                 ;;
+            # The wireless network. The driver takes orders from root only, on a file of its scheme; the
+            # network chosen is kept, name and passphrase as the hexadecimal they came in, in a file of
+            # root's, for helox-wifi to join again at every start. Only hexadecimal is let through.
+            wifi)
+                answer=no
+                if [ "$what" = scan ] && [ -z "$value" ]; then
+                    echo scan > /scheme/wifi/control 2>> "$log" && answer=ok
+                elif [ "$what" = connect ] && [[ "$value" =~ ^h([0-9a-f]{2}){1,32}$ && "$rest" =~ ^h(([0-9a-f]{2}){8,63})?$ ]]; then
+                    (umask 077 && printf '%s %s\n' "${value#h}" "${rest#h}" > /etc/webdesk/wifi) && echo "connect ${value#h} ${rest#h}" > /scheme/wifi/control 2>> "$log" && answer=ok
+                elif [ "$what" = forget ] && [ -z "$value" ]; then
+                    rm -f /etc/webdesk/wifi
+                    echo disconnect > /scheme/wifi/control 2>> "$log"
+                    answer=ok
+                fi
+                ;;
             # Installing to a disk. The list of disks goes to a file the bridge reads; the installation
             # runs on its own and writes what it does to another. Only a disk as Redox names disks, and
             # numbers, are let through, and one installation at a time.

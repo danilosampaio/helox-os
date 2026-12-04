@@ -554,6 +554,29 @@ fn handle(
                 "ended": last_with("exit ").is_some(),
             }))
         }
+        // The wireless network: what the driver tells is read as it is; choosing a network is root's to do
+        // (the passphrase is kept in a file of root's, and the driver takes orders from root only).
+        "wifi.status" => system::wifi(),
+        "wifi.scan" => {
+            root(control)?.ask("wifi scan")?;
+            Ok(Value::Null)
+        }
+        "wifi.connect" => {
+            let (name, passphrase) = (text(params, "ssid")?, params.get("passphrase").and_then(Value::as_str).unwrap_or(""));
+            // A network's name is 1 to 32 bytes; a WPA2 passphrase 8 to 63, and none for an open network.
+            if name.is_empty() || name.len() > 32 || !(passphrase.is_empty() || (8..=63).contains(&passphrase.len())) {
+                return Err(bad("a name of 1 to 32 bytes and a passphrase of 8 to 63"));
+            }
+            if root(control)?.ask(&format!("wifi connect h{} h{}", hex(name), hex(passphrase)))? {
+                Ok(Value::Null)
+            } else {
+                Err(bad("the network was refused"))
+            }
+        }
+        "wifi.forget" => {
+            root(control)?.ask("wifi forget")?;
+            Ok(Value::Null)
+        }
         "sys.stats" => system::stats(params.get("processes").and_then(Value::as_bool).unwrap_or(true)),
         "net.status" => system::network(),
         "fs.list" => files::list(text(params, "path")?),

@@ -134,3 +134,41 @@ pub fn network() -> io::Result<Value> {
     let address = address.filter(|address| address != "0.0.0.0");
     Ok(json!({ "address": address, "router": kept("ip_router"), "names": kept("dns") }))
 }
+
+/// The wireless card as its driver describes it, in the two files of its scheme: `status`, a `name=value`
+/// a line, and `networks`, a network a line as "bssid signal channel security name-in-hexadecimal".
+/// `HELOX_WIFI` names another folder with the same two files, for trying the desktop where there is no
+/// such driver. Without the files there is no card the system knows.
+pub fn wifi() -> io::Result<Value> {
+    let folder = std::env::var("HELOX_WIFI").unwrap_or_else(|_| "/scheme/wifi".into());
+    let Ok(status) = fs::read_to_string(format!("{folder}/status")) else {
+        return Ok(json!({ "present": false }));
+    };
+    let of = |name: &str| status.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('=')).map(str::trim).filter(|value| !value.is_empty());
+    let named = |hex: &str| crate::connection::from_hex(hex);
+    // The same name from several access points is one network to the person: the strongest stands for it.
+    let mut networks: Vec<(String, i64, u64, String)> = Vec::new();
+    for line in fs::read_to_string(format!("{folder}/networks")).unwrap_or_default().lines() {
+        let mut words = line.split_whitespace();
+        let (Some(_bssid), Some(signal), Some(channel), Some(security), Some(name)) = (words.next(), words.next(), words.next(), words.next(), words.next()) else { continue };
+        let (Ok(signal), Ok(channel), Some(name)) = (signal.parse::<i64>(), channel.parse::<u64>(), named(name)) else { continue };
+        if name.is_empty() {
+            continue;
+        }
+        match networks.iter_mut().find(|known| known.0 == name) {
+            Some(known) if known.1 >= signal => {}
+            Some(known) => *known = (name, signal, channel, security.to_string()),
+            None => networks.push((name, signal, channel, security.to_string())),
+        }
+    }
+    networks.sort_by(|a, b| b.1.cmp(&a.1));
+    Ok(json!({
+        "present": true,
+        "state": of("state").unwrap_or("idle"),
+        "ssid": of("ssid").and_then(named),
+        "signal": of("signal").and_then(|value| value.parse::<i64>().ok()),
+        "reason": of("reason"),
+        "address": of("mac"),
+        "networks": networks.into_iter().map(|(name, signal, channel, security)| json!({ "ssid": name, "signal": signal, "channel": channel, "security": security })).collect::<Vec<_>>(),
+    }))
+}

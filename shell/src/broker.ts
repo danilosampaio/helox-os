@@ -28,6 +28,10 @@ const REQUIRED: Record<string, Permission | "any"> = {
   "install.status": "install",
   "fs.bytes": "files",
   "settings.get": "settings",
+  "wifi.status": "settings",
+  "wifi.scan": "settings",
+  "wifi.connect": "settings",
+  "wifi.forget": "settings",
   "settings.set": "settings",
   "session.password": "settings",
 };
