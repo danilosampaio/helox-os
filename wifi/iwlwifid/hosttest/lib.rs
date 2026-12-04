@@ -1,0 +1,12 @@
+#[path = "../src/api.rs"]
+pub mod api;
+#[path = "../src/fw.rs"]
+pub mod fw;
+#[path = "../src/guard.rs"]
+pub mod guard;
+#[path = "../src/link.rs"]
+pub mod link;
+#[path = "../src/reg.rs"]
+pub mod reg;
+#[path = "../src/wifi.rs"]
+pub mod wifi;

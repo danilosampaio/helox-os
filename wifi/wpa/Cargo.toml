@@ -1,0 +1,7 @@
+[package]
+name = "wpa"
+version = "0.1.0"
+edition = "2021"
+description = "WPA2-Personal (WPA2-PSK, CCMP) supplicant key handshake, std only, no dependencies"
+
+[dependencies]

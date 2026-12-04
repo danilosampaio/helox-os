@@ -14,6 +14,8 @@ rm -rf "$recipes/webdesk"
 mkdir -p "$recipes/webdesk"
 cp "$here"/recipe/webdesk/* "$recipes/webdesk/"
 cp -r "$here/shell/dist" "$recipes/webdesk/shell"
+# What cards need loaded into them to work (the wireless card's program, from its maker), with its licence.
+cp -r "$here/firmware" "$recipes/webdesk/firmware"
 
 # The service bridge: its sources, without what was built for this machine.
 rm -rf "$recipes/webdesk-bridge"
@@ -41,6 +43,26 @@ for rev in "$here"/recipe/*/rev; do
     fi
     cp "$here/recipe/$name"/*.patch "$theirs/"
 done
+# The wireless driver and the two libraries it is made with are ours (wifi/), but are built inside Redox's
+# base package, beside the drivers they share code with: a patch of recipe/base/ names them there, and they
+# are copied in, here when base's source is at hand (so that a change of ours is seen and built) and again
+# by the recipe when it builds (a source fetched anew has none of it yet).
+base="$(dirname "$(find "$here/redox/recipes" \( -name source -o -name target \) -prune -o -type f -path "*/base/recipe.toml" -print | head -n 1)")"
+rm -rf "$base/helox-wifi"
+mkdir -p "$base/helox-wifi"
+for crate in wpa ieee80211 iwlwifid; do
+    mkdir "$base/helox-wifi/$crate"
+    cp -r "$here/wifi/$crate/Cargo.toml" "$here/wifi/$crate/src" "$base/helox-wifi/$crate/"
+done
+cp "$here/wifi/iwlwifid/config.toml" "$base/helox-wifi/iwlwifid/"
+if [ -d "$base/source/drivers/net" ] && ! diff -rq "$base/helox-wifi" "$base/source/drivers/net" 2>/dev/null | grep -qv '^Only in .*/source/drivers/net'; then
+    : # already there, as it is here
+elif [ -d "$base/source/drivers/net" ]; then
+    for crate in wpa ieee80211 iwlwifid; do
+        rm -rf "$base/source/drivers/net/$crate"
+    done
+    cp -r "$base/helox-wifi/." "$base/source/drivers/net/"
+fi
 # The image configuration, with the list of what our recipes depend on, each marked as prebuilt.
 python3 - "$here/redox/recipes" "$here/config/my-webdesk.toml" "$here/redox/config/x86_64/my-webdesk.toml" "$here/recipe" <<'PY'
 import pathlib, re, secrets, sys, tomllib
@@ -61,6 +83,12 @@ for folder in changed:
     text = re.sub(r'(?m)^(rev|patches) = .*\n', "", recipe.read_text())
     text, found = re.subn(r'(?m)^(git = "[^"]+"\n)', lambda line: line.group(1) + pinned, text, count=1)
     assert found == 1, f"the {folder.name} recipe changed upstream: look at it again"
+    if folder.name == "base":
+        # Our crates go into the source before it is built (see above).
+        copy = 'cp -r "${COOKBOOK_RECIPE}/helox-wifi/." "${COOKBOOK_SOURCE}/drivers/net/"\n'
+        text = text.replace(copy, "")
+        text, found = re.subn(r'(?m)^(cd "\$\{COOKBOOK_SOURCE\}" && make install-base)', lambda line: copy + line.group(1), text, count=1)
+        assert found == 1, "the base recipe's script changed upstream: look at it again"
     recipe.write_text(text)
 
 def dependencies(name, with_build_only):

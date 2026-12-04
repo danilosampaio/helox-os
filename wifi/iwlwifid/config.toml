@@ -1,0 +1,6 @@
+[[drivers]]
+name = "Intel Wi-Fi 6 AX200"
+class = 0x02
+subclass = 0x80
+ids = { 0x8086 = [0x2723] }
+command = ["iwlwifid"]

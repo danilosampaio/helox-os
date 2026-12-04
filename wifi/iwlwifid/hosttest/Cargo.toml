@@ -1,0 +1,16 @@
+# The parts of the driver that do not touch the card, built for the machine at hand so that their
+# tests run with a plain `cargo test` here. The driver itself only builds inside Redox's base tree.
+[package]
+name = "iwlwifid-hosttest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+ieee80211 = { path = "../../ieee80211" }
+wpa = { path = "../../wpa" }
+
+[workspace]

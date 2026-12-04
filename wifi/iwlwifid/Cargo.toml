@@ -1,0 +1,23 @@
+[package]
+name = "iwlwifid"
+description = "Intel Wi-Fi 6 AX200 driver"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libredox.workspace = true
+log.workspace = true
+redox_event.workspace = true
+redox-scheme.workspace = true
+redox_syscall.workspace = true
+
+common = { path = "../../common" }
+daemon = { path = "../../../daemon" }
+driver-network = { path = "../driver-network" }
+ieee80211 = { path = "../ieee80211" }
+pcid = { path = "../../pcid" }
+scheme-utils = { path = "../../../scheme-utils" }
+wpa = { path = "../wpa" }
+
+[lints]
+workspace = true

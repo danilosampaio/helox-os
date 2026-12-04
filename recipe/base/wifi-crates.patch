@@ -1,0 +1,81 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 51aaa5b..cd88188 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1151,6 +1151,10 @@ dependencies = [
+  "redox_syscall 0.9.5",
+ ]
+ 
++[[package]]
++name = "ieee80211"
++version = "0.1.0"
++
+ [[package]]
+ name = "ihdad"
+ version = "0.1.0"
+@@ -1283,6 +1287,24 @@ version = "1.0.19"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+ 
++[[package]]
++name = "iwlwifid"
++version = "0.1.0"
++dependencies = [
++ "common",
++ "daemon",
++ "driver-network",
++ "ieee80211",
++ "libredox 0.2.0",
++ "log",
++ "pcid",
++ "redox-scheme",
++ "redox_event",
++ "redox_syscall 0.9.5",
++ "scheme-utils",
++ "wpa",
++]
++
+ [[package]]
+ name = "ixgbed"
+ version = "1.0.0"
+@@ -3021,6 +3043,10 @@ version = "1.0.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+ 
++[[package]]
++name = "wpa"
++version = "0.1.0"
++
+ [[package]]
+ name = "xhcid"
+ version = "0.1.0"
+diff --git a/Cargo.toml b/Cargo.toml
+index 202fd17..29d1c51 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -51,9 +51,12 @@ members = [
+     "drivers/net/driver-network",
+     "drivers/net/e1000d",
+     "drivers/net/ixgbed",
++    "drivers/net/ieee80211",
++    "drivers/net/iwlwifid",
+     "drivers/net/rtl8139d",
+     "drivers/net/rtl8168d",
+     "drivers/net/virtio-netd",
++    "drivers/net/wpa",
+ 
+     "drivers/redoxerd",
+ 
+diff --git a/Makefile b/Makefile
+index 6399987..9581e1f 100644
+--- a/Makefile
++++ b/Makefile
+@@ -18,7 +18,7 @@ INITFS_BINS = ipcd init logd ramfs randd udsd zerod \
+ INITFS_DRIVERS_BINS = nvmed virtio-blkd virtio-gpud
+ BASE_BINS = fbcond getty inputd pcid pcid-spawner redoxerd \
+ 	audiod dhcpd ptyd netstack nbdd usbctl
+-DRIVERS_BINS = e1000d ihdad ihdgd ixgbed rtl8139d rtl8168d \
++DRIVERS_BINS = e1000d ihdad ihdgd ixgbed iwlwifid rtl8139d rtl8168d \
+ 	usbhidd usbhubd usbscsid virtio-netd xhcid
+ SELFTEST_DIRS := $(patsubst selftests/%/Cargo.toml,%,$(wildcard selftests/*/Cargo.toml))
+ TEST_BINS := $(addsuffix -selftest,$(SELFTEST_DIRS))

@@ -1,0 +1,7 @@
+[package]
+name = "ieee80211"
+version = "0.1.0"
+edition = "2021"
+description = "Building and parsing IEEE 802.11 frames for the station side (no HT/VHT/HE)"
+
+[dependencies]

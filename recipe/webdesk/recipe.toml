@@ -1,7 +1,7 @@
 [package]
 description = "The web desktop: its window (a full-screen WebKit view), its session scripts, the program that runs them as another user, and the shell's files"
 
-# The source is this folder: webdesk-view.c, webdesk-as.c, webdesk-splash.c, the websession scripts and shell/ (the built shell, copied in by build-image.sh).
+# The source is this folder: webdesk-view.c, webdesk-as.c, webdesk-splash.c, the websession scripts, helox-net, shell/ (the built shell) and firmware/ (both copied in by build-image.sh).
 
 [build]
 dependencies = [
@@ -22,6 +22,8 @@ ${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} $("${PKG_CONFIG}" --cflags orbital) "${CO
 
 mkdir -pv "${COOKBOOK_STAGE}/usr/bin" "${COOKBOOK_STAGE}/usr/share/webdesk"
 cp -v webdesk-view webdesk-as webdesk-splash "${COOKBOOK_STAGE}/usr/bin/"
-install -m 755 "${COOKBOOK_RECIPE}/websession" "${COOKBOOK_RECIPE}/websession-user" "${COOKBOOK_RECIPE}/websession-window" "${COOKBOOK_STAGE}/usr/bin/"
+install -m 755 "${COOKBOOK_RECIPE}/websession" "${COOKBOOK_RECIPE}/websession-user" "${COOKBOOK_RECIPE}/websession-window" "${COOKBOOK_RECIPE}/helox-net" "${COOKBOOK_STAGE}/usr/bin/"
 cp -rv "${COOKBOOK_RECIPE}/shell/." "${COOKBOOK_STAGE}/usr/share/webdesk/"
+mkdir -pv "${COOKBOOK_STAGE}/usr/lib/firmware"
+cp -v "${COOKBOOK_RECIPE}/firmware/"* "${COOKBOOK_STAGE}/usr/lib/firmware/"
 """
