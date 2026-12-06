@@ -17,3 +17,5 @@ __pycache__/
 # The shell packed for the first stage's guest, made from shell/dist
 /stage0/webdesk.tar
 /installer/target/
+/theme/cosmic-theme-gen/target/
+/wayland/target/

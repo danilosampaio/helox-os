@@ -1,0 +1,52 @@
+// Firefox as Helox starts it: what a person finds different from Firefox elsewhere, and why.
+// Installed as /usr/lib/firefox/browser/defaults/preferences/helox.js, where Firefox reads the settings
+// of whoever packaged it, after its own (in defaults/pref beside the program they are read before the
+// browser's own, which then win); a person's own settings (about:config) still win over these.
+
+// The window's title bar and its buttons are Orbital's, like every window's on Helox: Firefox draws none.
+pref("browser.tabs.inTitlebar", 0);
+
+// Few processes. Each one Firefox adds is a second copy of its engine in memory and one more start of
+// a program, which is slow on Redox; with its usual number a machine with 4 GB ran out of memory.
+pref("dom.ipc.processCount", 1);
+pref("dom.ipc.processCount.webIsolated", 1);
+pref("dom.ipc.processPrelaunch.enabled", false);
+pref("dom.ipc.keepProcessesAlive.privilegedabout", 0);
+pref("fission.autostart", false);
+pref("browser.tabs.remote.separatePrivilegedContentProcess", false);
+pref("browser.tabs.remote.separatePrivilegedMozillaWebContentProcess", false);
+pref("extensions.webextensions.remote", false);
+pref("network.process.enabled", false);
+pref("media.rdd-process.enabled", false);
+pref("media.utility-process.enabled", false);
+pref("layers.gpu-process.enabled", false);
+
+// Pages are drawn by the processor: there is no driver for a graphics card to hand the work to.
+pref("gfx.webrender.software", true);
+
+// It starts on an empty page, and does not offer to bring back the windows of a session that Helox
+// ended for it (shutting down ends programs without asking).
+pref("browser.startup.page", 0);
+pref("browser.startup.homepage", "about:blank");
+pref("browser.newtabpage.enabled", false);
+pref("browser.aboutwelcome.enabled", false);
+pref("browser.sessionstore.resume_from_crash", false);
+pref("browser.shell.checkDefaultBrowser", false);
+
+// It is updated with the system, as a package, not by itself.
+pref("app.update.enabled", false);
+pref("app.update.auto", false);
+pref("extensions.update.enabled", false);
+pref("browser.search.update", false);
+
+// Nothing is sent to Mozilla about how it is used, and it fetches no experiments or sponsored content.
+pref("datareporting.policy.dataSubmissionEnabled", false);
+pref("datareporting.healthreport.uploadEnabled", false);
+pref("toolkit.telemetry.enabled", false);
+pref("toolkit.telemetry.unified", false);
+pref("app.normandy.enabled", false);
+pref("app.shield.optoutstudies.enabled", false);
+pref("browser.topsites.contile.enabled", false);
+pref("browser.ml.enable", false);
+pref("network.captive-portal-service.enabled", false);
+pref("network.connectivity-service.enabled", false);

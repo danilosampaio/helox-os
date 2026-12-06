@@ -14,6 +14,10 @@ rm -rf "$recipes/webdesk"
 mkdir -p "$recipes/webdesk"
 cp "$here"/recipe/webdesk/* "$recipes/webdesk/"
 cp -r "$here/shell/dist" "$recipes/webdesk/shell"
+# The theme of the COSMIC apps in Helox's colours (written by theme/cosmic-theme-gen).
+cp -r "$here/theme/cosmic" "$recipes/webdesk/cosmic"
+# The buttons of the title bars Orbital draws, in the same colours.
+cp -r "$here/theme/orbital" "$recipes/webdesk/orbital"
 # What cards need loaded into them to work (the wireless card's program, from its maker), with its licence.
 cp -r "$here/firmware" "$recipes/webdesk/firmware"
 
@@ -22,6 +26,12 @@ rm -rf "$recipes/webdesk-bridge"
 mkdir -p "$recipes/webdesk-bridge/source"
 cp "$here/recipe/webdesk-bridge/recipe.toml" "$recipes/webdesk-bridge/"
 cp -r "$here/bridge/Cargo.toml" "$here/bridge/Cargo.lock" "$here/bridge/src" "$recipes/webdesk-bridge/source/"
+
+# The window that Wayland programs run in (Firefox), likewise.
+rm -rf "$recipes/webdesk-wayland"
+mkdir -p "$recipes/webdesk-wayland/source"
+cp "$here/recipe/webdesk-wayland/recipe.toml" "$recipes/webdesk-wayland/"
+cp -r "$here/wayland/Cargo.toml" "$here/wayland/Cargo.lock" "$here/wayland/src" "$recipes/webdesk-wayland/source/"
 
 # The installer, likewise.
 rm -rf "$recipes/helox-install"
@@ -91,6 +101,14 @@ for folder in changed:
         assert found == 1, "the base recipe's script changed upstream: look at it again"
     recipe.write_text(text)
 
+# Firefox comes prebuilt, and Redox's server builds it from a newer recipe than the one this tree has, whose
+# list of dependencies is of the X11 build it used to be (and of what compiling it takes). What the package
+# needs here is what it runs with; the rest of that comes with GTK.
+recipe = recipes["firefox"]
+text, found = re.subn(r'(?s)(?<=\n)dependencies = \[.*?\]\n', 'dependencies = ["gtk3", "nspr"]\n', recipe.read_text(), count=1)
+assert found == 1, "the firefox recipe changed upstream: look at it again"
+recipe.write_text(text)
+
 def dependencies(name, with_build_only):
     recipe = tomllib.loads(recipes[name].read_text())
     build, package = recipe.get("build") or {}, recipe.get("package") or {}
@@ -98,7 +116,7 @@ def dependencies(name, with_build_only):
     return found + (build.get("dev-dependencies") or []) if with_build_only else found
 
 def tree(with_build_only):
-    seen, todo = set(), ["webkitgtk3"] + [name for folder in changed for name in dependencies(folder.name, with_build_only)]
+    seen, todo = set(), ["webkitgtk3", "libxkbcommon"] + [name for folder in changed for name in dependencies(folder.name, with_build_only)]
     while todo:
         name = todo.pop().removeprefix("host:").removeprefix("target:")
         if name in seen:
@@ -148,7 +166,7 @@ if [ "${PINNED:-}" = 1 ]; then
     export REPO_OFFLINE=1
 fi
 # The recipes are ours and change often: clean them, so that they are cooked again each time.
-make c.webdesk c.webdesk-bridge c.helox-install || true
+make c.webdesk c.webdesk-bridge c.webdesk-wayland c.helox-install || true
 make all
 if [ "${1:-}" = live ]; then
     make live

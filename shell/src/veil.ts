@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
-// Whether something of the desktop's own is open over the windows: a menu, a panel. A site of the web
-// browser, which the window program draws over the page, would hide it, so sites step aside meanwhile.
+// Whether something of the desktop's own is open over the windows: a menu, a panel. The windows of the
+// other programs are over the desktop's page and would hide it, so the page comes in front meanwhile.
 let open = 0;
 const watchers = new Set<() => void>();
 const changed = (by: number) => {

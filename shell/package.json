@@ -7,11 +7,9 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "rm -rf dist && mkdir -p dist && cp -r static/. dist/ && esbuild src/main.tsx src/login.tsx src/apps/files/main.tsx src/apps/editor/main.tsx src/apps/settings/main.tsx src/apps/monitor/main.tsx src/apps/viewer/main.tsx src/apps/installer/main.tsx src/apps/terminal/main.ts --bundle --format=iife --target=safari17 --minify --define:process.env.NODE_ENV=\\\"production\\\" --outbase=src --outdir=dist && tailwindcss -i src/shell.css -o dist/shell.css --minify"
+    "build": "rm -rf dist && mkdir -p dist && cp -r static/. dist/ && esbuild src/main.tsx src/login.tsx src/apps/settings/main.tsx src/apps/monitor/main.tsx src/apps/installer/main.tsx --bundle --format=iife --target=safari17 --minify --define:process.env.NODE_ENV=\\\"production\\\" --outbase=src --outdir=dist && tailwindcss -i src/shell.css -o dist/shell.css --minify"
   },
   "dependencies": {
-    "@xterm/addon-fit": "0.11.0",
-    "@xterm/xterm": "6.0.0",
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",
     "lucide-react": "1.68.0",

@@ -1,13 +1,13 @@
 export type BridgeError = { code: string; message: string };
 type Link = { send(text: string): void };
-type Message = { id?: number; event?: string; pty?: number; data?: string; result?: unknown; error?: BridgeError };
+type Message = { id?: number; result?: unknown; error?: BridgeError };
 type Pending = { resolve: (value: unknown) => void; reject: (error: BridgeError) => void };
 
 const UNAVAILABLE: BridgeError = { code: "unavailable", message: "the service bridge is not reachable" };
 
 /**
- * The shell's link to the service bridge: the program beside the desktop that reaches the system (files,
- * terminals). Only the shell holds it; apps ask through the shell, which decides what each one may do.
+ * The shell's link to the service bridge: the program beside the desktop that reaches the system (settings,
+ * figures of the machine, the session). Only the shell holds it; apps ask through the shell, which decides what each one may do.
  */
 export class Bridge {
   private socket: WebSocket | null = null;
@@ -15,9 +15,6 @@ export class Bridge {
   private opening: Promise<WebSocket> | null = null;
   private nextId = 1;
   private pending = new Map<number, Pending>();
-  onEvent: (event: { event: string; pty?: number; code?: number | null }) => void = () => undefined;
-  /** What a terminal printed. */
-  onOutput: (pty: number, data: ArrayBuffer) => void = () => undefined;
 
   constructor(
     private readonly url: string | null,
@@ -51,12 +48,6 @@ export class Bridge {
   }
 
   private receive(body: Message) {
-    if (body.event === "pty.data" && typeof body.data === "string" && body.pty !== undefined) {
-      // What a terminal printed, as text of the bytes: turned back into them.
-      const bytes = Uint8Array.from(atob(body.data), (letter) => letter.charCodeAt(0));
-      return this.onOutput(body.pty, bytes.buffer);
-    }
-    if (body.event) return this.onEvent(body as { event: string });
     const waiting = body.id === undefined ? undefined : this.pending.get(body.id);
     if (!waiting) return;
     this.pending.delete(body.id!);
@@ -92,14 +83,8 @@ export class Bridge {
         }, reject);
       };
       socket.onmessage = (message) => {
-        if (typeof message.data !== "string") {
-          // Output of a terminal: four bytes with its number, then what it printed.
-          const data = message.data as ArrayBuffer;
-          // Shorter than that, it is the bridge's own beat (see below), with nothing to deliver.
-          if (data.byteLength < 4) return;
-          this.onOutput(new DataView(data).getUint32(0), data.slice(4));
-          return;
-        }
+        // Anything that is not text is the bridge's own beat (see below), with nothing to deliver.
+        if (typeof message.data !== "string") return;
         this.receive(JSON.parse(message.data) as Message);
       };
       socket.onclose = () => {

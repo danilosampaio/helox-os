@@ -5,21 +5,27 @@ include = ["../desktop.toml"]
 
 [general]
 # Filesystem size in MiB
-filesystem_size = 2000
+filesystem_size = 2600
 
 [packages]
 intel-one-mono = {}
 # Ours: built here, since no package server has them.
 webdesk = "source"
 webdesk-bridge = "source"
+webdesk-wayland = "source"
 helox-install = "source"
-# Redox's own, built here to carry our changes to them (the patches in recipe/base/, bootloader/, gtk3/, kernel/
-# and pkgutils/).
+# The web browser: Redox's port of Firefox, as its server has it.
+firefox = {}
+# Redox's own, built here to carry our changes to them (the patches in recipe/base/, bootloader/, gtk3/, kernel/,
+# orbital/, pkgutils/, redoxfs/ and relibc/).
 base = "source"
 bootloader = "source"
 gtk3 = "source"
 kernel = "source"
+orbital = "source"
 pkgutils = "source"
+redoxfs = "source"
+relibc = "source"
 # What ours are built against (GTK, WebKit and all they need) comes prebuilt. It has to be said one by one:
 # the cookbook otherwise builds from source everything a source recipe depends on. build-image.sh writes the list.
 # @prebuilt-dependencies@
@@ -47,20 +53,26 @@ data = "pt\n"
 # Accented letters at the command line: without this bash takes each byte of one for a command of its own
 # (ç vanished, õ became "(arg: 5)").
 # What `pkg` leaves as it is: the packages above, which Redox's server has under the same names without our
-# changes, and the C library, which has to match the kernel it was tested with. Everything else is installed
-# and updated from Redox's server as on Redox.
+# changes. Everything else is installed and updated from Redox's server as on Redox.
 [[files]]
 path = "/etc/pkg/hold"
 data = """
 # Packages that pkg neither updates nor installs over, one name to a line.
-# Helox changes the first five; the server's packages of the same names would undo that.
+# Helox changes the first eight; the server's packages of the same names would undo that.
 base
 bootloader
 gtk3
 kernel
+orbital
 pkgutils
-# Kept in step with the kernel above.
+redoxfs
 relibc
+# Its orbital.toml is replaced by ours (the rows of the screen that windows leave to the desktop).
+orbdata
+# Built for the C library of the day they were built, which is the one above with our changes: a newer
+# Firefox may ask for what that library does not have yet. They move on when Helox's library does.
+firefox
+nspr
 """
 
 [[files]]
@@ -85,6 +97,34 @@ path = "/usr/lib/init.d/15_helox-net"
 data = """
 requires_weak 10_net.target
 nowait helox-net
+"""
+
+# Orbital's settings: what orbdata brings, with the buttons of its title bars drawn in Helox's colours
+# (theme/orbital), and what our changes to Orbital read: the rows of the screen that windows are kept out
+# of when they open or are maximized (the desktop's strip at the top, 36 px, and its dock at the bottom,
+# 124 px), and that the desktop's key combinations go to the desktop.
+[[files]]
+path = "/usr/share/ui/orbital.toml"
+data = """
+cursor = "/usr/share/ui/left_ptr.png"
+bottom_left_corner = "/usr/share/ui/bottom_left_corner.png"
+bottom_right_corner = "/usr/share/ui/bottom_right_corner.png"
+bottom_side = "/usr/share/ui/bottom_side.png"
+left_side = "/usr/share/ui/left_side.png"
+right_side = "/usr/share/ui/right_side.png"
+window_max = "/usr/share/ui/helox/window_max.png"
+window_max_unfocused = "/usr/share/ui/helox/window_max_unfocused.png"
+window_close = "/usr/share/ui/helox/window_close.png"
+window_close_unfocused = "/usr/share/ui/helox/window_close_unfocused.png"
+work_area_top = 36
+work_area_bottom = 124
+desktop_keys = true
+# The title bars Orbital draws (those of the desktop's own apps), in Helox's colours: the bar of a window
+# behind and of the one in front, and their titles. Each is alpha, red, green, blue in one number.
+bar_color = { data = 0xFF051620 }
+bar_highlight_color = { data = 0xFF0B2733 }
+text_color = { data = 0xFF6FB3C4 }
+text_highlight_color = { data = 0xFFD7F9FF }
 """
 
 # The graphical session: Orbital owns the screen and the input, and runs the web session in the place of its login and launcher.

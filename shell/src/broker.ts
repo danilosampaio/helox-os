@@ -6,19 +6,7 @@ import { notify } from "./notices";
 /** What each kind of request asks the app to be allowed; a method not listed here is refused to every app. */
 const REQUIRED: Record<string, Permission | "any"> = {
   "sys.info": "any",
-  "fs.list": "files",
-  "fs.read": "files",
-  "fs.write": "files",
-  "fs.mkdir": "files",
-  "fs.rename": "files",
-  "fs.copy": "files",
-  "fs.remove": "files",
-  "pty.open": "terminal",
-  "pty.write": "terminal",
-  "pty.resize": "terminal",
-  "pty.close": "terminal",
   // Answered by the desktop itself, not by the system.
-  "app.open": "files",
   "window.title": "any",
   "shell.key": "any",
   "shell.notify": "any",
@@ -26,7 +14,6 @@ const REQUIRED: Record<string, Permission | "any"> = {
   "install.disks": "install",
   "install.start": "install",
   "install.status": "install",
-  "fs.bytes": "files",
   "settings.get": "settings",
   "wifi.status": "settings",
   "wifi.scan": "settings",
@@ -36,62 +23,41 @@ const REQUIRED: Record<string, Permission | "any"> = {
   "session.password": "settings",
 };
 
-type AppMessage = { webdesk?: number; id?: number; method?: string; params?: { pty?: number } & Record<string, unknown> };
+export type AppMessage = { webdesk?: number; id?: number; method?: string; params?: Record<string, unknown> };
+type Reply = { result: unknown } | { error: BridgeError };
 
 const DENIED: BridgeError = { code: "denied", message: "this app is not allowed to do that" };
 
 /**
- * Stands between the apps and the system. An app's page asks by message; the shell knows which app it is by
- * the window the message came from, checks what that app is allowed, and only then passes the request on.
+ * Stands between the apps and the system. An app's page asks the desktop; the desktop knows which app it is
+ * by where the request came from (the window the window program opened for it, or in an ordinary browser
+ * the frame the message came from), checks what that app is allowed, and only then passes the request on.
  */
 export class Broker {
-  /** The page that opened each terminal: only it may write to it, and its output goes only there. */
-  private terminals = new Map<number, Window>();
-  /** An app asks for a file to be opened with another app. */
-  onOpen: (app: string, path: string | undefined) => void = () => undefined;
-  /** A page says what its window holds, to be shown in the window's title. */
+  /** A framed page says what its window holds, to be shown in the window's title. */
   onTitle: (page: Window, title: string) => void = () => undefined;
   /** One of the desktop's key combinations was pressed while an app's page had the keyboard. */
   onShortcut: (shortcut: Shortcut) => void = () => undefined;
 
   constructor(private readonly bridge: Bridge) {
-    addEventListener("message", (event) => void this.onMessage(event));
-    bridge.onOutput = (pty, data) => this.terminals.get(pty)?.postMessage({ webdesk: 1, event: "pty.data", pty, data }, "*", [data]);
-    bridge.onEvent = (event) => {
-      if (event.event !== "pty.exit" || event.pty === undefined) return;
-      this.terminals.get(event.pty)?.postMessage({ webdesk: 1, ...event }, "*");
-      this.terminals.delete(event.pty);
-    };
+    addEventListener("message", (event: MessageEvent<AppMessage>) => {
+      const page = event.source as Window | null;
+      const app = page && appOf(page);
+      // The pages are opened from files, which have no address of their own to name here: who receives is this very window.
+      if (page && app) void this.answer(app, event.data, (body) => page.postMessage(body, "*"), (title) => this.onTitle(page, title));
+    });
   }
 
-  /** A window was closed: the terminals its page had opened are hung up. */
-  release(page: Window) {
-    for (const [pty, owner] of this.terminals) {
-      if (owner !== page) continue;
-      this.terminals.delete(pty);
-      void this.bridge.call("pty.close", { pty }).catch(() => undefined);
-    }
-  }
-
-  private async onMessage(event: MessageEvent<AppMessage>) {
-    const message = event.data;
+  /** What the page of `app` asked. `say` takes the answer back to it; `name` is told what it wants its window called. */
+  async answer(app: App, message: AppMessage, say: (body: object) => void, name: (title: string) => void) {
     if (!message || message.webdesk !== 1 || typeof message.method !== "string" || typeof message.id !== "number") return;
-    const page = event.source as Window | null;
-    const app = page && appOf(page);
-    if (!page || !app) return;
-    // The pages are opened from files, which have no address of their own to name here: who receives is this very window.
-    const reply = (body: { result: unknown } | { error: BridgeError }) => page.postMessage({ webdesk: 1, id: message.id, ...body }, "*");
+    const reply = (body: Reply) => say({ webdesk: 1, id: message.id, ...body });
 
     const required = REQUIRED[message.method];
     const allowed = required === "any" || (required !== undefined && app.permissions.includes(required));
+    if (!allowed) return reply({ error: DENIED });
     const params = message.params ?? {};
-    const ownsTerminal = !message.method.startsWith("pty.") || message.method === "pty.open" || this.terminals.get(params.pty ?? -1) === page;
-    if (!allowed || !ownsTerminal) return reply({ error: DENIED });
 
-    if (message.method === "app.open") {
-      this.onOpen(String(params.app), typeof params.path === "string" ? params.path : undefined);
-      return reply({ result: null });
-    }
     if (message.method === "shell.key") {
       this.onShortcut(String(params.shortcut) as Shortcut);
       return reply({ result: null });
@@ -102,14 +68,12 @@ export class Broker {
       return reply({ result: null });
     }
     if (message.method === "window.title") {
-      this.onTitle(page, String(params.title ?? "").slice(0, 80));
+      name(String(params.title ?? "").slice(0, 80));
       return reply({ result: null });
     }
 
     try {
-      const result = await this.bridge.call<{ pty?: number } | null>(message.method, params);
-      if (message.method === "pty.open" && result?.pty !== undefined) this.terminals.set(result.pty, page);
-      reply({ result });
+      reply({ result: await this.bridge.call(message.method, params) });
     } catch (error) {
       reply({ error: error as BridgeError });
     }

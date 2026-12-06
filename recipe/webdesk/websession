@@ -128,6 +128,47 @@ while true; do
                 answer=no
                 [ -z "$rest" ] && set_setting "$what" "$value" && answer=ok
                 ;;
+            # An app that is a program of its own, not a page of the desktop: started here, as that person,
+            # because this script has a single thread (a program with several that starts another can
+            # hang on Redox). Only the names below are let through.
+            start)
+                answer=no
+                program=""
+                case "$what" in
+                    files) program=cosmic-files ;;
+                    terminal) program=cosmic-term ;;
+                    editor) program=cosmic-edit ;;
+                    browser) program=firefox ;;
+                esac
+                # In the desktop's language as it is now.
+                locale=en_US.UTF-8
+                [ -r /etc/webdesk/language ] && [ "$(< /etc/webdesk/language)" = pt ] && locale=pt_BR.UTF-8
+                if [ "$program" = firefox ] && [ -z "$value" ]; then
+                    # Firefox draws through Wayland, which Orbital does not speak: webdesk-wayland opens a
+                    # window of Orbital and is Firefox's whole screen in it. It wants a folder of the
+                    # person's own for its socket, and takes the keyboard layout by the name the keyboard
+                    # tables of X have for it (Orbital hands over keys, not letters).
+                    runtime="/tmp/run/user/$user_uid"
+                    mkdir -p "$runtime" && chown "$user_uid" "$runtime" && chmod 700 "$runtime"
+                    layout=us variant=""
+                    case "$(cat /etc/webdesk/keymap 2> /dev/null)" in
+                        br) layout=br ;;
+                        gb) layout=gb ;;
+                        it) layout=it ;;
+                        azerty) layout=fr ;;
+                        bepo) layout=fr variant=bepo ;;
+                        dvorak) variant=dvorak ;;
+                    esac
+                    XDG_RUNTIME_DIR="$runtime" XKB_DEFAULT_LAYOUT="$layout" XKB_DEFAULT_VARIANT="$variant" GDK_BACKEND=wayland MOZ_DISABLE_WAYLAND_PROXY=1 LANG="$locale" \
+                        webdesk-as "$user" /usr/bin/webdesk-wayland /usr/bin/firefox >> "$log" 2>&1 &
+                    answer=ok
+                elif [ -n "$program" ] && [ -z "$value" ]; then
+                    # For the terminal with bash as its shell, through webdesk-shell, which starts it the
+                    # way bash needs here.
+                    SHELL=/usr/bin/webdesk-shell LANG="$locale" webdesk-as "$user" "/usr/bin/$program" >> "$log" 2>&1 &
+                    answer=ok
+                fi
+                ;;
             # The wireless network. The driver takes orders from root only, on a file of its scheme; the
             # network chosen is kept, name and passphrase as the hexadecimal they came in, in a file of
             # root's, for helox-wifi to join again at every start. Only hexadecimal is let through.

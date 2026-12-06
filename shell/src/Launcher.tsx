@@ -1,17 +1,16 @@
 import { cn } from "cn";
-import { X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { App } from "./apps";
 import { t } from "./messages";
 
-type Props = { apps: readonly App[]; onClose: () => void; onLaunch: (app: App) => void; onDrop: (app: App) => void };
+type Props = { apps: readonly App[]; onClose: () => void; onLaunch: (app: App) => void };
 
 /** Without accents and in small letters, so that "editor" finds "Editor" and "configuracoes" finds "Configurações". */
 const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 /** The list of every app, to pick one by typing part of its name: opened from the mark in the top strip or Alt+Space. */
-export function Launcher({ apps, onClose, onLaunch, onDrop }: Props) {
+export function Launcher({ apps, onClose, onLaunch }: Props) {
   const [typed, setTyped] = useState("");
   const [at, setAt] = useState(0);
   const field = useRef<HTMLInputElement>(null);
@@ -73,23 +72,6 @@ export function Launcher({ apps, onClose, onLaunch, onDrop }: Props) {
             >
               <app.Icon aria-hidden className="size-4 text-primary" />
               <span className="min-w-0 flex-1 truncate">{app.title}</span>
-              {app.site && (
-                // A site kept as an app can be let go of here. Not a button of the list's own: the list is
-                // worked with the arrows and Enter, this with the pointer.
-                <span
-                  role="button"
-                  aria-label={t.browser.drop(app.title)}
-                  title={t.browser.drop(app.title)}
-                  className="grid size-6 flex-none place-items-center text-muted-foreground hover:text-destructive"
-                  onPointerDown={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    onDrop(app);
-                  }}
-                >
-                  <X aria-hidden className="size-3.5" />
-                </span>
-              )}
             </li>
           ))}
           {found.length === 0 && <li className="px-3 py-2 font-mono text-xs text-muted-foreground">{t.launcherNone}</li>}

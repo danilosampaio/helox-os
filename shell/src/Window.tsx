@@ -2,10 +2,8 @@ import { cn } from "cn";
 import { Copy, Minus, Square, X } from "lucide-react";
 import { memo, useEffect, useRef, type Dispatch, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 
-import { Browser } from "./Browser";
 import { Button } from "./components/ui/button";
 import { t } from "./messages";
-import { broker } from "./system";
 import { MIN_HEIGHT, MIN_WIDTH, titleOf, type Action, type Rect, type WindowState } from "./windows";
 
 type Props = {
@@ -16,16 +14,13 @@ type Props = {
   dispatch: Dispatch<Action>;
   /** Told while the window follows the pointer: the pages of the apps must not swallow the movement. */
   onDragging: (dragging: boolean) => void;
-  /** Whether nothing of the desktop is over the windows, so that a site may be shown in this one. */
-  clear: boolean;
 };
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
 /** One window of the desktop: a title bar to drag and to act on, and the page of its app. */
-export const Window = memo(function Window({ win, zIndex, active, desktop, dispatch, onDragging, clear }: Props) {
+export const Window = memo(function Window({ win, zIndex, active, desktop, dispatch, onDragging }: Props) {
   const { id, rect } = win;
-  const page = useRef<Window | null>(null);
   const frame = useRef<HTMLIFrameElement | null>(null);
   const inFront = active && !win.minimized;
 
@@ -33,9 +28,6 @@ export const Window = memo(function Window({ win, zIndex, active, desktop, dispa
   useEffect(() => {
     if (inFront) frame.current?.contentWindow?.focus();
   }, [inFront]);
-
-  // When the window goes away, so does what its page had open in the system.
-  useEffect(() => () => void (page.current && broker.release(page.current)), []);
 
   /** Follows the pointer from a press until it is let go, moving or resizing the window. */
   const follow = (kind: "move" | "resize") => (down: ReactPointerEvent<HTMLElement>) => {
@@ -108,21 +100,16 @@ export const Window = memo(function Window({ win, zIndex, active, desktop, dispa
           <X />
         </Button>
       </header>
-      {win.app.id === "browser" || win.app.site ? (
-        <Browser id={id} home={win.app.site} rect={rect} maximized={win.maximized} shown={inFront && clear} onTitle={(title) => dispatch({ type: "title", id, title })} />
-      ) : (
       <iframe
         ref={frame}
         title={win.app.title}
         // The address is the one the window was opened with: a later change of it would load the page again.
-        src={win.path === undefined ? win.app.url : `${win.app.url}&path=${encodeURIComponent(win.path)}`}
+        src={win.app.url}
         className="min-h-0 w-full flex-1 border-0 bg-background"
         onLoad={(event) => {
-          page.current = event.currentTarget.contentWindow;
           if (inFront) event.currentTarget.contentWindow?.focus();
         }}
       />
-      )}
       {!win.maximized && <div aria-hidden className="resize absolute right-0 bottom-0 size-4 cursor-nwse-resize touch-none" onPointerDown={follow("resize")} />}
     </section>
   );

@@ -8,6 +8,7 @@
  * the title bar and gives the page the rows Orbital had kept for it.
  */
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <gtk/gtk.h>
 #include <netinet/in.h>
 #include <stdlib.h>
@@ -107,28 +108,6 @@ static void on_asked(WebKitUserContentManager *manager, WebKitJavascriptResult *
     g_free(text);
 }
 
-/*
- * The pages of the web browser.
- *
- * A site cannot be shown inside the desktop's page: most refuse to be framed, and a frame would put them in
- * the desktop's own process. Each is a WebKit view of its own, laid over the desktop's page at the place the
- * desktop names: the inside of one of its windows. The desktop draws that window, its address field and
- * buttons, and tells this program what to do, a line of fields parted by tabs:
- *
- *     open ID X Y WIDTH HEIGHT ADDRESS      place ID X Y WIDTH HEIGHT      show ID 0|1
- *     go ID ADDRESS      back ID      forward ID      reload ID      stop ID      close ID
- *
- * and is told, by a call of `__webdeskSite`, the title, the address and the state of each as they change.
- * One more line, `shot 0 NAME`, asks for a picture of the whole screen, sites included, kept under that
- * name in the Pictures folder of whoever is signed in; `__webdeskShot` is told where it is.
- * Being over the page, a site hides whatever the desktop draws at the same place: the desktop shows a site
- * only while its window is the one in front and nothing of its own is open over it.
- *
- * A site gets nothing of the desktop: no line to the bridge, no script of ours, its own settings.
- */
-static GtkWidget *layers;
-static GHashTable *sites;
-
 /* A text as a string of JavaScript. */
 static char *quoted(const char *text) {
     GString *out = g_string_new("\"");
@@ -141,94 +120,17 @@ static char *quoted(const char *text) {
     return g_string_free(out, FALSE);
 }
 
-static void tell_of_site(WebKitWebView *site) {
-    char *title = quoted(webkit_web_view_get_title(site));
-    char *uri = quoted(webkit_web_view_get_uri(site));
-    char *script = g_strdup_printf("window.__webdeskSite&&window.__webdeskSite({id:%d,title:%s,url:%s,loading:%s,back:%s,forward:%s})",
-                                   GPOINTER_TO_INT(g_object_get_data(G_OBJECT(site), "webdesk-id")), title, uri,
-                                   webkit_web_view_is_loading(site) ? "true" : "false", webkit_web_view_can_go_back(site) ? "true" : "false",
-                                   webkit_web_view_can_go_forward(site) ? "true" : "false");
-    webkit_web_view_evaluate_javascript(page, script, -1, NULL, NULL, NULL, NULL, NULL);
-    g_free(script);
-    g_free(uri);
-    g_free(title);
-}
-
-static void on_site_changed(GObject *site, GParamSpec *what, gpointer data) {
-    (void)what;
-    (void)data;
-    tell_of_site(WEBKIT_WEB_VIEW(site));
-}
-
-static void on_site_history(WebKitBackForwardList *list, WebKitBackForwardListItem *added, gpointer removed, gpointer site) {
-    (void)list;
-    (void)added;
-    (void)removed;
-    tell_of_site(WEBKIT_WEB_VIEW(site));
-}
-
-/* A link that asks for a window of its own opens where it was clicked: there are no other windows. */
-static GtkWidget *on_site_wants_window(WebKitWebView *site, WebKitNavigationAction *action, gpointer data) {
-    (void)data;
-    webkit_web_view_load_request(site, webkit_navigation_action_get_request(action));
-    return NULL;
-}
-
-/* A download would need somewhere to be put and someone to ask: not yet. Everything else goes ahead. */
-static gboolean on_site_decides(WebKitWebView *site, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, gpointer data) {
-    (void)site;
-    (void)data;
-    if (type != WEBKIT_POLICY_DECISION_TYPE_RESPONSE || webkit_response_policy_decision_is_mime_type_supported(WEBKIT_RESPONSE_POLICY_DECISION(decision))) return FALSE;
-    webkit_policy_decision_ignore(decision);
-    return TRUE;
-}
-
-/* The desktop's key combinations are the desktop's to answer while the keyboard is in a site too: they are
-   handed to its page, which knows them by these names (shell/src/shortcuts.ts), and the site never sees them. */
-static gboolean on_site_key(GtkWidget *site, GdkEventKey *event, gpointer data) {
-    (void)site;
-    (void)data;
-    guint held = event->state & (GDK_CONTROL_MASK | GDK_MOD1_MASK);
-    guint key = gdk_keyval_to_lower(event->keyval);
-    const char *shortcut = NULL;
-    if (held == GDK_MOD1_MASK) shortcut = key == GDK_KEY_Tab ? "switch" : key == GDK_KEY_F4 ? "close" : key == GDK_KEY_space ? "launcher" : NULL;
-    if (held == (GDK_CONTROL_MASK | GDK_MOD1_MASK)) shortcut = key == GDK_KEY_t ? "terminal" : key == GDK_KEY_l ? "lock" : key == GDK_KEY_s ? "shot" : NULL;
-    if (key == GDK_KEY_Print) shortcut = "shot";
-    if (!shortcut) return FALSE;
-    char *script = g_strdup_printf("window.__webdeskKey&&window.__webdeskKey('%s')", shortcut);
-    webkit_web_view_evaluate_javascript(page, script, -1, NULL, NULL, NULL, NULL, NULL);
-    g_free(script);
-    return TRUE;
-}
-
-/* A name that could not be looked up is asked for again, twice at most: on Redox about one lookup in eight
-   fails for no reason that lasts, and the page it was for would otherwise be an error to reload by hand. */
-static gboolean on_site_failed(WebKitWebView *site, WebKitLoadEvent event, const char *uri, GError *error, gpointer data) {
-    (void)event;
-    (void)data;
-    int tries = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(site), "webdesk-tries"));
-    gboolean lookup = error->domain == G_RESOLVER_ERROR || g_str_has_prefix(error->message, "Error resolving");
-    if (!lookup || tries >= 2) return FALSE;
-    g_object_set_data(G_OBJECT(site), "webdesk-tries", GINT_TO_POINTER(tries + 1));
-    webkit_web_view_load_uri(site, uri);
-    return TRUE;
-}
-
-static void on_site_loaded(WebKitWebView *site, WebKitLoadEvent event, gpointer data) {
-    (void)data;
-    if (event == WEBKIT_LOAD_FINISHED) g_object_set_data(G_OBJECT(site), "webdesk-tries", NULL);
-}
-
-/* Draws everything this window shows, the desktop and the sites over it, into a picture file. */
+/* Draws what this window shows, the desktop's page, into a picture file. The windows over it are other
+   programs' and are not in it. */
 static void take_shot(const char *name) {
     char *folder = g_build_filename(g_get_home_dir(), "Pictures", NULL);
     /* The name is one step of a path, whatever the page sent. */
     char *file = g_path_get_basename(name);
     char *path = g_build_filename(folder, file, NULL);
-    int width = gtk_widget_get_allocated_width(layers), height = gtk_widget_get_allocated_height(layers);
+    int width = gtk_widget_get_allocated_width(GTK_WIDGET(page)), height = gtk_widget_get_allocated_height(GTK_WIDGET(page));
     cairo_surface_t *picture = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
     cairo_t *pen = cairo_create(picture);
-    gtk_widget_draw(layers, pen);
+    gtk_widget_draw(GTK_WIDGET(page), pen);
     cairo_destroy(pen);
     gboolean kept = g_mkdir_with_parents(folder, 0755) == 0 && cairo_surface_write_to_png(picture, path) == CAIRO_STATUS_SUCCESS;
     cairo_surface_destroy(picture);
@@ -255,87 +157,157 @@ static gboolean on_hint(GtkWidget *view, int x, int y, gboolean by_keyboard, Gtk
     return FALSE;
 }
 
-static void place_site(GtkWidget *site, char **at) {
-    gtk_widget_set_margin_start(site, atoi(at[0]));
-    gtk_widget_set_margin_top(site, atoi(at[1]));
-    gtk_widget_set_size_request(site, MAX(atoi(at[2]), 1), MAX(atoi(at[3]), 1));
-}
-
 static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu, GdkEvent *event, WebKitHitTestResult *hit, gpointer data);
 
-static void on_site_asked(WebKitUserContentManager *manager, WebKitJavascriptResult *asked, gpointer data) {
+/*
+ * Windows outside the desktop's page.
+ *
+ * The desktop's page is one window, kept behind all others. The apps that are programs of their own (the
+ * file manager, the terminal, the text editor) open windows of theirs over it, and so do the desktop's own
+ * apps (Settings, the System monitor...), whose pages this program shows each in a window of its own:
+ *
+ *     app ID WIDTH HEIGHT ADDRESS      title ID TEXT      say ID JSON      shut ID
+ *
+ * An app's page reaches the system only through the desktop, which knows what each app may ask. In a
+ * window of its own it has one channel, to this program, which hands what it says to the desktop's page
+ * (`__webdeskApp`) and the desktop's answer back to it (`say`, received by the page's `__webdeskSay`). It
+ * has no line to the bridge. `__webdeskAppClosed` tells the desktop that a window was closed by its
+ * title bar.
+ *
+ * Which windows there are, of any program, Orbital tells (our change to it): `/scheme/orbital/windows`
+ * reads as a line for each, and takes `focus N`, `hide N` or `close N`. The desktop shows them in its
+ * strip: it is told of each change (`__webdeskWindows`) and asks with `win N focus|hide|close`.
+ *
+ * Two more lines: `front 0 0|1` puts the desktop's own window in front of all those or back behind them,
+ * and `shot 0 NAME` asks for a picture of the desktop, kept under that name in the Pictures folder of
+ * whoever is signed in (`__webdeskShot` is told where it is).
+ *
+ * The page says each as a line of fields parted by tabs, the same way its requests to the bridge travel.
+ */
+static GHashTable *apps;
+static char *windows_seen;
+
+static void tell_page(const char *call, int id, const char *text) {
+    char *said = text ? quoted(text) : NULL;
+    char *script = said ? (id ? g_strdup_printf("window.%s&&window.%s(%d,%s)", call, call, id, said) : g_strdup_printf("window.%s&&window.%s(%s)", call, call, said))
+                        : g_strdup_printf("window.%s&&window.%s(%d)", call, call, id);
+    webkit_web_view_evaluate_javascript(page, script, -1, NULL, NULL, NULL, NULL, NULL);
+    g_free(script);
+    g_free(said);
+}
+
+static void on_app_asked(WebKitUserContentManager *manager, WebKitJavascriptResult *asked, gpointer id) {
+    (void)manager;
+    char *text = jsc_value_to_string(webkit_javascript_result_get_js_value(asked));
+    tell_page("__webdeskApp", GPOINTER_TO_INT(id), text);
+    g_free(text);
+}
+
+static void on_app_closed(GtkWidget *window, gpointer id) {
+    (void)window;
+    /* Not there any more when it was the desktop that closed it. */
+    if (g_hash_table_remove(apps, id)) tell_page("__webdeskAppClosed", GPOINTER_TO_INT(id), NULL);
+}
+
+static void open_app(int id, int width, int height, const char *address) {
+    WebKitUserContentManager *content = webkit_user_content_manager_new();
+    g_signal_connect(content, "script-message-received::app", G_CALLBACK(on_app_asked), GINT_TO_POINTER(id));
+    webkit_user_content_manager_register_script_message_handler(content, "app");
+    GtkWidget *view = webkit_web_view_new_with_user_content_manager(content);
+    const GdkRGBA ground = {1 / 255.0, 6 / 255.0, 11 / 255.0, 1.0};
+    webkit_web_view_set_background_color(WEBKIT_WEB_VIEW(view), &ground);
+    g_signal_connect(view, "context-menu", G_CALLBACK(on_context_menu), NULL);
+    g_signal_connect(view, "query-tooltip", G_CALLBACK(on_hint), NULL);
+
+    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_default_size(GTK_WINDOW(window), width, height);
+    gtk_container_add(GTK_CONTAINER(window), view);
+    g_signal_connect(window, "destroy", G_CALLBACK(on_app_closed), GINT_TO_POINTER(id));
+    g_hash_table_insert(apps, GINT_TO_POINTER(id), window);
+    webkit_web_view_load_uri(WEBKIT_WEB_VIEW(view), address);
+    gtk_widget_show_all(window);
+}
+
+/* Orbital's list of windows, read now and then: the desktop is told when it is not what it was. */
+static gboolean watch_windows(gpointer data) {
+    (void)data;
+    char list[16384];
+    int file = open("/scheme/orbital/windows", O_RDONLY);
+    if (file < 0) return G_SOURCE_REMOVE;
+    ssize_t count = read(file, list, sizeof list - 1);
+    close(file);
+    if (count < 0) return G_SOURCE_CONTINUE;
+    list[count] = 0;
+    if (!windows_seen || strcmp(windows_seen, list)) {
+        g_free(windows_seen);
+        windows_seen = g_strdup(list);
+        tell_page("__webdeskWindows", 0, list);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void ask_orbital(const char *deed, int id) {
+    if (strcmp(deed, "focus") && strcmp(deed, "hide") && strcmp(deed, "close")) return;
+    int file = open("/scheme/orbital/windows", O_WRONLY);
+    if (file < 0) return;
+    char *line = g_strdup_printf("%s %d", deed, id);
+    if (write(file, line, strlen(line)) < 0) g_printerr("webdesk-view: Orbital did not take \"%s\"\n", line);
+    g_free(line);
+    close(file);
+}
+
+static void on_page_asked(WebKitUserContentManager *manager, WebKitJavascriptResult *asked, gpointer data) {
     (void)manager;
     (void)data;
     char *text = jsc_value_to_string(webkit_javascript_result_get_js_value(asked));
-    char **said = g_strsplit(text, "\t", 7);
+    char **said = g_strsplit(text, "\t", 5);
     guint count = g_strv_length(said);
     int id = count > 1 ? atoi(said[1]) : 0;
-    GtkWidget *site = id ? g_hash_table_lookup(sites, GINT_TO_POINTER(id)) : NULL;
     const char *deed = count ? said[0] : "";
 
-    if (g_str_equal(deed, "open") && count == 7 && id && !site) {
-        site = webkit_web_view_new();
-        g_object_set_data(G_OBJECT(site), "webdesk-id", GINT_TO_POINTER(id));
-        gtk_widget_set_halign(site, GTK_ALIGN_START);
-        gtk_widget_set_valign(site, GTK_ALIGN_START);
-        place_site(site, said + 2);
-        g_signal_connect(site, "notify::title", G_CALLBACK(on_site_changed), NULL);
-        g_signal_connect(site, "notify::uri", G_CALLBACK(on_site_changed), NULL);
-        g_signal_connect(site, "notify::is-loading", G_CALLBACK(on_site_changed), NULL);
-        g_signal_connect(webkit_web_view_get_back_forward_list(WEBKIT_WEB_VIEW(site)), "changed", G_CALLBACK(on_site_history), site);
-        g_signal_connect(site, "create", G_CALLBACK(on_site_wants_window), NULL);
-        g_signal_connect(site, "decide-policy", G_CALLBACK(on_site_decides), NULL);
-        g_signal_connect(site, "key-press-event", G_CALLBACK(on_site_key), NULL);
-        g_signal_connect(site, "query-tooltip", G_CALLBACK(on_hint), NULL);
-        g_signal_connect(site, "load-failed", G_CALLBACK(on_site_failed), NULL);
-        g_signal_connect(site, "load-changed", G_CALLBACK(on_site_loaded), NULL);
-        /* The engine's own menu would be a window of its own, which on Orbital takes the keyboard away. */
-        g_signal_connect(site, "context-menu", G_CALLBACK(on_context_menu), NULL);
-        g_hash_table_insert(sites, GINT_TO_POINTER(id), site);
-        gtk_overlay_add_overlay(GTK_OVERLAY(layers), site);
-        gtk_widget_show(site);
-        webkit_web_view_load_uri(WEBKIT_WEB_VIEW(site), said[6]);
-    } else if (g_str_equal(deed, "shot") && count == 3) {
+    if (g_str_equal(deed, "shot") && count == 3) {
         take_shot(said[2]);
-    } else if (!site) {
-        /* Nothing to act on: a site already closed, or a line that says nothing known. */
-    } else if (g_str_equal(deed, "place") && count == 6) {
-        place_site(site, said + 2);
-    } else if (g_str_equal(deed, "show") && count == 3) {
-        gtk_widget_set_visible(site, atoi(said[2]) != 0);
-        /* The keyboard goes back to the desktop when the site it was in is put out of sight. */
-        if (!atoi(said[2])) gtk_widget_grab_focus(GTK_WIDGET(page));
-    } else if (g_str_equal(deed, "go") && count == 3) {
-        webkit_web_view_load_uri(WEBKIT_WEB_VIEW(site), said[2]);
-    } else if (g_str_equal(deed, "back")) {
-        webkit_web_view_go_back(WEBKIT_WEB_VIEW(site));
-    } else if (g_str_equal(deed, "forward")) {
-        webkit_web_view_go_forward(WEBKIT_WEB_VIEW(site));
-    } else if (g_str_equal(deed, "reload")) {
-        webkit_web_view_reload(WEBKIT_WEB_VIEW(site));
-    } else if (g_str_equal(deed, "stop")) {
-        webkit_web_view_stop_loading(WEBKIT_WEB_VIEW(site));
-    } else if (g_str_equal(deed, "close")) {
-        g_hash_table_remove(sites, GINT_TO_POINTER(id));
-        gtk_widget_destroy(site);
-        gtk_widget_grab_focus(GTK_WIDGET(page));
+    } else if (g_str_equal(deed, "front") && count == 3) {
+        /* The desktop is behind the windows of the apps that are programs of their own. What it shows over
+           everything (the app list, the locked screen, a menu) would be behind them too: while there is
+           such a thing, the page asks to be in front of them all. */
+        gtk_window_set_keep_above(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(page))), said[2][0] == '1');
+    } else if (g_str_equal(deed, "app") && count == 5 && id && !g_hash_table_lookup(apps, GINT_TO_POINTER(id))) {
+        open_app(id, atoi(said[2]), atoi(said[3]), said[4]);
+    } else if (g_str_equal(deed, "win") && count == 3) {
+        ask_orbital(said[2], id);
+    } else if ((g_str_equal(deed, "title") || g_str_equal(deed, "say")) && count == 3 && g_hash_table_lookup(apps, GINT_TO_POINTER(id))) {
+        GtkWidget *window = g_hash_table_lookup(apps, GINT_TO_POINTER(id));
+        if (*deed == 't') {
+            gtk_window_set_title(GTK_WINDOW(window), said[2]);
+        } else {
+            /* What the desktop says is JSON, which is JavaScript as it stands. */
+            char *script = g_strdup_printf("window.__webdeskSay&&window.__webdeskSay(%s)", said[2]);
+            webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(gtk_bin_get_child(GTK_BIN(window))), script, -1, NULL, NULL, NULL, NULL, NULL);
+            g_free(script);
+        }
+    } else if (g_str_equal(deed, "shut") && g_hash_table_lookup(apps, GINT_TO_POINTER(id))) {
+        GtkWidget *window = g_hash_table_lookup(apps, GINT_TO_POINTER(id));
+        g_hash_table_remove(apps, GINT_TO_POINTER(id));
+        gtk_widget_destroy(window);
     }
     g_strfreev(said);
     g_free(text);
 }
 
-/* Lets the desktop's page, and no other, ask for sites: the same way its requests to the bridge travel. */
-static void serve_sites(WebKitUserContentManager *content) {
-    sites = g_hash_table_new(g_direct_hash, g_direct_equal);
-    g_signal_connect(content, "script-message-received::sites", G_CALLBACK(on_site_asked), NULL);
-    webkit_user_content_manager_register_script_message_handler_in_world(content, "sites", "webdesk");
+/* Lets the desktop's page, and no other, ask for windows: the same way its requests to the bridge travel. */
+static void serve_windows(WebKitUserContentManager *content) {
+    apps = g_hash_table_new(g_direct_hash, g_direct_equal);
+    g_timeout_add(300, watch_windows, NULL);
+    g_signal_connect(content, "script-message-received::windows", G_CALLBACK(on_page_asked), NULL);
+    webkit_user_content_manager_register_script_message_handler_in_world(content, "windows", "webdesk");
     WebKitUserScript *relay = webkit_user_script_new_for_world(
-        "document.documentElement.dataset.webdeskSites = 'window';"
-        "addEventListener('webdesk-site', () => {"
+        "document.documentElement.dataset.webdeskWindows = 'program';"
+        "addEventListener('webdesk-window-ask', () => {"
         "  const root = document.documentElement;"
-        "  const asked = root.getAttribute('data-webdesk-site');"
-        "  root.removeAttribute('data-webdesk-site');"
-        "  if (asked !== null) webkit.messageHandlers.sites.postMessage(asked);"
+        "  const asked = root.getAttribute('data-webdesk-window-ask');"
+        "  root.removeAttribute('data-webdesk-window-ask');"
+        "  if (asked !== null) webkit.messageHandlers.windows.postMessage(asked);"
         "});",
         WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, "webdesk", NULL, NULL);
     webkit_user_content_manager_add_script(content, relay);
@@ -392,15 +364,16 @@ static gboolean cover_screen(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
-/* The desktop is the only thing on screen: if its process dies, it is loaded again, and the sites it had
-   open, which the new page knows nothing of, are closed. */
+/* If the desktop's process dies, it is loaded again, and the windows of its own apps, which the new page
+   knows nothing of, are closed; it is told again which windows there are. */
 static void on_web_process_terminated(WebKitWebView *view, WebKitWebProcessTerminationReason reason, gpointer data) {
     (void)reason;
     (void)data;
-    GList *open = g_hash_table_get_values(sites);
+    GList *open = g_hash_table_get_values(apps);
+    g_hash_table_remove_all(apps);
     g_list_foreach(open, (GFunc)(void (*)(void))gtk_widget_destroy, NULL);
     g_list_free(open);
-    g_hash_table_remove_all(sites);
+    g_clear_pointer(&windows_seen, g_free);
     webkit_web_view_load_uri(view, start_uri);
 }
 
@@ -426,6 +399,10 @@ int main(int argc, char **argv) {
 
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), "Web desktop");
+    /* The desktop is behind every other window: the apps that are not pages of it (the file manager, the
+       terminal, the text editor) are windows of their own, over it. Our change to GTK's Orbital back end
+       makes this hint a window that Orbital keeps at the back. */
+    gtk_window_set_type_hint(GTK_WINDOW(window), GDK_WINDOW_TYPE_HINT_DESKTOP);
     GdkMonitor *monitor = gdk_display_get_monitor(gdk_display_get_default(), 0);
     GdkRectangle screen;
     gdk_monitor_get_geometry(monitor, &screen);
@@ -443,8 +420,7 @@ int main(int argc, char **argv) {
     const GdkRGBA ground = {1 / 255.0, 6 / 255.0, 11 / 255.0, see_through ? 0.0 : 1.0};
 
     WebKitUserContentManager *content = line_to_bridge(start_uri);
-    /* Sites are for the desktop of someone signed in, which is the page that has a line to the bridge. */
-    serve_sites(content);
+    serve_windows(content);
     GtkWidget *view = webkit_web_view_new_with_user_content_manager(content);
     page = WEBKIT_WEB_VIEW(view);
     webkit_web_view_set_background_color(WEBKIT_WEB_VIEW(view), &ground);
@@ -454,9 +430,7 @@ int main(int argc, char **argv) {
     g_signal_connect(view, "web-process-terminated", G_CALLBACK(on_web_process_terminated), NULL);
     g_signal_connect(view, "context-menu", G_CALLBACK(on_context_menu), NULL);
     g_signal_connect(view, "query-tooltip", G_CALLBACK(on_hint), NULL);
-    layers = gtk_overlay_new();
-    gtk_container_add(GTK_CONTAINER(layers), view);
-    gtk_container_add(GTK_CONTAINER(window), layers);
+    gtk_container_add(GTK_CONTAINER(window), view);
     webkit_web_view_load_uri(WEBKIT_WEB_VIEW(view), start_uri);
 
     gtk_widget_show_all(window);

@@ -1,0 +1,27 @@
+// What the desktop asks of the window program (webdesk-view.c), which shows its page: windows for the
+// pages of the desktop's own apps, the windows of every program as Orbital lists them, and a picture of
+// the desktop. In an ordinary browser there is no such program.
+
+/** Whether the window program is there: not in an ordinary browser, where the apps open in frames of the page. */
+export const hasProgram = () => document.documentElement.dataset.webdeskWindows === "program";
+
+function tell(...fields: (string | number)[]) {
+  // Left in an attribute of the document for the window program's script to take, as requests to the bridge are.
+  document.documentElement.setAttribute("data-webdesk-window-ask", fields.join("\t"));
+  dispatchEvent(new Event("webdesk-window-ask"));
+}
+
+export const program = {
+  /** A window of its own for the page of one of the desktop's apps (see outside.ts): opened, named, told
+   *  what the desktop answers its page, closed. */
+  app: (id: number, width: number, height: number, url: string) => tell("app", id, width, height, url),
+  title: (id: number, title: string) => tell("title", id, title.replace(/\s+/g, " ")),
+  say: (id: number, body: string) => tell("say", id, body),
+  shut: (id: number) => tell("shut", id),
+  /** One of the windows Orbital lists, of any program: given the keyboard, put out of sight, or closed. */
+  window: (id: number, deed: "focus" | "hide" | "close") => tell("win", id, deed),
+  /** The desktop in front of the windows of the apps that are programs of their own, or back behind them. */
+  front: (is: boolean) => tell("front", 0, is ? 1 : 0),
+  /** A picture of the desktop, kept under this name in the Pictures folder; `__webdeskShot` is told where. */
+  shot: (name: string) => tell("shot", 0, name),
+};

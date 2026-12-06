@@ -1,14 +1,14 @@
 import type { App } from "./apps";
 
 export type Rect = { x: number; y: number; width: number; height: number };
-/** `path` is the file the window was opened for, when there is one; `title` what its page asked to be called. */
-export type WindowState = { id: number; app: App; rect: Rect; minimized: boolean; maximized: boolean; path?: string; title?: string };
+/** `title` is what the window's page asked to be called. */
+export type WindowState = { id: number; app: App; rect: Rect; minimized: boolean; maximized: boolean; title?: string };
 
 /** `windows` is in stacking order: the last one is on top. */
 export type State = { windows: WindowState[]; nextId: number };
 
 export type Action =
-  | { type: "open"; app: App; path?: string; desktop: { width: number; height: number } }
+  | { type: "open"; app: App; desktop: { width: number; height: number } }
   | { type: "title"; id: number; title: string }
   | { type: "focus" | "minimize" | "close" | "toggleMaximized"; id: number }
   | { type: "place"; id: number; rect: Rect };
@@ -22,9 +22,8 @@ export function activeWindow(windows: readonly WindowState[]): WindowState | und
   return windows.findLast((w) => !w.minimized);
 }
 
-/** What a window is called: its app, with what its page says it holds before it. A site kept as an app is
- *  called by the name it was kept under, whatever page of it is open. */
-export const titleOf = (win: WindowState) => (win.title && !win.app.site ? `${win.title} · ${win.app.title}` : win.app.title);
+/** What a window is called: its app, with what its page says it holds before it. */
+export const titleOf = (win: WindowState) => (win.title ? `${win.title} · ${win.app.title}` : win.app.title);
 
 const change = (state: State, id: number, patch: Partial<WindowState>): State => ({
   ...state,
@@ -42,7 +41,7 @@ export function reduce(state: State, action: Action): State {
         width: Math.min(action.app.width, action.desktop.width - 16),
         height: Math.min(action.app.height, action.desktop.height - 16),
       };
-      const opened = { id: state.nextId, app: action.app, path: action.path, rect, minimized: false, maximized: false };
+      const opened = { id: state.nextId, app: action.app, rect, minimized: false, maximized: false };
       return { windows: [...state.windows, opened], nextId: state.nextId + 1 };
     }
     case "focus": {
