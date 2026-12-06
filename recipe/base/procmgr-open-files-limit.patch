@@ -1,0 +1,22 @@
+--- a/bootstrap/src/procmgr.rs
++++ b/bootstrap/src/procmgr.rs
+@@ -672,7 +672,18 @@
+                     sig_pctl: None,
+                     rtqs: Vec::new(),
+ 
+-                    rlim: [Rlimit::const_default(); 16],
++                    rlim: {
++                        let mut rlim = [Rlimit::const_default(); 16];
++                        // The number of open files (RLIMIT_NOFILE) has a limit, the one of the C
++                        // library's table of them, and the customary 1024 until a program asks for
++                        // more. With "no limit" here, a program that closes every descriptor it
++                        // might have inherited, up to the limit, as many do after fork, never ended.
++                        rlim[7] = Rlimit {
++                            rlim_cur: 1024,
++                            rlim_max: 65_536,
++                        };
++                        rlim
++                    },
+                 }));
+                 self.groups.insert(
+                     INIT_PID,
