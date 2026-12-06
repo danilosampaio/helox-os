@@ -1,0 +1,129 @@
+diff --git a/src/config.rs b/src/config.rs
+index eae9719..d2cab22 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -39,6 +39,10 @@ pub struct Config {
+     pub work_area_top: Option<u32>,
+     #[serde(default)]
+     pub work_area_bottom: Option<u32>,
++    /// The key combinations of a desktop kept at the back (Alt+Tab, Alt+F4, Alt+Space, Ctrl+Alt+T,
++    /// Ctrl+Alt+L, Ctrl+Alt+S) go to it, whichever window has the keyboard.
++    #[serde(default)]
++    pub desktop_keys: bool,
+ 
+     #[serde(default = "background_color_default")]
+     pub background_color: ConfigColor,
+@@ -87,6 +91,7 @@ impl Default for Config {
+             window_close_unfocused: String::default(),
+             work_area_top: None,
+             work_area_bottom: None,
++            desktop_keys: false,
+ 
+             // These are the default colors for Orbital that have been defined
+             background_color: background_color_default(),
+diff --git a/src/scheme.rs b/src/scheme.rs
+index 4611e94..3726802 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -92,6 +92,8 @@ pub struct OrbitalScheme {
+     volume_toggle: i32,
+     next_id: isize,
+     hover: Option<WindowId>,
++    /// The desktop: the window last put at the back (see `desktop_keys` in the configuration).
++    desktop: Option<WindowId>,
+     order: WindowOrder,
+     windows: BTreeMap<WindowId, Window>,
+     font: orbfont::Font,
+@@ -165,6 +167,7 @@ impl OrbitalScheme {
+             volume_toggle: 0,
+             next_id: 1,
+             hover: None,
++            desktop: None,
+             order: WindowOrder::new(),
+             windows: BTreeMap::new(),
+             font,
+@@ -478,7 +481,15 @@ impl OrbitalScheme {
+         value: bool,
+     ) -> Result<()> {
+         let window = self.windows.get_mut(&id).ok_or(Error::new(EBADF))?;
+-        Self::handle_window_set_flag_inner(&mut self.compositor, window, flag, value)
++        Self::handle_window_set_flag_inner(&mut self.compositor, window, flag, value)?;
++        if value && flag == WindowFlag::Back {
++            self.desktop = Some(id);
++        }
++        // A window that puts itself in front of all the others is there to be used: it gets the keyboard.
++        if value && flag == WindowFlag::Front {
++            self.give_focus(id);
++        }
++        Ok(())
+     }
+ 
+     fn handle_window_set_flag_inner(
+@@ -596,6 +607,9 @@ impl OrbitalScheme {
+         }
+ 
+         self.order.remove_window(id);
++        if self.desktop == Some(id) {
++            self.desktop = None;
++        }
+ 
+         if let Some(window) = self.windows.remove(&id) {
+             self.compositor.schedule(window.title_rect());
+@@ -1172,6 +1186,47 @@ impl OrbitalScheme {
+             return;
+         }
+ 
++        // The desktop's own key combinations go to the desktop, not to the window with the keyboard; and
++        // the keys held for them go to both, so that the desktop knows they are held when the rest comes.
++        if self.config.desktop_keys && self.modifier_state & SUPER_MODIFIER == 0 {
++            let desktop = self
++                .desktop
++                .filter(|desktop| Some(*desktop) != self.order.focused());
++            if let Some(window) = desktop.and_then(|desktop| self.windows.get_mut(&desktop)) {
++                let control = self.modifier_state & CONTROL_MODIFIER != 0;
++                let alt = self.modifier_state & ALT_MODIFIER != 0;
++                let held = matches!(
++                    event.scancode,
++                    orbclient::K_CTRL
++                        | orbclient::K_ALT
++                        | orbclient::K_LEFT_SHIFT
++                        | orbclient::K_RIGHT_SHIFT
++                );
++                let combination = alt
++                    && if control {
++                        matches!(event.scancode, orbclient::K_T | orbclient::K_L | orbclient::K_S)
++                    } else {
++                        matches!(
++                            event.scancode,
++                            orbclient::K_TAB | orbclient::K_F4 | orbclient::K_SPACE
++                        )
++                    };
++                if held || combination {
++                    window.event(
++                        KeyEvent {
++                            character: '\0',
++                            pressed: event.pressed,
++                            scancode: event.scancode,
++                        }
++                        .to_event(),
++                    );
++                }
++                if combination {
++                    return;
++                }
++            }
++        }
++
+         // send non-Super key events to the front window
+         if self.modifier_state & SUPER_MODIFIER == 0 {
+             if let Some(id) = self.order.focused() {
+@@ -1902,6 +1957,9 @@ impl OrbitalScheme {
+ 
+         // Add to zorder as appropriate
+         self.order.add_window(id, window.zorder);
++        if window.zorder == WindowZOrder::Back {
++            self.desktop = Some(id);
++        }
+ 
+         if scalable {
+             window.factored_scale = self.compositor.factored_scale();

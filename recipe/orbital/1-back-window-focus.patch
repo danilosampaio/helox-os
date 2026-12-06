@@ -1,0 +1,41 @@
+diff --git a/src/scheme.rs b/src/scheme.rs
+index c167a0e..086ec26 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -1495,11 +1495,8 @@ impl OrbitalScheme {
+                 self.focus(id, false);
+             }
+ 
+-            // Reorder windows
+-            if self.windows.get(&focus).unwrap().zorder != WindowZOrder::Back {
+-                // Transfer focus if a front or normal window
+-                self.order.make_focused(focus);
+-            }
++            // Reorder windows: one at the back is focused too, and stays drawn at the back
++            self.order.make_focused(focus);
+ 
+             // Redraw new focused window
+             if let Some(id) = self.order.focused() {
+diff --git a/src/window_order.rs b/src/window_order.rs
+index 850fa86..5dca14b 100644
+--- a/src/window_order.rs
++++ b/src/window_order.rs
+@@ -23,14 +23,10 @@ impl WindowOrder {
+     }
+ 
+     pub(crate) fn add_window(&mut self, id: WindowId, zorder: WindowZOrder) {
+-        match zorder {
+-            WindowZOrder::Front | WindowZOrder::Normal => {
+-                self.focus_order.push_front(id);
+-            }
+-            WindowZOrder::Back => {
+-                self.focus_order.push_back(id);
+-            }
+-        }
++        // A window at the back takes the keyboard like any other: only where it is drawn differs
++        // (the web desktop is such a window, and has things to type into).
++        let _ = zorder;
++        self.focus_order.push_front(id);
+     }
+ 
+     pub(crate) fn remove_window(&mut self, id: WindowId) {

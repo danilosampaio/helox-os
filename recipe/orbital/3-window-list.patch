@@ -1,0 +1,170 @@
+diff --git a/src/core.rs b/src/core.rs
+index 63d7320..5163807 100644
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -57,6 +57,8 @@ enum Handle {
+     DisplaySize(usize),
+     Window(WindowId),
+     Clipboard(WindowId),
++    /// The list of the windows, read and acted on by a desktop (see `OrbitalScheme::window_list`).
++    Windows,
+ }
+ 
+ pub struct Orbital {
+@@ -356,6 +358,16 @@ impl SchemeSync for Orbital {
+             });
+         }
+ 
++        if path == "windows" {
++            let new_id = self.next_id;
++            self.handles.insert(new_id, Handle::Windows);
++            self.next_id += 1;
++            return Ok(OpenResult::ThisScheme {
++                number: new_id,
++                flags: NewFdFlags::POSITIONED,
++            });
++        }
++
+         let mut parts = path.split('/');
+ 
+         let path_first_char = path.chars().nth(0).unwrap_or('\0');
+@@ -420,6 +432,13 @@ impl SchemeSync for Orbital {
+         let id = match *handle {
+             Handle::Clipboard(id) => return self.handler.handle_clipboard_read(id, offset, buf),
+             Handle::Window(id) => id,
++            Handle::Windows => {
++                let list = self.handler.window_list();
++                let from = (offset as usize).min(list.len());
++                let count = buf.len().min(list.len() - from);
++                buf[..count].copy_from_slice(&list.as_bytes()[from..from + count]);
++                return Ok(count);
++            }
+             Handle::SchemeRoot | Handle::DisplaySize(_) => return Err(syscall::Error::new(EBADF)),
+         };
+ 
+@@ -447,6 +466,11 @@ impl SchemeSync for Orbital {
+         let id = match *handle {
+             Handle::Clipboard(id) => return self.handler.handle_clipboard_write(id, offset, buf),
+             Handle::Window(id) => id,
++            Handle::Windows => {
++                let command = str::from_utf8(buf).map_err(|_| syscall::Error::new(EINVAL))?;
++                self.handler.window_command(command.trim())?;
++                return Ok(buf.len());
++            }
+             Handle::SchemeRoot | Handle::DisplaySize(_) => return Err(syscall::Error::new(EBADF)),
+         };
+ 
+@@ -677,7 +701,7 @@ impl Orbital {
+         if let Some(handle) = self.handles.get(&id) {
+             match *handle {
+                 Handle::Clipboard(id) | Handle::Window(id) => self.handler.should_delay(id),
+-                Handle::SchemeRoot | Handle::DisplaySize(_) => false,
++                Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::Windows => false,
+             }
+         } else {
+             false
+@@ -692,7 +716,7 @@ impl Orbital {
+         match handle {
+             Handle::Clipboard(_id) => {}
+             Handle::Window(id) => self.handler.handle_window_close(id),
+-            Handle::SchemeRoot | Handle::DisplaySize(_) => {}
++            Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::Windows => {}
+         };
+     }
+ 
+diff --git a/src/scheme.rs b/src/scheme.rs
+index f655641..4611e94 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -9,7 +9,7 @@ use log::{error, info, warn};
+ use orbclient::image::Image;
+ use orbclient::rect::{Rect, RectEdge};
+ use orbclient::*;
+-use syscall::error::{EBADF, Error, Result};
++use syscall::error::{EBADF, EINVAL, Error, Result};
+ 
+ use crate::compositor::{Compositor, SCALE_BASELINE};
+ use crate::config::Config;
+@@ -205,6 +205,82 @@ impl OrbitalScheme {
+         compositor.schedule(window.rect());
+     }
+ 
++    /// The windows a person would call windows (not a desktop kept behind them, nor the menus and the
++    /// like kept in front): the one with the keyboard first, the others in the order they last had
++    /// it. A line each: its number, 1 if it has the keyboard, 1 if it is hidden, and its title, with
++    /// tabs between. Read from `/scheme/orbital/windows` by a desktop that shows them in a panel.
++    pub fn window_list(&self) -> String {
++        let focused = self.order.focused();
++        let mut list = String::new();
++        for id in self.order.focus_order() {
++            let Some(window) = self.windows.get(&id) else {
++                continue;
++            };
++            if window.zorder != WindowZOrder::Normal {
++                continue;
++            }
++            list.push_str(&format!(
++                "{}\t{}\t{}\t{}\n",
++                id.0,
++                u8::from(focused == Some(id)),
++                u8::from(window.hidden),
++                window.title.replace(['\t', '\n'], " ")
++            ));
++        }
++        list
++    }
++
++    /// What a desktop asks for one of those windows, written to `/scheme/orbital/windows`:
++    /// `focus N` (shown again if it was hidden, and given the keyboard), `hide N`, or `close N`
++    /// (asked of its program, as its close button does).
++    pub fn window_command(&mut self, command: &str) -> Result<()> {
++        let (verb, id) = command.split_once(' ').ok_or(Error::new(EINVAL))?;
++        let id = WindowId(id.parse().map_err(|_| Error::new(EINVAL))?);
++        if !self.windows.contains_key(&id) {
++            return Err(Error::new(EBADF));
++        }
++        match verb {
++            "focus" => {
++                self.handle_window_set_flag(id, WindowFlag::Hidden, false)?;
++                self.give_focus(id);
++            }
++            "hide" => {
++                self.handle_window_set_flag(id, WindowFlag::Hidden, true)?;
++                if self.order.focused() == Some(id) {
++                    // The keyboard goes to the next window in sight, or to the desktop behind them.
++                    let in_sight = |zorder: WindowZOrder| {
++                        self.order.focus_order().find(|other| {
++                            self.windows
++                                .get(other)
++                                .is_some_and(|window| !window.hidden && window.zorder == zorder)
++                        })
++                    };
++                    if let Some(next) = in_sight(WindowZOrder::Normal).or(in_sight(WindowZOrder::Back)) {
++                        self.give_focus(next);
++                    }
++                }
++            }
++            "close" => {
++                if let Some(window) = self.windows.get_mut(&id) {
++                    window.event(QuitEvent.to_event());
++                }
++            }
++            _ => return Err(Error::new(EINVAL)),
++        }
++        Ok(())
++    }
++
++    fn give_focus(&mut self, id: WindowId) {
++        if self.order.focused() == Some(id) {
++            return;
++        }
++        if let Some(old) = self.order.focused() {
++            self.focus(old, false);
++        }
++        self.order.make_focused(id);
++        self.focus(id, true);
++    }
++
+     fn focus(&mut self, id: WindowId, focused: bool) {
+         if let Some(window) = self.windows.get_mut(&id) {
+             Self::update_window(&mut self.compositor, window, |_compositor, window| {

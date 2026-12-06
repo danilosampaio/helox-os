@@ -1,0 +1,40 @@
+diff --git a/gdk/orbital/gdkwindow-orbital.c b/gdk/orbital/gdkwindow-orbital.c
+index 2556e88..08b5d26 100644
+--- a/gdk/orbital/gdkwindow-orbital.c
++++ b/gdk/orbital/gdkwindow-orbital.c
+@@ -284,8 +284,13 @@ gdk_orbital_window_create_surface (GdkWindow *window, GdkWindowTypeHint type_hin
+   uint32_t flags = ORB_WINDOW_ASYNC | ORB_WINDOW_TRANSPARENT | ORB_WINDOW_SCALABLE;
+   
+   gboolean is_popup = gdk_orbital_window_is_popup (window, type_hint);
+-  flags |= is_popup ? (ORB_WINDOW_BORDERLESS | ORB_WINDOW_UNCLOSABLE | ORB_WINDOW_FRONT) 
+-                    : ORB_WINDOW_RESIZABLE;
++  /* A desktop (gtk_window_set_type_hint with GDK_WINDOW_TYPE_HINT_DESKTOP) stays behind every other
++     window, with no title bar and nothing to close it by. */
++  if (type_hint == GDK_WINDOW_TYPE_HINT_DESKTOP)
++    flags |= ORB_WINDOW_BORDERLESS | ORB_WINDOW_UNCLOSABLE | ORB_WINDOW_BACK;
++  else
++    flags |= is_popup ? (ORB_WINDOW_BORDERLESS | ORB_WINDOW_UNCLOSABLE | ORB_WINDOW_FRONT)
++                      : ORB_WINDOW_RESIZABLE;
+   int phys_width  = MAX (1, (int)(window->width * impl->scale));
+   int phys_height = MAX (1, (int)(window->height * impl->scale));
+ 
+@@ -1055,7 +1060,18 @@ static void gdk_orbital_window_iconify (GdkWindow *window) {}
+ static void gdk_orbital_window_deiconify (GdkWindow *window) {}
+ static void gdk_orbital_window_stick (GdkWindow *window) {}
+ static void gdk_orbital_window_unstick (GdkWindow *window) {}
+-static void gdk_orbital_window_set_keep_above (GdkWindow *window, gboolean setting) {}
++/* Above every other window while asked to be; after that a desktop goes back behind them all. */
++static void gdk_orbital_window_set_keep_above (GdkWindow *window, gboolean setting)
++{
++  GdkWindowImplOrbital *impl = GDK_WINDOW_IMPL_ORBITAL (window->impl);
++
++  if (GDK_WINDOW_DESTROYED (window) || !impl->orb_window)
++    return;
++  if (!setting && impl->hint == GDK_WINDOW_TYPE_HINT_DESKTOP)
++    orb_window_set_flag (impl->orb_window, ORB_WINDOW_BACK, true);
++  else
++    orb_window_set_flag (impl->orb_window, ORB_WINDOW_FRONT, setting);
++}
+ static void gdk_orbital_window_set_keep_below (GdkWindow *window, gboolean setting) {}
+ static GdkWindow *gdk_orbital_window_get_group (GdkWindow *window) { return NULL; }
+ static void gdk_orbital_window_set_group (GdkWindow *window, GdkWindow *leader) {}

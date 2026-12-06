@@ -1,0 +1,19 @@
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -1821,7 +1821,15 @@
+             EventOption::Scroll(_)
+             | EventOption::ControllerAxis(_)
+             | EventOption::ControllerButton(_) => {
+-                if let Some(id) = self.order.iter_front_to_back().next() {
++                // The wheel turns what the pointer is over, and a game controller plays what has the
++                // keyboard. Both used to go to the first window in drawing order, which is the window
++                // in use only while no window is marked to stay in front; with one such window open,
++                // seen or not (GTK keeps one for what is copied), no wheel turned anything.
++                let target = match event_union.to_option() {
++                    EventOption::Scroll(_) => self.hover.or_else(|| self.order.focused()),
++                    _ => self.order.focused(),
++                };
++                if let Some(id) = target {
+                     if let Some(window) = self.windows.get_mut(&id) {
+                         window.event(event_union);
+                     }
