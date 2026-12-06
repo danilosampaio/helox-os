@@ -9,8 +9,9 @@ Inside the code the desktop is still called by its working name, "webdesk" (`web
 | Path | What it is |
 |---|---|
 | `shell/` | The web desktop: a strip at the top with a tab for each window, a dock at the bottom whose icons float over a digital fabric, windows, and a few sample apps, all in a head-up-display look (cyan light in the dark). React, Tailwind, shadcn/ui components and Lucide icons, the same base as the Andarilho app, bundled into one script and one stylesheet (no server, no Next.js). `npm run build` writes `shell/dist/` |
-| `bridge/` | The service bridge, in Rust: a small program beside the desktop that reaches the system for it (files, terminals, the machine's figures) over connections on the loopback address, behind a token made at each start |
-| `recipe/`, `config/` | The Redox cookbook recipes (the desktop's window in C, the bridge), our patches to Redox's own packages (`recipe/base/`, `bootloader/`, `gtk3/`, `kernel/`) and the image configuration; `build-image.sh` copies them into `redox/` and builds the image |
+| `bridge/` | The service bridge, in Rust: a small program beside the desktop that reaches the system for it (settings, the machine's figures, the session) over connections on the loopback address, behind a token made at each start |
+| `wayland/` | `webdesk-wayland`, in Rust: runs one Wayland program in a window of Orbital, which does not speak Wayland. Firefox runs in it (see "Firefox") |
+| `recipe/`, `config/` | The Redox cookbook recipes (the desktop's window in C, the bridge, the Wayland window), our patches to Redox's own packages (`recipe/base/`, `bootloader/`, `gtk3/`, `kernel/`, `orbital/`, `pkgutils/`, `redoxfs/`, `relibc/`) and the image configuration; `build-image.sh` copies them into `redox/` and builds the image |
 | `installer/` | `helox-install`, in Rust: puts the running system on a disk beside what is already there (a partition of its own and its boot loader in the EFI partition). Runs on Redox for real and on Linux against an image file for checking |
 | `vmtest/` | For trying an image without a window: `boot.sh` starts a headless VM on a throwaway copy of the built image and signs in on its serial console, `ser.sh 'command'` runs a line there, `qmp.py shot NAME` / `click X Y` / `text '...'` / `key ret` take a screenshot and drive the mouse and keyboard (the default PS/2 keyboard and the "vmmouse" pointer; add `-device usb-kbd -device usb-tablet` to `start.sh` for USB ones), `killview.sh` kills the desktop's window again and again to see whether the system survives |
 | `stage0/` | Probe page, the small server that hands files to the guest, and the measurements (`RESULTS.md`) |
@@ -21,15 +22,20 @@ Inside the code the desktop is still called by its working name, "webdesk" (`web
 
 Redox comes with a desktop of its own: Orbital, its display server and window manager, starts a sign-in
 program (`orblogin`) and a panel with an app menu (`launcher`), and the apps are native programs that each
-open windows on Orbital. Helox keeps Orbital for the screen, the keyboard and the pointer, and nothing
-else of that desktop. One line of the system's start-up is what changes hands:
+open windows on Orbital. Helox keeps Orbital, changed a little, and the apps that exist for Redox, and puts
+a desktop of its own in the place of the sign-in program and the panel. One line of the system's start-up
+is what changes hands:
 
 ```
 Redox:  nowait VT=3 orbital orblogin launcher
 Helox:  nowait VT=3 orbital websession
 ```
 
-From there on everything a person sees is a web page inside a single full-screen window.
+The desktop is a web page in one full-screen window that stays behind every other. What belongs to the
+desktop is written here, as web pages: the strip, the dock, the app list, the meters, Settings, the System
+monitor, the sign-in and the locked screen. An app that already exists for Redox is used as it is (the
+file manager, the terminal and the text editor of the COSMIC desktop, and Firefox), in a window that
+Orbital manages, with Helox's colours on its title bar.
 
 ### What takes the place of what
 
@@ -50,19 +56,23 @@ Helox:
 
 ```mermaid
 flowchart TB
-  hApps["Apps: web pages in frames<br/>Files, Terminal, Editor, Settings, Monitor<br/>and sites, each in a view of its own"]
-  hShell["Web desktop, one page (React)<br/>top strip, dock, windows, app list,<br/>locked screen; and the sign-in page"]
-  hView["webdesk-view<br/>one full-screen WebKit window"]
-  hBridge["webdesk-bridge<br/>files, terminals, figures of the machine"]
-  hSession["websession<br/>sign-in loop, the only part that is root"]
-  hOrb["Orbital<br/>screen and input only: one window,<br/>no title bar, nothing to manage"]
+  hNative["Apps that exist for Redox<br/>COSMIC Files, Term, Edit, in Helox's colours;<br/>Firefox, through webdesk-wayland"]
+  hApps["The desktop's own apps: web pages<br/>Settings, System monitor, installer<br/>a window each"]
+  hShell["Web desktop, one page (React)<br/>top strip with a tab for each window, dock,<br/>app list, locked screen;<br/>and the sign-in page"]
+  hView["webdesk-view<br/>the desktop's window, kept at the back,<br/>and the windows of the desktop's apps"]
+  hBridge["webdesk-bridge<br/>settings, figures of the machine, the session"]
+  hSession["websession<br/>sign-in loop, starts the apps,<br/>the only part that is root"]
+  hOrb["Orbital, with our changes<br/>windows, title bars, focus;<br/>tells the desktop which windows there are"]
   hBase["Kernel, drivers, RedoxFS, relibc<br/>with our patches"]
-  hApps -->|"drawn inside"| hShell
+  hApps -->|"ask"| hShell
   hShell -->|"is the page of"| hView
+  hApps -->|"are pages of"| hView
   hShell -.->|"asks"| hBridge
   hSession -->|"starts"| hView
   hSession -->|"starts"| hBridge
-  hView -->|"the one window"| hOrb
+  hSession -->|"starts"| hNative
+  hView -->|"windows"| hOrb
+  hNative -->|"a window each"| hOrb
   hOrb --> hBase
   hBridge --> hBase
 ```
@@ -71,9 +81,9 @@ flowchart TB
 |---|---|
 | `orblogin` | `shell/dist/login.html`, checked by the bridge in its sign-in mode |
 | `launcher` (panel, app menu) | the page's top strip, dock and app list |
-| Orbital as window manager | windows drawn by the page (`shell/src/Window.tsx`, `windows.ts`); Orbital sees the desktop's one window, and a still picture kept behind it |
-| Native apps, a process and a window each | pages in frames of the one page; sites in WebKit views laid over it |
-| Each app reaching the system by itself | apps ask the desktop, the desktop asks the bridge |
+| Orbital as window manager | still Orbital, which now keeps the desktop's window behind the others and still gives it the keyboard, leaves the strip and the dock free, lists the windows for the strip's tabs and hands the desktop its key combinations (`recipe/orbital/`) |
+| Native apps, a process and a window each | the same, started by the session, in Helox's colours; the desktop's own apps are pages, each in a window `webdesk-view` opens for it |
+| Each app reaching the system by itself | native apps still do; the desktop's own apps ask the desktop, and the desktop asks the bridge |
 
 ### Who runs as whom, and how they talk
 
@@ -87,30 +97,32 @@ flowchart TB
     direction TB
     subgraph view["webdesk-view (WebKit)"]
       direction LR
-      apps["App pages<br/>frames, another origin"]
+      apps["App pages<br/>a window each"]
       shell["Desktop page<br/>index.html"]
-      sites["Site views<br/>web browser"]
-      apps -->|"postMessage;<br/>permissions checked"| shell
-      shell -->|"place, show, go"| sites
+      apps -->|"through webdesk-view;<br/>permissions checked"| shell
     end
     bridge["webdesk-bridge"]
-    shells["Shells on<br/>pseudo-terminals"]
+    native["cosmic-files, cosmic-term,<br/>cosmic-edit, firefox"]
     shell -->|"lines of JSON on 127.0.0.1,<br/>behind a token"| bridge
-    bridge --> shells
   end
   system[("Redox: files,<br/>processes, network")]
 
   websession -->|"starts, as that person"| view
   websession -->|"starts, as that person"| bridge
-  view -.->|"one full-screen window"| orbital
-  bridge -.->|"control line:<br/>logout, check, set"| websession
+  websession -->|"starts, as that person,<br/>when the desktop asks"| native
+  view -.->|"windows; reads the list<br/>of all windows"| orbital
+  native -.->|"windows"| orbital
+  bridge -.->|"control line:<br/>logout, check, set, start"| websession
   bridge --> system
+  native --> system
 ```
 
-Three walls follow from this picture. An app's page is of another origin and in a frame: it can only
-ask the desktop's page, which knows what each app is allowed. A site is in a view of its own, with no way
-to the desktop at all. And the desktop itself is not root: what needs root goes, a line at a time, to
-`websession`, which looks at each request again before doing it.
+Two walls follow from this picture. The page of one of the desktop's apps has one channel, to the window
+program, which hands what it says to the desktop's page: the desktop knows what each app is allowed. And
+the desktop itself is not root: what
+needs root goes, a line at a time, to `websession`, which looks at each request again before doing it. The
+apps that are programs of their own are outside these walls: they are ordinary programs of the person
+signed in, as on Redox.
 
 ### From power-on to the desktop
 
@@ -143,28 +155,35 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-  participant A as Files app (frame)
-  participant P as Desktop page
+  participant A as Settings (a page in its own window)
   participant V as webdesk-view
+  participant P as Desktop page
   participant S as Bridge (the person)
   participant W as websession (root)
 
-  Note over A,S: Listing a folder: no root involved
-  A->>P: postMessage fs.list /home/user
-  P->>P: is this the Files app? may it read files?
+  Note over A,S: Reading the settings: no root involved
+  A->>V: settings.get, on its one channel
+  V->>P: handed to the desktop's page
+  P->>P: is this Settings? may it read settings?
   P->>V: the request, as a line
   V->>S: over its connection to the bridge
-  S-->>V: the folder's entries
+  S-->>V: the settings
   V-->>P: handed to the page
-  P-->>A: postMessage with the answer
+  P-->>A: the answer, through webdesk-view
 
-  Note over A,W: Changing the keyboard layout from Settings: root's to do
-  A->>P: postMessage settings.set keymap br
+  Note over A,W: Changing the keyboard layout: root's to do
+  A->>P: settings.set keymap br, as above
   P->>S: through webdesk-view, as above
   S->>W: "set keymap br" on the control line
   W->>W: is "br" a layout the system has?
   W-->>S: ok (file written, layout applied)
   S-->>A: the answer, back the same way
+
+  Note over P,W: Opening the file manager from the dock
+  P->>S: app.start files
+  S->>W: "start files" on the control line
+  W->>W: one of the four names it knows?
+  W->>W: runs cosmic-files as the person
 ```
 
 The sections below say how each of these parts works and what Redox made necessary.
@@ -189,7 +208,7 @@ xdg-open dist/index.html
 ## Run it on Redox
 
 ```bash
-./build-image.sh        # needs podman; WebKit and the rest come prebuilt; ours and the three packages we patch are compiled
+./build-image.sh        # needs podman; WebKit and the rest come prebuilt; ours and the packages we patch are compiled
 qemu-system-x86_64 -machine q35 -enable-kvm -cpu host -smp 4 -m 4096 \
   -bios /usr/share/edk2/ovmf/OVMF_CODE.fd -device qemu-xhci -vga std \
   -device e1000,netdev=net0 -netdev user,id=net0 \
@@ -416,10 +435,12 @@ cd bridge && cargo build --release
 xdg-open "file://$PWD/../shell/dist/index.html#token=dev"
 ```
 
-The Files and Terminal apps then work on the host's own files, as the user who started the bridge.
+Settings and the System monitor then show the host's own figures, as the user who started the bridge; there, in an
+ordinary browser, their pages are framed in windows the desktop's page draws, and the apps that are
+programs of their own do not open.
 
-`bridge/e2e.mjs` checks the bridge from end to end on the host: the token, files, a terminal that speaks
-first, job control, copying and removing folders, the session's requests, and with `LINES=1` the window
+`bridge/e2e.mjs` checks the bridge from end to end on the host: the token, the figures of the machine,
+the session's requests, and with `LINES=1` the window
 program's two connections, with `GREETER=1` the sign-in mode, with `ROOT=path/to/webdesk-bridge` what
 goes through root (passwords, settings), the script playing root. How to start the bridge for each is at
 the top of the file.
@@ -428,45 +449,143 @@ the top of the file.
 
 | | |
 |---|---|
-| Files | Folders and files of the person signed in: new folder, rename (F2), copy, cut and paste (Ctrl+C, X, V), delete (Del; a folder goes with what is in it, after asking), a preview of text files, and a double click opens a file in the editor |
-| Terminal | A shell on a pseudo-terminal, with job control; Ctrl+Shift+C and Ctrl+Shift+V copy and paste |
-| Text editor | Opens and saves text files (Ctrl+O, Ctrl+S, Save as); refuses files that are not text or are over 1 MB, and asks before writing over another file or dropping changes |
-| Web browser | Sites in a view of their own inside one of the desktop's windows (see below); address field that also searches, back, forward, reload |
+| Files | COSMIC Files, Redox's port of the file manager of the COSMIC desktop: a program of its own, in a window of its own over the desktop (see "Apps that are programs of their own") |
+| Terminal | COSMIC Term, likewise, with bash as its shell (started through `webdesk-shell`, see below) |
+| Text editor | COSMIC Edit, likewise |
+| Web browser | Firefox, Redox's port of it: a program of its own, in a window of its own (see "Firefox") |
 | Settings | Keyboard layout, language (Portuguese or English), time zone, and the password of the person signed in |
 | System monitor | Processor, memory and disk in use, how the first two went over the last two minutes, and the processes |
-| Pictures | Opens when a picture is double-clicked in Files; a click goes between the whole picture and its real size |
 | Meters | At the right of the top strip: processor, memory, disk and network, each a small drawing that opens into its figures; made of the same parts as the System monitor (`shell/src/meters.tsx`) |
 | Notices | Short messages at the top right, from the desktop or from an app (`shell.notify`), gone after a few seconds |
-| Screenshot | Print Screen or Ctrl+Alt+S: a picture of the whole screen, sites included, in the Pictures folder |
-| Sites as apps | The button at the right of the browser's address field keeps the open site as an app: it gets a place in the dock and the app list and a window of its own; the list is `~/.config/helox/webapps.json`, and the app list lets one go |
+| Screenshot | Print Screen or Ctrl+Alt+S: a picture of the desktop in the Pictures folder (the windows of the other programs, which are over it, are not in the picture) |
 | App list | Alt+Space or the mark at the left of the top strip: type part of a name, Enter opens it |
 | Shortcuts | Alt+Tab goes round the windows, Alt+F4 closes the one in front, Ctrl+Alt+T opens a terminal, Ctrl+Alt+L locks the screen, Ctrl+Alt+S takes a screenshot |
 | Locked screen | Everything stays open behind it; the password of the person signed in opens it |
 
-What is copied in one app can be pasted in another: the engine's own clipboard, which all the pages share.
+What is copied can be pasted inside the same program, and among the desktop's own pages; not yet from
+one program into another (Orbital has a clipboard, but neither GTK nor the COSMIC apps use it on Redox:
+the terminal says "error writing to clipboard: unimplemented").
+
+## Apps that are programs of their own
+
+Since 2026-12-04 the desktop no longer tries to be every app. What belongs to the desktop itself stays a
+web page (the strip, the dock, the app list, the meters, the System monitor, Settings, the locked screen);
+an app that already exists for Redox is used as it is, in a window of its own that Orbital manages, and
+only its colours are ours. Today those are the file manager, the terminal and the text editor of the
+COSMIC desktop (`cosmic-files`, `cosmic-term`, `cosmic-edit`), which Redox's desktop image already has,
+and Firefox, which has a section of its own below.
+
+- **Starting one.** The dock and the app list know these apps by a name (`native` in `shell/src/apps.ts`).
+  The desktop asks the bridge (`app.start`), the bridge asks the session's root script on its line
+  (`start files|terminal|editor|browser`), and the script, which knows the four names and no others, runs
+  the program as the person signed in, in the desktop's language. The script starts it, not the bridge,
+  because the script has one thread (see the fork defect under "Known problems").
+- **The terminal's shell.** COSMIC Term starts the shell named by `SHELL`, which the session sets to
+  `webdesk-shell`: it names the shell's group as the terminal's foreground group and becomes bash. On
+  Redox a new pseudo-terminal has no foreground group, and bash, finding itself in the background, gave up
+  job control. Ctrl+C needed a change to Redox as well (`recipe/base/ptyd-foreground-signal.patch`).
+- **The desktop stays behind.** Its window is marked as a desktop (`GDK_WINDOW_TYPE_HINT_DESKTOP`), which
+  our change to GTK's Orbital back end turns into a window Orbital keeps at the back
+  (`recipe/gtk3/desktop-window.patch`); Orbital, changed, still gives it the keyboard when it is clicked
+  (`recipe/orbital/1-back-window-focus.patch`). For what the desktop shows over everything (the app list, a
+  menu, the locked screen) the page asks to be in front (`program.front` in `shell/src/program.ts`), and
+  goes back behind when an app is opened.
+- **The strip and the dock stay free.** Orbital, changed, keeps new and maximized windows out of the rows
+  named in `/usr/share/ui/orbital.toml` (`work_area_top`, `work_area_bottom`: 36 and 124 pixels;
+  `recipe/orbital/2-work-area.patch`).
+- **Colours.** COSMIC apps read their theme from files, one to a setting. `theme/cosmic-theme-gen` (a
+  program for the host, built against the revision of libcosmic the apps were built with) writes them
+  from Helox's colours into `theme/cosmic/`, which the image has as `/usr/share/cosmic`. To change a
+  colour: edit `theme/cosmic-theme-gen/src/main.rs`, then
+  `cargo +nightly build --release && ./target/release/cosmic-theme-gen ..` in that folder.
+
+- **Tabs and key combinations.** Orbital, changed, lists the windows (`/scheme/orbital/windows`: a line
+  for each, and it takes `focus N`, `hide N`, `close N`; `recipe/orbital/3-window-list.patch`). The window
+  program reads the list a few times a second and tells the desktop's page of each change; the strip
+  shows a tab for each window, of either kind (`shell/src/outside.ts`, `Taskbar.tsx`): a press brings the
+  window up, a press on the tab of the one in use puts it out of sight. The desktop's key combinations
+  (Alt+Tab, Alt+F4, Alt+Space, Ctrl+Alt+T, Ctrl+Alt+L, Ctrl+Alt+S) go to the desktop's window whichever
+  window has the keyboard (`desktop_keys` in `orbital.toml`; `recipe/orbital/4-desktop-keys.patch`), and
+  the desktop acts on the window in use: Alt+Tab brings up the one left alone the longest.
+- **The desktop's own apps** (Settings, the System monitor, the installer, About) are pages, each in a
+  window the window program opens for it (`webdesk-view.c`, "Windows outside the desktop's page"), with
+  the title bar Orbital draws, in Helox's colours (`orbital.toml` and the buttons in `theme/orbital/`).
+  So one of them and a program's window can be seen side by side.
+
+Not there yet: the dock does not mark the COSMIC programs as running. Nothing opens a picture: the
+desktop's picture viewer went with its file manager, and COSMIC Files has no app to hand one to. The window
+list is read by asking again and again (every 300 ms), since Orbital has no way yet to tell of a change.
+
+## Firefox
+
+The web browser is Firefox: Redox's port of it (Firefox 150, the package Redox's server has), started from
+the dock like the other programs. Until 2026-12-06 the desktop had a browser of its own, sites shown by
+the desktop's engine inside one of the desktop's windows; it is gone, with the "sites kept as apps" that
+were made of it.
+
+Redox publishes the package, but on Redox as it comes Firefox does not start (it stands still before its
+first line, tried 2026-12-04 with every package up to date). What it took to make it run, and run well:
+
+- **A window.** This Firefox draws through Wayland only, and Orbital does not speak Wayland. Redox has a
+  small Wayland server to put in between (`smallvil`, an example of the Smithay library, drawing with
+  OpenGL through winit), which as packaged serves no program at all. Helox has its own, `wayland/`
+  (`webdesk-wayland COMMAND`): the same library without winit or OpenGL. It opens one Orbital window,
+  starts the program with that window as its whole screen, copies what the program draws into the window
+  with the processor (the program hands over plain memory), and hands on the window's keys, mouse and
+  wheel. The program's main window always fills the Orbital window and is told so, and told that someone
+  else draws its title bar: what the person sees is an Orbital window like any other, with Helox's title
+  bar, named after the page. A dialog of the program is drawn in the middle of the same window. Closing
+  the window asks the program to close (so it can ask about what is unsaved); a second press does not
+  wait. Keys go by the layout chosen in Settings (the session passes its name on, `XKB_DEFAULT_LAYOUT`).
+  `WEBDESK_WAYLAND_LOG=1` makes it print what Orbital tells it.
+- **The C library.** Seven patches to Redox's (`recipe/relibc/`, the table below): one is Redox's own fix,
+  newer than the library the packages are built with; the others are ours. Without the first four
+  Firefox does not get to a window. Without the fifth and sixth it does, slowly and at a price: four to
+  eight of its threads span for ever at full speed, and the page took 70 to 90 seconds to show in a VM
+  with four processors, where it now takes about ten.
+- **The kernel**, one patch (`recipe/kernel/event-poll-leftovers.patch`): `poll` came back at once for
+  ever in any program built on GLib's main loop, Firefox's page process among them, and the kernel ran
+  out of memory after some fifteen minutes of that.
+- **The file system**, one patch (`recipe/redoxfs/mapped-pages.patch`). Not Firefox's fault, but Firefox
+  is what makes it bite: it creates, maps into memory and deletes files all the time, and after that a
+  new file could be read as the bytes of a deleted one.
+- **Two things its package leaves out**, which the desktop's package adds: `/usr/lib/firefox/dummy`, the
+  name under which the port starts its own helper processes (a link to `firefox`), and Helox's settings
+  (`recipe/webdesk/firefox-helox.js`, installed where Firefox reads its packager's): few processes, no
+  title bar of its own, pages drawn by the processor, no updates or reports by itself.
+- **A limit on open files** (`recipe/base/procmgr-open-files-limit.patch`): Redox said "no limit", and a
+  helper of Firefox's that closes every descriptor up to the limit never got to its work.
+
+The session starts it (`start browser` in `recipe/webdesk/websession`) as
+`webdesk-wayland /usr/bin/firefox`. A second press on the dock's icon brings its window up instead of
+starting it again. `firefox` and `nspr` are held back from `pkg`'s updates, with the C library they were
+tried with.
+
+What is not right yet: the menus and words of Firefox are in English whatever the desktop's language
+(the package has no other); the pointer keeps Orbital's arrow over links and text (Orbital has one
+pointer for every window); there is no sound; once a page is open Firefox says, in a bar under its address field, that its
+bookmarks and history will not work because one of its files is in use (why is not found yet; the
+pages themselves work); what is copied in Firefox cannot be pasted in another program, nor the other
+way round; and with Firefox open a session uses about 3 GB of memory, so 4 GB is the least a machine
+should have.
+None of this has been tried on a real machine yet.
 
 ## How apps reach the system
 
-An app is a page in a frame and cannot reach the bridge. It asks the shell by `postMessage`
-(`shell/src/apps/client.ts`); the shell knows which app is asking by the window the message came
-from, checks the permissions listed for that app in `shell/src/apps.ts`, and only then passes the
-request to the bridge (`shell/src/broker.ts`). The token never leaves the shell: it arrives after
-the `#` of the address the session opens, and is removed from the address at once.
+This is about the desktop's own apps (Settings, the System monitor, the installer); the apps that are
+programs of their own reach the system as any program does. A page of the desktop's has its own window
+and cannot reach the bridge. It asks the desktop (`shell/src/apps/client.ts`) on the one channel it has,
+to the window program, which hands the request to the desktop's page with the number of the window it
+came from; the desktop knows which app has that window (`shell/src/outside.ts`), checks the permissions
+listed for that app in `shell/src/apps.ts`, and only then passes the request to the bridge
+(`shell/src/broker.ts`). The answer goes back the same way. The token never leaves the desktop's page: it
+arrives after the `#` of the address the session opens, and is removed from the address at once. In an
+ordinary browser the pages are framed by the desktop's page instead and ask it by `postMessage`; the
+desktop then knows the app by the frame the message came from.
 
-Three requests are answered by the desktop itself: `app.open` (a file opened with another app: how Files
-hands a file to the editor), `window.title` (what the window's title bar says besides the app's name) and
-`shell.key` (one of the desktop's key combinations was pressed while the app had the keyboard; the code
-every app's page shares, `shell/src/apps/client.ts`, hands them over).
-
-**The web browser** is not a page in a frame. Most sites refuse to be framed, and a frame would put them in
-the desktop's own process. The desktop draws the browser's window, address field and buttons
-(`shell/src/Browser.tsx`), and the window program lays a WebKit view of its own over the desktop's page,
-exactly where the inside of that window is (`recipe/webdesk/webdesk-view.c`, "The pages of the web
-browser"). A site gets nothing of the desktop: no line to the bridge and no script of ours. Being over the
-page, a site hides whatever the desktop draws at the same place, so it is shown only while its window is
-the one in front and nothing of the desktop's own is open over the windows (the app list, the locked
-screen, a menu or a meter's panel: `shell/src/veil.ts`); while it is hidden its window shows the site's
-name. A name that cannot be looked up is asked for again, twice: about one lookup in eight fails on Redox. In an ordinary browser on the host a frame stands in, enough to work on the window.
+Two requests are answered by the desktop itself: `window.title` (what the window's title bar says besides
+the app's name) and `shell.key` (one of the desktop's key combinations was pressed while the app had the
+keyboard, which only happens in an ordinary browser now: on Redox, Orbital hands those to the desktop).
 
 ## How the session works
 
@@ -534,8 +653,7 @@ In the VM the sign-in screen is there about five and a half seconds after power-
   After it: twenty questions over the bridge's connections answered in under a millisecond each, the
   desktop there 2 s after signing in, Terminal and Files open 0.2 to 0.7 s after the click.
 - **The desktop's page speaks to the bridge through the window program**, not through a WebSocket of its
-  own: `webdesk-view` keeps two connections of lines to the bridge (requests up, answers and terminal output
-  down) and passes them to and from the top page only, so the pages of apps cannot reach the bridge at all.
+  own: `webdesk-view` keeps two connections of lines to the bridge (requests up, answers down) and passes them to and from the top page only, so the pages of apps cannot reach the bridge at all.
   In a browser on the host the page uses the WebSocket (`shell/src/bridge.ts` picks). That path still has
   what was built against the late answers before their cause was found: it never waits on its socket and
   both ends send empty messages. Not yet taken out, nor tried on Redox without them.
@@ -561,13 +679,6 @@ In the VM the sign-in screen is there about five and a half seconds after power-
   The whole script changes user, not only the programs it starts: a root parent is not told when a child
   of another user ends. It also matters when memory runs out: the kernel then kills the newest process
   that is not root's, and when everything was root's it had nothing to kill and panicked.
-- **The Terminal's shell is named the terminal's foreground group, and the terminal is not made its
-  controlling one** (`bridge/src/pty.rs`). A new pseudo-terminal on Redox has no foreground group, so the
-  shell thought itself in the background and gave up job control; and the call that makes a terminal the
-  controlling one, which Redox's own login terminal leaves out, stopped Ctrl+C from reaching the command.
-- **The Terminal takes the keyboard at its first key** (`shell/src/apps/terminal/main.ts`). Apps are pages
-  of another origin in frames, and WebKit does not let such a page focus anything by itself before the
-  person has used it. The shell hands the keyboard to the frame; the page does the rest when a key comes.
 - **The fabric under the dock is drawn on a 2D canvas**, with the perspective computed in
   `shell/src/fabric.ts`: no WebGL there, and CSS 3D transforms are not painted. It is drawn 12 times a second
   at rest and 25 while something on it is changing; at rest the desktop takes about 30% of one core in the VM.
@@ -578,12 +689,13 @@ In the VM the sign-in screen is there about five and a half seconds after power-
 ## Changes we keep to Redox's own code
 
 Redox takes no contributions written with a language model, so what we fix in its code stays here, as
-patches applied when the image is built. Today that is five packages, `base`, `bootloader`, `gtk3`,
-`kernel` and `pkgutils`, each with a folder in `recipe/`:
+patches applied when the image is built. Today that is eight packages, `base`, `bootloader`, `gtk3`,
+`kernel`, `orbital`, `pkgutils`, `redoxfs` and `relibc`, each with a folder in `recipe/` (a folder's
+patches are applied in the order of their names, which is why some begin with a number):
 
 | File | What it does |
 |---|---|
-| `base/rev`, `bootloader/rev`, `gtk3/rev`, `kernel/rev` | The revision of Redox's repository the patches are made for: the one the prebuilt package came from |
+| `rev` in each folder | The revision of Redox's repository the patches are made for: the one the prebuilt package came from |
 | `bootloader/boot-entry.patch` | The boot loader, when it finds a Helox installed on a disk of the machine with no boot entry for it, adds one to the firmware (see "Install Helox beside another system") |
 | `pkgutils/hold-and-retry.patch` | `pkg` leaves alone the packages named in `/etc/pkg/hold`, and asks again when a name is not resolved at the first try |
 | `bootloader/quiet-boot.patch` | The boot loader takes the screen's own resolution without showing its list, and paints the boot picture |
@@ -595,6 +707,12 @@ patches applied when the image is built. Today that is five packages, `base`, `b
 | `dhcpd-interfaces.patch` | The DHCP client takes the interface and how many times to ask (`dhcpd [-v] [INTERFACE [TRIES]]`), and asks again every three seconds instead of once: at start-up the link is often not up yet |
 | `wifi-crates.patch` | Names our wireless driver and its two libraries (`wifi/`) among base's crates and drivers |
 | `inputd-keymap-br.patch` | A Brazilian ABNT2 layout for the input daemon, with dead keys, and the PS/2 driver passes on the key that layout has beside the right Shift |
+| `gtk3/desktop-window.patch` | A window marked as a desktop (`GDK_WINDOW_TYPE_HINT_DESKTOP`) is one Orbital keeps behind every other, with no title bar; `gtk_window_set_keep_above` puts a window in front of all others while it is on, and a desktop goes back behind them when it is off (both did nothing on Orbital) |
+| `orbital/1-back-window-focus.patch` | A window Orbital keeps at the back is given the keyboard like any other, when it opens and when it is clicked: it stays drawn behind. Orbital never focused such a window, which is right for a wallpaper and wrong for a desktop with things to type into |
+| `orbital/2-work-area.patch` | `work_area_top` and `work_area_bottom` in `/usr/share/ui/orbital.toml`: rows of the screen that windows are kept out of when they open or are maximized (the desktop's strip and dock). Orbital only knew the height of its own launcher's bar |
+| `orbital/3-window-list.patch` | Orbital tells which windows there are and takes orders about them: `/scheme/orbital/windows` reads as a line for each window (its number, whether it has the keyboard, whether it is hidden, its title) and takes `focus N`, `hide N` and `close N`. The desktop's strip of tabs is made of this |
+| `orbital/4-desktop-keys.patch` | With `desktop_keys = true` in `orbital.toml`, the desktop's key combinations (Alt+Tab, Alt+F4, Alt+Space, Ctrl+Alt+T, Ctrl+Alt+L, Ctrl+Alt+S) go to the window kept at the back, whichever window has the keyboard, and the window in use does not see them; and a window put in front of all others is given the keyboard |
+| `orbital/5-wheel-under-pointer.patch` | The mouse wheel turns what the pointer is over (and, with the pointer over no window, what has the keyboard). Orbital handed the wheel to the first window in its drawing order, which is the window in use only while no window is marked to stay in front of the others; GTK keeps such a window, never seen, for what is copied, so on Helox no wheel turned anything in any window |
 | `gtk3/keyboard-layout.patch` | GTK takes the keyboard layout from `XKB_DEFAULT_LAYOUT` instead of always the American one |
 | `kernel/futex-private-key.patch` | A thread that waits since before a fork is woken again: waits on a process's own memory are filed by address space and address, not by the frame, which a fork's copy-on-write changes |
 | `kernel/futex-wake-unmapped.patch` | A wake at an address that is no longer mapped wakes nobody and is no error: the C library does that when a thread ends after whoever joined it has freed its control block, and the error made the thread abort |
@@ -604,9 +722,20 @@ patches applied when the image is built. Today that is five packages, `base`, `b
 | `kernel/hpet-counter-rollover.patch` | The clock of a real machine no longer jumps. Outside a VM the kernel tells the time from the HPET, and took the time since the last tick as counter minus comparator without minding that both start again from zero: on a 32-bit HPET (AMD's, every five minutes) the clock leapt five minutes ahead for a few milliseconds and back, and whatever went to sleep in that moment, and every processor that switched tasks in it, stood still until the next leap, so the screen froze for minutes. It also went back 4 ms at almost every tick, when read between the timer firing and the tick being counted. The count at the last tick that was counted is now kept beside the time and both are taken modulo 2^32; a late or lost tick is made up for. To see it in a VM the KVM clock must be off (`-cpu host,kvmclock=off,kvmclock-stable-bit=off`), or the kernel never uses this path, and since QEMU's HPET has 64 bits the unpatched code must be made to read its two values as 32 (`& 0xFFFF_FFFF`): the screen then freezes every 43 s |
 | `kernel/reset-without-8042.patch` | Restarting works on a machine without a PS/2 controller. The kernel waited, with no limit, for that controller to be ready before asking it for the reset; where there is none the wait never ended. It now gives up after a while and asks the chipset through port 0xCF9, before the triple fault that was already the last resort. To see it in a VM: `-machine q35,i8042=off` and `shutdown -r` |
 | `acpid-shutdown-sleep-type.patch` | Shutting down turns a real machine off. The ACPI driver put the sleep type of `\_S5` into the lowest bits of the PM1 control register instead of bits 10 to 12, and wrote over the rest of the register. QEMU's type for power-off is 0, so there it made no difference; on a real machine the type is not 0, the write asked for nothing, and the system stood on the boot picture for ever. The type now goes where it belongs, to both control blocks when the machine has two, first alone and then with the enable bit, and the other bits are kept as the firmware left them. A VM cannot show the difference (its type is 0): only a real machine does |
+| `ptyd-foreground-signal.patch` | Ctrl+C, Ctrl+\\ and Ctrl+Z in a terminal reach the command in the foreground. When a session leader makes a pseudo-terminal its controlling terminal (COSMIC Term's shell does), the daemon keeps a handle that stands for the leader's own group and sent those signals there, ahead of the group a shell names with `tcsetpgrp`; a shell with job control runs each command in a group of its own, so the command never got them. The named group now comes first. The desktop's own terminal never met this because it left that call out |
 | `xhcid-usb-input.patch` | The USB controller driver no longer loses an event that arrives before its reader is ready, nor trusts a wake-up that a fork can lose: USB keyboards and pointers keep working |
 | `xhcid-usb-quiet-devices.patch` | The USB controller driver answered one request at a time, to its end, so the read of a device with nothing to say (a mouse standing still, a receiver's extra interface) held back every other device of the controller; drivers hid that by asking each device to repeat itself every 4 ms, which real devices often refuse. Such reads are now set aside and answered when the device speaks (`xhci/scheme/serve.rs`), and devices are asked to speak only on a change. A refused request (a stall) no longer leaves the device's control endpoint halted, which also stopped everything. And a key held on a USB keyboard repeats (`usbhidd`), which nothing did |
 | `xhcid-usb-starter.patch` | The USB controller driver starts the drivers of the devices (keyboard, mouse) from a process of its own with a single thread, split off before the driver has other threads (`xhcid/src/spawner.rs`). It used to fork where it stood, and a process made by a fork keeps for ever the locks that the parent's other threads held at that instant: when one of them was inside the C library's allocator, the new process stood still before it became the device's driver, the thread that enumerates the ports waited for it, and no USB device worked until a restart. To see it at will, give the driver a thread that does nothing but allocate: no device comes up; with the patch all do |
+| `procmgr-open-files-limit.patch` | The number of files a program may have open has a limit, 1024 until the program asks for more and 65 536 at most (the size of the C library's table), where Redox said "no limit". A program that closes every descriptor it might have inherited, up to the limit, as many do between `fork` and `exec` (Firefox's helpers among them), set out to close four thousand million and never got to its work |
+| `kernel/event-poll-leftovers.patch` | `poll` no longer comes back at once for ever, and no longer eats the kernel's memory. The kernel serves `poll` as one call that registers the files, waits and unregisters them, on a queue kept for the thread. When nothing was ready and the caller would not wait, and when a signal ended the wait, the call left without unregistering. Two things followed. The zero timeout of a poll that would not wait stayed in the queue for the next poll, which then came back at once with nothing, however long it meant to wait: a program that asks first without waiting and then with, which is GLib's main loop and so every GTK program, never slept again (3.7 million polls in 40 seconds in one of Firefox's processes). And the files went on sending their events to a queue that nobody read: after some fifteen minutes the kernel had no memory left (`failed to allocate kernel heap`, in `WaitQueue::send_locked`) and everything stopped. Now what a call registered goes when the call ends, whatever its end, and a call starts by throwing away what an earlier one left in the queue |
+| `redoxfs/mapped-pages.patch` | A file is what was last written to it, also when it was mapped into memory before. The file system keeps the pages of a mapped file to answer later reads and mappings from them, under the file's number, and kept them after the last program had closed the file. Four things were wrong, all shown by `mmapstale.c` (beside `forktest.c` in the notes of the Firefox work): a file written to and mapped again showed its old bytes; unmapping a private mapping that could be written (every library a program had loaded, when the program ended) wrote those old pages back over the file on the disk; a new file that was given the number of a deleted one, which is the place of its node on the disk and is given again at once, was read and mapped as the deleted file; and a read of a mapped file went on past its end to the end of the page, in zeros. Now the pages go when nobody has the file open or mapped; pages from before a write are read again at the next mapping; only a shared mapping is written back; a read stops at the file's end; and truncating counts as a write. With it the daemon also stops growing by the size of every file ever mapped |
+| `relibc/1-nested-dlopen.patch` | Redox's own fix (its commit `ec9b4e52`, of 2026-12-04, newer than the library the packages are built with): `dlopen` held the linker's lock while it ran the start-up code of what it loaded, and start-up code that calls `dlopen` or `dlsym` itself waited for that lock for ever. Firefox does, in the first line of its start |
+| `relibc/2-dlopen-tls-other-threads.patch` | The thread-local variables of a library loaded with `dlopen` work in every thread. In a thread started after the `dlopen` the blocks of all such libraries lay on top of each other; in a thread that existed before it they were not there at all (a null pointer) |
+| `relibc/3-condvar-monotonic-clock.patch` | A wait with a time limit counted from the start of the system waits that long. `pthread_condattr_setclock` stored the clock in a copy of the attributes, so the limit was always read as a date: a limit counted from the start of the system was "long ago" and the wait came back at once (or, taken the other way, never). The clock is now kept, in a bit of the condition variable itself, which had no room for a field |
+| `relibc/4-small-thread-stack.patch` | Asking for a thread stack smaller than the library's minimum gives the minimum, not an error. Rust's standard library believes the minimum on Redox is 4 KiB and asks for what the program wants; Firefox asks for 32 KiB and gave up at the refusal |
+| `relibc/5-fd-table-lock-order.patch` | The C library keeps the process's table of file descriptors behind two locks that only spin, and `dup2` (and `fcntl` to duplicate) took them in the opposite order of `open`, `close` and `dup`. A thread in each then held the lock the other wanted, for ever, and every thread that touched a file descriptor afterwards span with them: this was Firefox's threads at full speed and its slow start. One order now, and both held to the end |
+| `relibc/6-fork-held-locks.patch` | The process a `fork` makes has one thread, and used to keep for ever whatever lock another thread of its parent held at that instant: the table of file descriptors (the child then span at its first `close`) or the allocator (it then slept at its first allocation; this is the defect the USB driver's patch above works around). `fork` now holds those locks itself while the address space is copied, and the child gives them back first thing. `forktest.c`, threads that open, duplicate and allocate while the main thread forks, never ended before; with this and the patch above, 450 forks in ten seconds and no child lost |
+| `relibc/7-poll-count.patch` | `poll` answers the number of descriptors with something to say, not the number of events (one descriptor can have two), and leaves out an event that names another descriptor than the one asked about in its place |
 
 `build-image.sh` pins each package to its `rev`, applies every `*.patch` of its folder in the order of
 their names, and throws the fetched source away when either changes. A new folder with a `rev` file is
@@ -622,7 +751,7 @@ from Redox's server (`/etc/pkg.d/50_redox`). One thing had to change. `pkg updat
 package that differs from the server's of the same name, and the packages built here with our patches
 differ: unchanged, it put Redox's own `base`, `bootloader`, `gtk3` and `kernel` back and undid every fix
 above. So this image's `pkg` skips the names in `/etc/pkg/hold`, for `update` and for `install` alike, and
-says so (`Held back by /etc/pkg/hold: ...`). The file names the five patched packages and `relibc`, the C
+says so (`Held back by /etc/pkg/hold: ...`). The file names the patched packages (six since `orbital` joined them), `orbdata`, whose `orbital.toml` the image replaces, and `relibc`, the C
 library, which stays in step with the kernel. To let one go, take its line out.
 
 Tried in a VM: `nano` installed and ran; `pkg install base` did nothing; `pkg update` replaced 130 packages
@@ -683,19 +812,12 @@ cd redox && { find recipes -path '*/target/x86_64-unknown-redox/source*' \( -nam
   (`usbhubd`: "Failed to open XhciClientHandle"). Plug them into the machine itself.
 - No Bluetooth: Redox has neither a stack nor a driver for it, so a Bluetooth keyboard or mouse does
   nothing on Helox.
-- A wait with a time limit never runs out in Rust programs (`Condvar::wait_timeout`, `park_timeout`,
-  `recv_timeout`): Rust counts the limit from the start of the system and asks the C library to do the
-  same, and Redox's C library reads it as a date (`pthread_cond_timedwait` ignores the clock set on the
-  condition). `thread::sleep` is not affected. Our own code avoids such waits; other programs may hang
-  where they meant to give up.
-- A program with several threads that starts another program can leave it hung before it begins: the
-  new process is a copy made by a fork, and in the copy the C library's allocator stays locked if
-  another thread was allocating at that instant (Redox's C library does not hold that lock across a
-  fork). The USB controller driver no longer forks with threads around
-  (`recipe/base/xhcid-usb-starter.patch`); still exposed are the bridge when it starts a shell for the
-  Terminal, and WebKit when it starts its helpers, which is what the window's start-up watchdog catches.
-  The sign of it: a process with its parent's name, waiting in `futex` on an address inside
-  `relibc::ALLOCATOR` (`cat /scheme/sys/syscall`).
+- Mended on 2026-12-06 in the C library (`recipe/relibc/`, see the table of patches): a wait with a time
+  limit that never ran out, or ran out at once, in programs that count the limit from the start of the
+  system (Rust's `Condvar::wait_timeout`, `park_timeout`, `recv_timeout`; shown with the C calls
+  themselves, not tried again from Rust); and the process made by a `fork` in a program with several
+  threads, which stood still for ever when another thread held the allocator's lock at that instant
+  (the USB controller driver's own way round it, `recipe/base/xhcid-usb-starter.patch`, stays).
 - The boot loader no longer offers its list of resolutions, live mode or the editing of the boot
   environment when the screen reports its own resolution. To get them back, build without
   `recipe/bootloader/quiet-boot.patch`.
@@ -747,9 +869,6 @@ cd redox && { find recipes -path '*/target/x86_64-unknown-redox/source*' \( -nam
   nothing could start a process. `recipe/base/procmgr-eintr.patch` makes it wait again. The panic could not
   be provoked on purpose afterwards, with or without the patch, so the patch is backed by reading the code
   and not by a test; it does not cure the hangs above.
-- In a site of the web browser: a `select`'s list opens as a window apart, with a title bar and out of
-  place; there is no menu on the right button; nothing can be downloaded (what the engine cannot show is
-  dropped); and a notice that falls over the site is hidden by it.
 - No sound. With a sound card in the VM (`-device ich9-intel-hda -device hda-output`) Redox's sound service
   comes up and pages say they are playing, but the recorded output of the VM is silence, also when a tone
   is written straight to `/scheme/audio`; and the engine has no output plug-in for Redox's sound service.
@@ -784,5 +903,3 @@ cd redox && { find recipes -path '*/target/x86_64-unknown-redox/source*' \( -nam
   no engine allows them; serving it from the loopback address would change how the token reaches it.
 - No `backdrop-filter` and no perspective in CSS 3D transforms: Redox's WebKit has accelerated compositing
   switched off.
-- Timers measured inside an app's frame run at 30 frames per second, against 60 for the desktop
-  page itself; probably WebKit's throttling of frames from another origin, not yet confirmed.
