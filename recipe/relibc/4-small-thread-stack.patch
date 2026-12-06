@@ -1,0 +1,26 @@
+diff --git a/src/header/pthread/attr.rs b/src/header/pthread/attr.rs
+index c3d64f04..4bd78fee 100644
+--- a/src/header/pthread/attr.rs
++++ b/src/header/pthread/attr.rs
+@@ -467,14 +467,14 @@ pub unsafe extern "C" fn pthread_attr_setstacksize(
+     attr: *mut pthread_attr_t,
+     stacksize: size_t,
+ ) -> c_int {
+-    if stacksize as c_long >= PTHREAD_STACK_MIN {
+-        unsafe {
+-            (*attr.cast::<RlctAttr>()).stacksize = stacksize;
+-        }
+-        0
+-    } else {
+-        crate::header::errno::EINVAL
++    // A request below PTHREAD_STACK_MIN is raised to it instead of being refused: Rust's libc crate
++    // has PTHREAD_STACK_MIN = 4096 for Redox, so std passes smaller sizes straight through (for
++    // example `Builder::stack_size(32 * 1024)`) and treats EINVAL as "invalid stack size".
++    let stacksize = stacksize.max(PTHREAD_STACK_MIN as size_t);
++    unsafe {
++        (*attr.cast::<RlctAttr>()).stacksize = stacksize;
+     }
++    0
+ }
+ 
+ // TODO should be guarded by _GNU_SOURCE

@@ -1,0 +1,162 @@
+diff --git a/src/header/dlfcn/mod.rs b/src/header/dlfcn/mod.rs
+index 7968202d..9b5459c0 100644
+--- a/src/header/dlfcn/mod.rs
++++ b/src/header/dlfcn/mod.rs
+@@ -17,7 +17,7 @@ use crate::{
+     c_str::CStr,
+     ld_so::{
+         dso::DSO,
+-        linker::{DlError, Resolve, ScopeKind},
++        linker::{DlError, Linker, Resolve, ScopeKind},
+         tcb::Tcb,
+     },
+     platform::types::{c_char, c_int, c_void},
+@@ -141,10 +141,18 @@ pub unsafe extern "C" fn dlopen(cfilename: *const c_char, flags: c_int) -> *mut
+         return ptr::null_mut();
+     }
+ 
+-    let mut linker = unsafe { (*tcb.linker_ptr).lock() };
++    let result = {
++        let mut linker = unsafe { (*tcb.linker_ptr).lock() };
++        linker.load_library(filename, resolve, scope, noload)
++    };
+ 
+-    match linker.load_library(filename, resolve, scope, noload) {
+-        Ok(handle) => Arc::into_raw(handle).cast::<c_void>().cast_mut(),
++    match result {
++        Ok((handle, new_objects)) => {
++            for obj in new_objects {
++                Linker::run_init(&obj);
++            }
++            Arc::into_raw(handle).cast::<c_void>().cast_mut()
++        }
+         Err(error) => {
+             set_last_error(error);
+             ptr::null_mut()
+diff --git a/src/ld_so/linker.rs b/src/ld_so/linker.rs
+index 466cf33a..d00dcbe0 100644
+--- a/src/ld_so/linker.rs
++++ b/src/ld_so/linker.rs
+@@ -424,7 +424,7 @@ impl Linker {
+     }
+ 
+     pub fn load_program(&mut self, path: &str, base_addr: Option<usize>) -> Result<usize> {
+-        let dso = self.load_object(
++        let (dso, new_objects) = self.load_object(
+             path,
+             None,
+             base_addr,
+@@ -436,6 +436,9 @@ impl Linker {
+             },
+             ScopeKind::Global,
+         )?;
++        for obj in new_objects {
++            Self::run_init(&obj);
++        }
+         Ok(dso.entry_point)
+     }
+ 
+@@ -445,7 +448,7 @@ impl Linker {
+         resolve: Resolve,
+         scope: ScopeKind,
+         noload: bool,
+-    ) -> Result<Arc<DSO>> {
++    ) -> Result<(Arc<DSO>, Vec<Arc<DSO>>)> {
+         log::trace!(
+             "[ld.so] load_library(name={:?}, resolve={:#?}, scope={:#?}, noload={})",
+             name,
+@@ -454,7 +457,7 @@ impl Linker {
+             noload
+         );
+ 
+-        let object = match name {
++        let (object, new_objects) = match name {
+             Some(name) => {
+                 if let Some(id) = self.name_to_object_id_map.get(name) {
+                     let obj = self.objects.get(id).unwrap();
+@@ -472,8 +475,7 @@ impl Linker {
+                         }
+                         self.scope_debug();
+                     }
+-
+-                    Ok(obj.clone())
++                    Ok((obj.clone(), Vec::new()))
+                 } else if !noload {
+                     let parent_runpath = self
+                         .objects
+@@ -481,7 +483,7 @@ impl Linker {
+                         .and_then(|parent| parent.runpath())
+                         .map(|s| s.to_string());
+ 
+-                    Ok(self.load_object(
++                    self.load_object(
+                         name,
+                         parent_runpath.as_deref(),
+                         None,
+@@ -492,14 +494,14 @@ impl Linker {
+                             resolve
+                         },
+                         scope,
+-                    )?)
++                    )
+                 } else {
+                     Err(DlError::NotFound)
+                 }
+             }
+ 
+             None => match self.objects.get(&ROOT_ID) {
+-                Some(obj) => Ok(obj.clone()),
++                Some(obj) => Ok((obj.clone(), Vec::new())),
+                 None => Err(DlError::NotFound),
+             },
+         }?;
+@@ -508,7 +510,7 @@ impl Linker {
+             self.promote_bind_now(&object)?;
+         }
+ 
+-        Ok(object)
++        Ok((object, new_objects))
+     }
+ 
+     pub fn get_sym(&self, handle: Option<&DSO>, name: &str) -> Option<*mut c_void> {
+@@ -647,7 +649,7 @@ impl Linker {
+         dlopened: bool,
+         resolve: Resolve,
+         scope: ScopeKind,
+-    ) -> Result<Arc<DSO>> {
++    ) -> Result<(Arc<DSO>, Vec<Arc<DSO>>)> {
+         let resolve = if cfg!(target_arch = "x86_64") {
+             resolve
+         } else {
+@@ -789,19 +791,18 @@ impl Linker {
+             obj.relocate(objects_data[i].as_deref(), resolve).unwrap();
+         }
+ 
+-        for obj in new_objects.into_iter() {
++        for obj in &new_objects {
+             // SAFETY: `obj` and its dependencies have been successfuly loaded.
+             unsafe {
+                 obj.mark_ready();
+             }
+-            self.run_init(&obj);
+-            self.register_object(obj);
++            self.register_object(obj.clone());
+         }
+ 
+         _r_debug.lock().state = RTLDState::RtConsistent;
+         _dl_debug_state();
+ 
+-        Ok(loaded_dso)
++        Ok((loaded_dso, new_objects))
+     }
+ 
+     fn register_object(&mut self, obj: Arc<DSO>) {
+@@ -1077,7 +1078,7 @@ impl Linker {
+         Ok(file)
+     }
+ 
+-    fn run_init(&self, obj: &DSO) {
++    pub fn run_init(obj: &DSO) {
+         use crate::platform::{self, types::c_char};
+ 
+         if let Some((symbol, SymbolBinding::Global)) = obj.get_sym("__relibc_init_environ") {
