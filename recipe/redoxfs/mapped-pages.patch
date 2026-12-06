@@ -1,0 +1,166 @@
+diff --git a/src/mount/redox/resource.rs b/src/mount/redox/resource.rs
+index 54f6f85..e261864 100644
+--- a/src/mount/redox/resource.rs
++++ b/src/mount/redox/resource.rs
+@@ -392,6 +392,21 @@ impl Fmap {
+         })
+     }
+ 
++    /// Reads pages that are mapped already again from the file.
++    pub unsafe fn refresh<D: Disk>(
++        node_ptr: TreePtr<Node>,
++        size: usize,
++        offset: u64,
++        base: *mut u8,
++        tx: &mut Transaction<D>,
++    ) -> Result<()> {
++        let atime = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
++        let buf = unsafe { slice::from_raw_parts_mut(base.add(offset as usize), size) };
++        let count = tx.read_node(node_ptr, offset, buf, atime.as_secs(), atime.subsec_nanos())?;
++        buf[count..].fill(0_u8);
++        Ok(())
++    }
++
+     pub unsafe fn sync<D: Disk>(
+         &mut self,
+         node_ptr: TreePtr<Node>,
+@@ -400,7 +415,10 @@ impl Fmap {
+         size: usize,
+         tx: &mut Transaction<D>,
+     ) -> Result<()> {
+-        if self.flags & PROT_WRITE == PROT_WRITE {
++        // Only what a shared mapping may have written goes back to the file. A private mapping is the
++        // program's own copy; its pages here were never changed, and writing them back (every library
++        // mapped by a program was, when the program ended) could only put older bytes over newer ones.
++        if self.flags.contains(PROT_WRITE | syscall::MAP_SHARED) {
+             let mtime = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+             tx.write_node(
+                 node_ptr,
+@@ -414,6 +432,22 @@ impl Fmap {
+     }
+ }
+ 
++/// Lets go of the pages kept for a file that nobody has open or mapped any more.
++///
++/// They used to stay, as a cache for the next reader, under the file's number. A file's number is where
++/// its node is on the disk, and once the file is deleted the next file made can be given the same one:
++/// that file was then read, and mapped, as the bytes of the deleted one, and a mapping that could be
++/// written put those bytes into it on the disk.
++pub fn forget_pages(fmaps: &mut Fmaps, id: u32) {
++    if let Some(info) = fmaps.remove(&id) {
++        if !info.base.is_null() {
++            if let Err(e) = unsafe { libredox::call::munmap(info.base as *mut _, info.size) } {
++                log::error!("Munmap error {e}");
++            }
++        }
++    }
++}
++
+ pub struct FileResource {
+     path: String,
+     parent_ptr_opt: Option<TreePtr<Node>>,
+@@ -524,14 +558,18 @@ impl<D: Disk> Resource<D> for FileResource {
+                 }
+ 
+                 if cacheable && next_offset >= requested_end {
++                    // The mapped ranges are whole pages: what lies between the end of the file and
++                    // the end of its last page is not the file's.
++                    let node_size = tx.read_tree(self.node_ptr)?.data().size();
++                    let len = node_size.saturating_sub(offset).min(buf.len() as u64) as usize;
+                     unsafe {
+                         core::ptr::copy_nonoverlapping(
+                             fmap_info.base.add(offset as usize),
+                             buf.as_mut_ptr(),
+-                            buf.len(),
++                            len,
+                         );
+                     }
+-                    return Ok(buf.len());
++                    return Ok(len);
+                 }
+             }
+         }
+@@ -653,13 +691,28 @@ impl<D: Disk> Resource<D> for FileResource {
+             //dbg!(&range);
+             let range_size = range.end - range.start;
+             if let Some(mut fmap) = v_opt {
++                if fmap.version != fmap_info.version && fmap.rc == 0 {
++                    // The file was written to since these pages were read: they are not what the
++                    // file holds now, and used to be handed out as if they were. (Pages that are
++                    // mapped at this moment are left as they are: they may hold what a program
++                    // wrote through its mapping and has not been written to the file yet.)
++                    unsafe {
++                        Fmap::refresh(
++                            self.node_ptr,
++                            range_size as usize,
++                            range.start,
++                            fmap_info.base,
++                            tx,
++                        )?;
++                    }
++                }
+                 fmap.rc += 1;
+                 fmap.flags |= flags;
+                 fmap.version = fmap_info.version;
+                 //FIXME: Use result?
+                 let _ = fmap_info.ranges.insert(range.start, range_size, fmap);
+             } else {
+-                let map = unsafe {
++                let mut map = unsafe {
+                     Fmap::new(
+                         self.node_ptr,
+                         flags,
+@@ -669,6 +722,7 @@ impl<D: Disk> Resource<D> for FileResource {
+                         tx,
+                     )?
+                 };
++                map.version = fmap_info.version;
+                 //FIXME: Use result?
+                 //TODO: Save aligned size for unmap
+                 let _ = fmap_info.ranges.insert(range.start, range_size, map);
+@@ -721,16 +775,7 @@ impl<D: Disk> Resource<D> for FileResource {
+             // Notify filesystem of close
+             tx.on_close_node(self.node_ptr)?;
+ 
+-            // if this fmap version is outdated it's no use
+-            if fmap_info.stale() {
+-                let fmap = fmaps
+-                    .remove(&self.node_ptr.id())
+-                    .expect("fmap_info must exist");
+-
+-                if let Err(e) = unsafe { libredox::call::munmap(fmap.base as *mut _, fmap.size) } {
+-                    log::error!("Munmap error {e}");
+-                }
+-            }
++            forget_pages(fmaps, self.node_ptr.id());
+         }
+ 
+         Ok(())
+diff --git a/src/mount/redox/scheme.rs b/src/mount/redox/scheme.rs
+index f23cd82..68d4da0 100644
+--- a/src/mount/redox/scheme.rs
++++ b/src/mount/redox/scheme.rs
+@@ -1095,6 +1095,10 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
+     fn ftruncate(&mut self, id: usize, len: u64, _ctx: &CallerCtx) -> Result<()> {
+         // println!("Ftruncate {}, {}", id, len);
+         let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
++        // Like a write, this changes what the file holds: pages read before it are out of date.
++        if let Some(fmap_info) = self.fmap.get_mut(&file.node_ptr().id()) {
++            fmap_info.version += 1;
++        }
+         self.fs.tx(|tx| file.truncate(len, tx))
+     }
+ 
+@@ -1166,10 +1170,8 @@ impl<'sock, D: Disk> SchemeSync for FileScheme<'sock, D> {
+                 log::error!("failed to close node {}: {}", node_ptr.id(), err);
+             }
+ 
+-            /*TODO: leaks memory, but why?
+-            // Remove from fmap list
+-            self.fmap.remove(&node_ptr.id());
+-            */
++            // Nothing is kept of a file that nobody uses (see `forget_pages`).
++            super::resource::forget_pages(&mut self.fmap, node_ptr.id());
+         }
+     }
+ 
