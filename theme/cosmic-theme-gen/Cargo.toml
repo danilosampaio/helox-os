@@ -1,0 +1,12 @@
+[package]
+name = "cosmic-theme-gen"
+version = "0.1.0"
+edition = "2024"
+
+# The revision of libcosmic that Redox's cosmic-files and cosmic-term are built with (their Cargo.lock):
+# the theme files have to be in the form that revision reads.
+[dependencies]
+cosmic-theme = { git = "https://github.com/pop-os/libcosmic.git", rev = "dd108aa99d7306110eef06da43eafc109e1ab151" }
+cosmic-config = { git = "https://github.com/pop-os/libcosmic.git", rev = "dd108aa99d7306110eef06da43eafc109e1ab151", default-features = false }
+
+[workspace]
