@@ -1,0 +1,16 @@
+[package]
+description = "Runs one Wayland program (Firefox) in a window of Orbital"
+
+# The source is the lab's wayland/ folder, copied to source/ here by build-image.sh.
+
+# Written out for the same reason as in the bridge's recipe: this way cargo fetches the versions
+# Cargo.lock names, whatever the build's mode.
+[build]
+template = "custom"
+dependencies = [
+    "libxkbcommon",
+]
+script = """
+DYNAMIC_INIT
+COOKBOOK_CARGO_PATH=. cookbook_cargo
+"""
