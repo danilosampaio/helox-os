@@ -1,4 +1,4 @@
-//! One connection of the desktop: its requests, the answers, and what its terminals print.
+//! One connection of the desktop: its requests and the answers.
 //!
 //! The desktop reaches the bridge in one of two ways. A page in an ordinary browser, as when the shell is
 //! worked on, opens a WebSocket. On Redox the engine notices late what arrives on a socket it reads
@@ -6,12 +6,11 @@
 //! used in one direction only (on Redox a read that waits holds back every write to the same socket), and
 //! passes lines of JSON between them and the page.
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{env, process, thread};
@@ -20,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tungstenite::{Message, WebSocket};
 
-use crate::{auth, files, pty, system};
+use crate::{auth, system};
 
 #[derive(Deserialize)]
 struct Request {
@@ -30,11 +29,9 @@ struct Request {
     params: Value,
 }
 
-/// What the connection's thread, which alone writes to the desktop, is handed by the others.
+/// What the thread that answers the window program, which alone writes to it, is handed by the thread that
+/// reads its requests.
 pub enum Outgoing {
-    /// Output of a terminal: four bytes with its number, then what it printed.
-    Output(Vec<u8>),
-    Exited(u32),
     /// A request that arrived as a line, on the connection kept for those.
     Asked(String),
     /// The connection the requests came on has ended.
@@ -74,11 +71,6 @@ impl Write for Replayed {
     }
 }
 
-struct OpenTerminal {
-    master: File,
-    child: std::process::Child,
-}
-
 fn bad(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.to_string())
 }
@@ -87,17 +79,13 @@ fn text<'a>(params: &'a Value, name: &str) -> io::Result<&'a str> {
     params.get(name).and_then(Value::as_str).ok_or_else(|| bad(&format!("missing the text parameter \"{name}\"")))
 }
 
-fn number(params: &Value, name: &str) -> io::Result<u64> {
-    params.get(name).and_then(Value::as_u64).ok_or_else(|| bad(&format!("missing the number parameter \"{name}\"")))
-}
-
-/// How long the connection waits for its terminals before it looks at the socket again.
+/// How long the connection waits before it looks at the socket again.
 const TURN: Duration = Duration::from_millis(10);
 /// How often the desktop is sent an empty message. The engine on Redox notices what has arrived on a
 /// socket late, or not until something else happens on it. Measured there with thirty questions asked one
 /// after another: without this beat one answer in three took two seconds or more to be seen, with it none
 /// took more than a sixteenth of a second. It is not a cure: an app's first questions can still take two
-/// seconds. A message shorter than a terminal's number is one of these, and the desktop drops it.
+/// seconds. It is the only message that is not text, and the desktop drops it.
 const BEAT: Duration = Duration::from_millis(20);
 
 /// The line to whoever started the session, who is root: what the desktop asks and the bridge, as the
@@ -152,7 +140,7 @@ const SETTINGS: [(&str, &str); 3] = [("keymap", "/etc/webdesk/keymap"), ("timezo
 
 /// What the bridge is there for.
 pub enum Mode {
-    /// The desktop of someone signed in: files, terminals, and requests about the session itself (sign out,
+    /// The desktop of someone signed in: the system, and requests about the session itself (sign out,
     /// shut down, restart), which the bridge cannot carry out and writes, one word a line, on `control`
     /// for whoever started the session.
     Session { control: Option<Mutex<Control>> },
@@ -192,15 +180,13 @@ pub fn arrive(mut stream: TcpStream, token: &str, mode: &Mode, lines: &Lines) {
     }
 }
 
-/// The window program's first connection: answers and what the terminals print go out on it, a line each.
-/// The requests arrive from `take_lines`, which reads the other connection.
+/// The window program's first connection: answers go out on it, a line each. The requests arrive from
+/// `take_lines`, which reads the other connection.
 fn answer_lines(mut out: TcpStream, mode: &Mode, lines: &Lines) {
     let (to_desk, from_all) = mpsc::channel::<Outgoing>();
     if let Ok(mut current) = lines.lock() {
-        *current = Some(to_desk.clone());
+        *current = Some(to_desk);
     }
-    let mut terminals: HashMap<u32, OpenTerminal> = HashMap::new();
-    let mut next_terminal = 1u32;
     let mut settled: Option<String> = None;
 
     for arrived in &from_all {
@@ -212,20 +198,12 @@ fn answer_lines(mut out: TcpStream, mode: &Mode, lines: &Lines) {
                 };
                 let outcome = match mode {
                     Mode::Greeter => greet(&request, &mut settled),
-                    Mode::Session { control } => handle(&request, control.as_ref(), &mut terminals, &mut next_terminal, &to_desk),
+                    Mode::Session { control } => handle(&request, control.as_ref()),
                 };
                 match outcome {
                     Ok(result) => json!({ "id": request.id, "result": result }),
                     Err(error) => json!({ "id": request.id, "error": { "code": code_of(&error), "message": error.to_string() } }),
                 }
-            }
-            Outgoing::Output(frame) => {
-                let id = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]);
-                json!({ "event": "pty.data", "pty": id, "data": base64(&frame[4..]) })
-            }
-            Outgoing::Exited(id) => {
-                let code = terminals.remove(&id).and_then(|mut t| t.child.wait().ok()).and_then(|status| status.code());
-                json!({ "event": "pty.exit", "pty": id, "code": code })
             }
             Outgoing::Gone => break,
         };
@@ -238,11 +216,6 @@ fn answer_lines(mut out: TcpStream, mode: &Mode, lines: &Lines) {
             println!("{word}");
             process::exit(0);
         }
-    }
-    // The desktop went away: its terminals go with it.
-    for (_, mut terminal) in terminals {
-        pty::hang_up(&terminal.child);
-        let _ = terminal.child.wait();
     }
 }
 
@@ -267,19 +240,6 @@ fn take_lines(stream: TcpStream, lines: &Lines) {
     let _ = to_desk.send(Outgoing::Gone);
 }
 
-/// Bytes as base64 text, for what a terminal printed to travel inside a line of JSON.
-pub fn base64(bytes: &[u8]) -> String {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for group in bytes.chunks(3) {
-        let bits = u32::from(group[0]) << 16 | u32::from(*group.get(1).unwrap_or(&0)) << 8 | u32::from(*group.get(2).unwrap_or(&0));
-        for (place, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            text.push(if place <= group.len() { LETTERS[(bits >> shift & 63) as usize] as char } else { '=' });
-        }
-    }
-    text
-}
-
 fn serve(stream: Replayed, token: &str, mode: &Mode) {
     let peer = stream.stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let mut socket = match tungstenite::accept(stream) {
@@ -291,14 +251,11 @@ fn serve(stream: Replayed, token: &str, mode: &Mode) {
     };
     // From here on the socket never makes this thread wait: on Redox a read that waits holds back every
     // write to the same socket, even from another thread, and a read cannot be told to give up after a
-    // while. So the thread takes what has arrived, waits a moment for its terminals instead, and repeats.
+    // while. So the thread takes what has arrived, waits a moment, and repeats.
     if !never_wait(&socket.get_ref().stream) {
         return;
     }
 
-    let (to_socket, from_terminals) = mpsc::channel::<Outgoing>();
-    let mut terminals: HashMap<u32, OpenTerminal> = HashMap::new();
-    let mut next_terminal = 1u32;
     let mut authorized = false;
     // What the sign-in screen settled, once it has: the bridge says it and ends.
     let mut settled: Option<String> = None;
@@ -325,7 +282,7 @@ fn serve(stream: Replayed, token: &str, mode: &Mode) {
                     } else {
                         match mode {
                             Mode::Greeter => greet(&request, &mut settled),
-                            Mode::Session { control } => handle(&request, control.as_ref(), &mut terminals, &mut next_terminal, &to_socket),
+                            Mode::Session { control } => handle(&request, control.as_ref()),
                         }
                     };
                     let reply = match outcome {
@@ -349,42 +306,17 @@ fn serve(stream: Replayed, token: &str, mode: &Mode) {
                 Err(_) => break 'connection,
             }
         }
-        // What the terminals printed meanwhile, or print within a moment.
         if authorized && last_beat.elapsed() >= BEAT {
             last_beat = Instant::now();
             if !went(socket.send(Message::binary(Vec::new()))) {
                 break;
             }
         }
-        let mut next = match from_terminals.recv_timeout(TURN) {
-            Ok(outgoing) => Some(outgoing),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => break,
-        };
-        while let Some(outgoing) = next {
-            let sent = match outgoing {
-                Outgoing::Output(frame) => socket.send(Message::binary(frame)),
-                Outgoing::Exited(id) => {
-                    let code = terminals.remove(&id).and_then(|mut t| t.child.wait().ok()).and_then(|status| status.code());
-                    socket.send(Message::text(json!({ "event": "pty.exit", "pty": id, "code": code }).to_string()))
-                }
-                // Those two are of the other way of connecting.
-                Outgoing::Asked(_) | Outgoing::Gone => Ok(()),
-            };
-            if !went(sent) {
-                break 'connection;
-            }
-            next = from_terminals.try_recv().ok();
-        }
+        thread::sleep(TURN);
         // What the socket could not take at once goes out as it makes room.
         if !went(socket.flush()) {
             break;
         }
-    }
-    // The desktop went away: its terminals go with it.
-    for (_, mut terminal) in terminals {
-        pty::hang_up(&terminal.child);
-        let _ = terminal.child.wait();
     }
 }
 
@@ -416,7 +348,6 @@ fn code_of(error: &io::Error) -> &'static str {
         io::ErrorKind::NotFound => "not_found",
         io::ErrorKind::PermissionDenied => "denied",
         io::ErrorKind::AlreadyExists => "exists",
-        io::ErrorKind::DirectoryNotEmpty => "not_empty",
         io::ErrorKind::InvalidInput => "invalid",
         io::ErrorKind::Unsupported => "unsupported",
         _ => "failed",
@@ -450,18 +381,25 @@ fn root(control: Option<&Mutex<Control>>) -> io::Result<std::sync::MutexGuard<'_
     control.lock().map_err(|_| io::Error::other("the control channel is broken"))
 }
 
-fn handle(
-    request: &Request,
-    control: Option<&Mutex<Control>>,
-    terminals: &mut HashMap<u32, OpenTerminal>,
-    next_terminal: &mut u32,
-    to_socket: &Sender<Outgoing>,
-) -> io::Result<Value> {
+fn handle(request: &Request, control: Option<&Mutex<Control>>) -> io::Result<Value> {
     let params = &request.params;
     match request.method.as_str() {
         "session.logout" | "session.shutdown" | "session.reboot" => {
             root(control)?.tell(&request.method["session.".len()..])?;
             Ok(Value::Null)
+        }
+        // An app that is a program of its own (the file manager, the terminal, the text editor): the
+        // session's script starts it, and knows which names there are.
+        "app.start" => {
+            let name = text(params, "name")?;
+            if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_lowercase()) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "no such app"));
+            }
+            if root(control)?.ask(&format!("start {name}"))? {
+                Ok(Value::Null)
+            } else {
+                Err(io::Error::new(io::ErrorKind::NotFound, "no such app"))
+            }
         }
         // Whether this is the password of whoever is signed in: what unlocks a locked screen.
         "session.check" => {
@@ -579,63 +517,6 @@ fn handle(
         }
         "sys.stats" => system::stats(params.get("processes").and_then(Value::as_bool).unwrap_or(true)),
         "net.status" => system::network(),
-        "fs.list" => files::list(text(params, "path")?),
-        "fs.bytes" => files::bytes(text(params, "path")?),
-        "fs.read" => files::read(text(params, "path")?),
-        "fs.write" => files::write(text(params, "path")?, text(params, "text")?),
-        "fs.mkdir" => files::make_dir(text(params, "path")?),
-        "fs.rename" => files::rename(text(params, "from")?, text(params, "to")?),
-        "fs.copy" => files::copy(text(params, "from")?, text(params, "to")?),
-        "fs.remove" => files::remove(text(params, "path")?, params.get("all").and_then(Value::as_bool).unwrap_or(false)),
-        "pty.open" => {
-            let cols = number(params, "cols")?.clamp(2, 500) as u16;
-            let rows = number(params, "rows")?.clamp(2, 300) as u16;
-            let terminal = pty::open(cols, rows)?;
-            let id = *next_terminal;
-            *next_terminal += 1;
-            let mut reader = terminal.master.try_clone()?;
-            let to_socket = to_socket.clone();
-            thread::spawn(move || {
-                let mut buffer = [0u8; 16 * 1024];
-                loop {
-                    match reader.read(&mut buffer) {
-                        // The far side closed: the shell ended.
-                        Ok(0) | Err(_) => break,
-                        Ok(count) => {
-                            let mut frame = Vec::with_capacity(4 + count);
-                            frame.extend_from_slice(&id.to_be_bytes());
-                            frame.extend_from_slice(&buffer[..count]);
-                            if to_socket.send(Outgoing::Output(frame)).is_err() {
-                                return;
-                            }
-                        }
-                    }
-                }
-                let _ = to_socket.send(Outgoing::Exited(id));
-            });
-            terminals.insert(id, OpenTerminal { master: terminal.master, child: terminal.child });
-            Ok(json!({ "pty": id }))
-        }
-        "pty.write" => {
-            let terminal = terminal_of(terminals, params)?;
-            terminal.master.write_all(text(params, "data")?.as_bytes())?;
-            Ok(Value::Null)
-        }
-        "pty.resize" => {
-            let cols = number(params, "cols")?.clamp(2, 500) as u16;
-            let rows = number(params, "rows")?.clamp(2, 300) as u16;
-            pty::resize(&terminal_of(terminals, params)?.master, cols, rows)?;
-            Ok(Value::Null)
-        }
-        "pty.close" => {
-            pty::hang_up(&terminal_of(terminals, params)?.child);
-            Ok(Value::Null)
-        }
         _ => Err(io::Error::new(io::ErrorKind::Unsupported, "unknown method")),
     }
-}
-
-fn terminal_of<'a>(terminals: &'a mut HashMap<u32, OpenTerminal>, params: &Value) -> io::Result<&'a mut OpenTerminal> {
-    let id = number(params, "pty")? as u32;
-    terminals.get_mut(&id).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such terminal"))
 }

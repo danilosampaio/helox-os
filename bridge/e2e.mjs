@@ -1,15 +1,15 @@
-// end-to-end check of the bridge on the host: token, files, a terminal that speaks first, hang-up, session requests.
+// end-to-end check of the bridge on the host: token, the figures of the machine, session requests.
 // Run it with the bridge started as: webdesk-bridge --token dev --listen 127.0.0.1:7899 --control-fd 3 3> FILE
 // and CONTROL=FILE in this script's environment. With LINES=1 it checks, against the same bridge, the two
 // connections of lines the desktop's window program uses on Redox. With GREETER=1 it checks the sign-in mode instead, against
 // a bridge started as: WEBDESK_GREETER_TRY=user:secret webdesk-bridge --greeter --token dev --listen 127.0.0.1:7899
 // With ROOT=path/to/webdesk-bridge it starts the bridge itself and plays the session's root script to it.
 const url = "ws://127.0.0.1:7899";
-const open = () => new Promise((res, rej) => { const ws = new WebSocket(url); ws.binaryType = "arraybuffer"; ws.onopen = () => res(ws); ws.onerror = rej; });
-const rpc = (ws) => { let id = 0; const waiting = new Map(); const out = []; const events = [];
-  ws.onmessage = (m) => { if (typeof m.data !== "string") { out.push(Buffer.from(m.data).subarray(4).toString()); return; }
-    const b = JSON.parse(m.data); if (b.event) return events.push(b); waiting.get(b.id)?.(b); };
-  return { out, events, call: (method, params = {}) => new Promise((res) => { waiting.set(++id, res); ws.send(JSON.stringify({ id, method, params })); }) }; };
+const open = () => new Promise((res, rej) => { const ws = new WebSocket(url); ws.onopen = () => res(ws); ws.onerror = rej; });
+const rpc = (ws) => { let id = 0; const waiting = new Map();
+  // what is not text is the bridge's beat, with nothing in it
+  ws.onmessage = (m) => { if (typeof m.data !== "string") return; const b = JSON.parse(m.data); waiting.get(b.id)?.(b); };
+  return { call: (method, params = {}) => new Promise((res) => { waiting.set(++id, res); ws.send(JSON.stringify({ id, method, params })); }) }; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const check = (name, ok, extra = "") => { console.log(ok ? "ok  " : "FAIL", name, extra); if (!ok) process.exitCode = 1; };
 
@@ -23,11 +23,6 @@ if (process.env.LINES) {
   const ask = (id, method, params = {}) => up.write(JSON.stringify({ id, method, params }) + "\n");
   ask(1, "sys.info"); await sleep(300);
   check("an answer comes back on the other connection", got.find((m) => m.id === 1)?.result?.os === "linux");
-  ask(2, "pty.open", { cols: 80, rows: 24 }); await sleep(1500);
-  const printed = () => got.filter((m) => m.event === "pty.data").map((m) => Buffer.from(m.data, "base64").toString()).join("");
-  check("a terminal's output arrives as text of its bytes", printed().length > 0);
-  ask(3, "pty.write", { pty: got.find((m) => m.id === 2).result.pty, data: "echo linhas-$((6*7))\n" }); await sleep(800);
-  check("and what is typed runs", printed().includes("linhas-42"));
   const bad = net.connect(7899, "127.0.0.1", () => bad.write("webdesk-lines up wrong\n")); let dropped = false; bad.on("close", () => (dropped = true));
   await sleep(400); check("a wrong token is dropped", dropped);
   up.end(); down.end(); await sleep(300);
@@ -66,7 +61,7 @@ if (process.env.GREETER) {
   const ws = await open(); const c = rpc(ws);
   let ended = false; ws.onclose = () => (ended = true);
   await c.call("auth", { token: "dev" });
-  check("the sign-in bridge reaches no files", (await c.call("fs.list", { path: "/" })).error?.code === "unsupported");
+  check("the sign-in bridge does not start apps", (await c.call("app.start", { name: "files" })).error?.code === "unsupported");
   const before = Date.now();
   check("a wrong password is refused", (await c.call("greeter.login", { user: "user", password: "guess" })).error?.code === "denied");
   check("and costs a moment", Date.now() - before >= 900);
@@ -86,46 +81,12 @@ check("sys.info", (await c.call("sys.info")).result?.os === "linux");
 { const stats = (await c.call("sys.stats")).result;
   check("sys.stats tells of the processor, the memory and what runs", stats?.cpu?.total > stats?.cpu?.busy && stats?.cpu?.cores >= 1 && stats?.memory?.total > stats?.memory?.used && stats?.storage?.total > stats?.storage?.used && (await c.call("sys.stats", { processes: false })).result?.processes?.length === 0 && stats?.processes?.length > 0 && stats.processes.every((p) => p.pid > 0 && p.name && p.memory > 0), JSON.stringify(stats?.cpu));
   check("net.status tells the machine's address, or that it has none", "address" in ((await c.call("net.status")).result ?? {})); }
-check("fs.list", Array.isArray((await c.call("fs.list", { path: "/tmp" })).result?.entries ?? (await c.call("fs.list", { path: "/tmp" })).result));
-{ // a folder with a file in it: copied whole, not over something, not into itself; removed whole only when asked
-  const { mkdtempSync, writeFileSync, readFileSync, existsSync } = await import("node:fs");
-  const dir = mkdtempSync("/tmp/webdesk-e2e-");
-  await c.call("fs.mkdir", { path: `${dir}/a` }); await c.call("fs.write", { path: `${dir}/a/note.txt`, text: "olá" });
-  check("fs.copy copies a folder with what is in it", (await c.call("fs.copy", { from: `${dir}/a`, to: `${dir}/b` })).result === null && readFileSync(`${dir}/b/note.txt`, "utf8") === "olá");
-  check("fs.copy does not write over what is there", (await c.call("fs.copy", { from: `${dir}/a`, to: `${dir}/b` })).error?.code === "exists");
-  check("fs.copy refuses a folder into itself", (await c.call("fs.copy", { from: `${dir}/a`, to: `${dir}/a/inside` })).error?.code === "invalid");
-  check("fs.remove refuses a folder with things in it", (await c.call("fs.remove", { path: `${dir}/b` })).error?.code === "not_empty");
-  check("fs.remove with all takes the folder and its contents", (await c.call("fs.remove", { path: `${dir}/b`, all: true })).result === null && !existsSync(`${dir}/b`));
-  writeFileSync(`${dir}/bytes`, Buffer.from([1, 0, 2, 255]));
-  check("fs.bytes gives a file as it is", (await c.call("fs.bytes", { path: `${dir}/bytes` })).result?.base64 === "AQAC/w==");
-  check("fs.read tells text from what is not", (await c.call("fs.read", { path: `${dir}/bytes` })).result?.binary === true && (await c.call("fs.read", { path: `${dir}/a/note.txt` })).result?.binary === false);
-  await c.call("fs.remove", { path: dir, all: true });
-}
-const { pty } = (await c.call("pty.open", { cols: 80, rows: 24 })).result;
-await sleep(1500);
-check("the terminal's prompt arrives with nothing sent", c.out.join("").length > 0, JSON.stringify(c.out.join("").slice(-30)));
-await c.call("pty.write", { pty, data: "echo ponte-$((6*7))\n" }); await sleep(800);
-check("command output", c.out.join("").includes("ponte-42"));
-const big = await c.call("pty.write", { pty, data: "seq 1 20000 | tail -1\n" }); await sleep(1500);
-check("large output passes", c.out.join("").includes("20000"));
-check("the shell has job control", !/no job control/.test(c.out.join("")));
-await c.call("pty.write", { pty, data: "sleep 30\n" }); await sleep(500);
-await c.call("pty.write", { pty, data: "\x03" }); await sleep(500);
-await c.call("pty.write", { pty, data: "echo after-$?\n" }); await sleep(600);
-check("Ctrl+C ends what runs in the terminal", c.out.join("").includes("after-130"), JSON.stringify(c.out.join("").slice(-40)));
-await c.call("pty.write", { pty, data: "exit\n" }); await sleep(800);
-check("exit event", c.events.some((e) => e.event === "pty.exit" && e.pty === pty));
-const second = (await c.call("pty.open", { cols: 80, rows: 24 })).result.pty; await sleep(500);
-await c.call("pty.write", { pty: second, data: "echo $$ > /tmp/webdesk-bridge-test.pid\n" }); await sleep(500);
-ws.close(); await sleep(1000);
+ws.close();
 // what the desktop asks about the session goes, in writing, to whoever started the bridge
 ws = await open(); c = rpc(ws);
 await c.call("auth", { token: "dev" });
 await c.call("session.logout"); await sleep(200);
-const { readFileSync, existsSync } = await import("node:fs");
+const { readFileSync } = await import("node:fs");
 check("sign-out is passed on to whoever started the session", readFileSync(process.env.CONTROL ?? "/dev/null", "utf8") === "logout\n");
 check("the session bridge does not check passwords", (await c.call("greeter.login", { user: "user", password: "secret" })).error?.code === "unsupported");
 ws.close();
-
-const pid = readFileSync("/tmp/webdesk-bridge-test.pid", "utf8").trim();
-check("shell ended when the desktop went away", !existsSync(`/proc/${pid}`), pid);

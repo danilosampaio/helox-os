@@ -1,7 +1,7 @@
 //! The service bridge of the web desktop.
 //!
 //! The desktop is a web page and can do nothing to the system by itself. This program runs beside it and
-//! answers its requests (list a folder, read a file, open a terminal) over a WebSocket on the loopback
+//! answers its requests (read a file, change a setting, sign out) over a WebSocket on the loopback
 //! address. Whoever connects must first present the token the session was started with.
 //!
 //! Started with `--greeter` it serves the sign-in screen instead, as root: it checks a name and a password,
@@ -13,8 +13,6 @@
 
 mod auth;
 mod connection;
-mod files;
-mod pty;
 mod system;
 
 use std::fs::File;

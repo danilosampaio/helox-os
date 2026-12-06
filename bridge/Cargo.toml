@@ -2,7 +2,7 @@
 name = "webdesk-bridge"
 version = "0.1.0"
 edition = "2021"
-description = "Hands the system's services (files, terminals) to the web desktop over a local WebSocket"
+description = "Hands the system's services (settings, the machine's figures, the session) to the web desktop over a local WebSocket"
 license = "MIT"
 
 [dependencies]

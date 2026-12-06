@@ -1,5 +1,5 @@
 [package]
-description = "The service bridge of the web desktop: files and terminals over a local WebSocket"
+description = "The service bridge of the web desktop: settings, the figures of the machine and the session, over a local connection"
 
 # The source is the lab's bridge/ folder, copied to source/ here by build-image.sh.
 
