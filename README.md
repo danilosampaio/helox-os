@@ -483,13 +483,20 @@ and Firefox, which has a section of its own below.
 - **The terminal's shell.** COSMIC Term starts the shell named by `SHELL`, which the session sets to
   `webdesk-shell`: it names the shell's group as the terminal's foreground group and becomes bash. On
   Redox a new pseudo-terminal has no foreground group, and bash, finding itself in the background, gave up
-  job control. Ctrl+C needed a change to Redox as well (`recipe/base/ptyd-foreground-signal.patch`).
+  job control. Ctrl+C needed a change to Redox as well (`recipe/base/ptyd-foreground-signal.patch`). It
+  also names the terminal in `TTY`, where Redox's `sudo`, `su` and `passwd` look for the terminal to ask
+  the password on; without it `sudo` said "a terminal is required to authenticate".
 - **The desktop stays behind.** Its window is marked as a desktop (`GDK_WINDOW_TYPE_HINT_DESKTOP`), which
   our change to GTK's Orbital back end turns into a window Orbital keeps at the back
   (`recipe/gtk3/desktop-window.patch`); Orbital, changed, still gives it the keyboard when it is clicked
-  (`recipe/orbital/1-back-window-focus.patch`). For what the desktop shows over everything (the app list, a
-  menu, the locked screen) the page asks to be in front (`program.front` in `shell/src/program.ts`), and
-  goes back behind when an app is opened.
+  (`recipe/orbital/1-back-window-focus.patch`). For what the desktop shows over everything (the app list,
+  the locked screen) the page asks to be in front (`program.front` in `shell/src/program.ts`), and goes
+  back behind when an app is opened. A menu or a meter's panel of the strip does not bring the desktop in
+  front, which would hide the window in use: the page says where the menu is (`program.over`), and Orbital,
+  changed, draws the desktop over the other windows at that place only and hands it the pointer there
+  (`recipe/orbital/6-desktop-over-windows.patch`). A click on another window closes the menu (the page
+  sees its window lose the keyboard); when the menu or the app list closes otherwise, the window that had
+  the keyboard gets it back.
 - **The strip and the dock stay free.** Orbital, changed, keeps new and maximized windows out of the rows
   named in `/usr/share/ui/orbital.toml` (`work_area_top`, `work_area_bottom`: 36 and 124 pixels;
   `recipe/orbital/2-work-area.patch`).
@@ -713,7 +720,9 @@ patches are applied in the order of their names, which is why some begin with a 
 | `orbital/3-window-list.patch` | Orbital tells which windows there are and takes orders about them: `/scheme/orbital/windows` reads as a line for each window (its number, whether it has the keyboard, whether it is hidden, its title) and takes `focus N`, `hide N` and `close N`. The desktop's strip of tabs is made of this |
 | `orbital/4-desktop-keys.patch` | With `desktop_keys = true` in `orbital.toml`, the desktop's key combinations (Alt+Tab, Alt+F4, Alt+Space, Ctrl+Alt+T, Ctrl+Alt+L, Ctrl+Alt+S) go to the window kept at the back, whichever window has the keyboard, and the window in use does not see them; and a window put in front of all others is given the keyboard |
 | `orbital/5-wheel-under-pointer.patch` | The mouse wheel turns what the pointer is over (and, with the pointer over no window, what has the keyboard). Orbital handed the wheel to the first window in its drawing order, which is the window in use only while no window is marked to stay in front of the others; GTK keeps such a window, never seen, for what is copied, so on Helox no wheel turned anything in any window |
+| `orbital/6-desktop-over-windows.patch` | `over X Y WIDTH HEIGHT ...`, written to the list of windows, names places where the window kept at the back is drawn over every other window and gets the pointer; `over` alone ends it. The desktop uses it for the menus and panels of its strip, so that opening one does not hide the window in use |
 | `gtk3/keyboard-layout.patch` | GTK takes the keyboard layout from `XKB_DEFAULT_LAYOUT` instead of always the American one |
+| `gtk3/pointer-leave.patch` | When the pointer leaves a window for another, the page in it is told a place outside the window. Orbital says only that the pointer left; GTK's back end passed on the last place it had seen, inside the window, and WebKit went on taking the pointer to be there: an icon of the dock stayed lit and raised after the pointer had gone up into a program's window |
 | `kernel/futex-private-key.patch` | A thread that waits since before a fork is woken again: waits on a process's own memory are filed by address space and address, not by the frame, which a fork's copy-on-write changes |
 | `kernel/futex-wake-unmapped.patch` | A wake at an address that is no longer mapped wakes nobody and is no error: the C library does that when a thread ends after whoever joined it has freed its control block, and the error made the thread abort |
 | `kernel/kill-while-blocking.patch` | A thread marked to be killed by another processor while it is going to sleep is not put to sleep, so that a program with several threads finishes ending (see the known problems) |
@@ -736,6 +745,7 @@ patches are applied in the order of their names, which is why some begin with a 
 | `relibc/5-fd-table-lock-order.patch` | The C library keeps the process's table of file descriptors behind two locks that only spin, and `dup2` (and `fcntl` to duplicate) took them in the opposite order of `open`, `close` and `dup`. A thread in each then held the lock the other wanted, for ever, and every thread that touched a file descriptor afterwards span with them: this was Firefox's threads at full speed and its slow start. One order now, and both held to the end |
 | `relibc/6-fork-held-locks.patch` | The process a `fork` makes has one thread, and used to keep for ever whatever lock another thread of its parent held at that instant: the table of file descriptors (the child then span at its first `close`) or the allocator (it then slept at its first allocation; this is the defect the USB driver's patch above works around). `fork` now holds those locks itself while the address space is copied, and the child gives them back first thing. `forktest.c`, threads that open, duplicate and allocate while the main thread forks, never ended before; with this and the patch above, 450 forks in ten seconds and no child lost |
 | `relibc/7-poll-count.patch` | `poll` answers the number of descriptors with something to say, not the number of events (one descriptor can have two), and leaves out an event that names another descriptor than the one asked about in its place |
+| `relibc/8-name-lookup.patch` | Names are looked up at the name server the network gave. The DHCP client leaves that server with the network stack (`/scheme/netcfg/resolv/nameserver`), and the C library read `/etc/net/dns` instead, a file nothing writes: every lookup went to the public server the image is made with. The question is now also asked up to three times in the seven seconds it used to wait for one answer, only an answer to that question is taken, and the socket is closed (each lookup left one open, in the program and in the network stack, for as long as the program ran). `dnstest.c`: 48 names from one thread, 15 to 30 unanswered before on this network; none after |
 
 `build-image.sh` pins each package to its `rev`, applies every `*.patch` of its folder in the order of
 their names, and throws the fetched source away when either changes. A new folder with a `rev` file is
@@ -770,10 +780,11 @@ downloaded again. Three things stand against that:
   package with the day it was built, the commit of Redox's recipes it came from, its hash and size, and
   the hashes of the cross compiler's archives. A change in it after a build means the server had newer
   packages, and says which.
-- **A kept copy of the files themselves**, outside the repository (they are binaries, 800 MB): the 137
+- **A kept copy of the files themselves**, outside the repository (they are binaries, 900 MB): the 135
   packages as downloaded and the three archives of the cross compiler, in one tar. It is kept beside the
   repository where the image is built (`../helox-os-packages/`) and attached to a release of the
-  repository on GitHub named for its day, `packages-2026-12-03` for the images of that day. With the list
+  repository on GitHub named for its day: `packages-2026-12-06` for the images of that day, the first
+  with Firefox (`packages-2026-12-03` before it). With the list
   alone the same image could still be made, by compiling every package from Redox's sources at the commits
   the list names: hours of it, WebKit alone two to four by estimate.
 - **A pinned build**, `PINNED=1 ./build-image.sh`, which takes nothing newer from the server than what is
@@ -788,6 +799,16 @@ commit the new list and keep a new copy:
 ```bash
 cd redox && { find recipes -path '*/target/x86_64-unknown-redox/source*' \( -name '*.pkgar' -o -name '*.toml' \) ! -name source_info.toml; \
   ls prefix/x86_64-unknown-redox/*.tar.gz; } | tar -cf ../../helox-os-packages/helox-prebuilt-$(date +%F).tar -T -
+```
+
+To add one prebuilt package and leave the others as they are (how Firefox came in): a pinned build
+fetches nothing, so put the package where the build looks for it, by hand, then build pinned and keep a
+new copy as above.
+
+```bash
+cd redox/recipes/wip/web/firefox && mkdir -p target/x86_64-unknown-redox && cd target/x86_64-unknown-redox
+curl -O https://static.redox-os.org/pkg/x86_64-unknown-redox/firefox.pkgar && mv firefox.pkgar source.pkgar
+curl -O https://static.redox-os.org/pkg/x86_64-unknown-redox/firefox.toml && mv firefox.toml source.toml
 ```
 
 ## Known problems
@@ -806,8 +827,11 @@ cd redox && { find recipes -path '*/target/x86_64-unknown-redox/source*' \( -nam
 - The wireless network: an address, once given, is never asked for again (a lease that runs out is not
   renewed), and it stays after another network is chosen, until a restart; a card that stops answering
   is noticed only when something is sent; on the 2.4 GHz band one run lost 4 pings of 40.
-- Names are often not resolved at the first try (`curl: Could not resolve host`), more often on a real
-  network than in a VM; asking again works.
+- Mended on 2026-12-06: names that were not resolved (`curl: Could not resolve host`, Firefox's "Server
+  Not Found"), about one in eight in a VM and one in two on the network Helox was first tried on. The C
+  library asked the public name server the image is made with (9.9.9.9), whatever server the network
+  gave by DHCP, once, and waited seven seconds; from that network 9.9.9.9 leaves half the questions
+  unanswered, also when asked from Linux. See `relibc/8-name-lookup.patch` in the table.
 - A keyboard or pointer plugged into a USB hub does not work: Redox's hub driver ends at its start
   (`usbhubd`: "Failed to open XhciClientHandle"). Plug them into the machine itself.
 - No Bluetooth: Redox has neither a stack nor a driver for it, so a Bluetooth keyboard or mouse does
