@@ -1,0 +1,216 @@
+diff --git a/src/header/netdb/lookup.rs b/src/header/netdb/lookup.rs
+index 17dbfd86..680c6ce9 100644
+--- a/src/header/netdb/lookup.rs
++++ b/src/header/netdb/lookup.rs
+@@ -14,7 +14,7 @@ use crate::{
+ 
+ use crate::header::{
+     bits_arpainet::htons,
+-    errno::EINVAL,
++    errno::{EINVAL, ETIMEDOUT},
+     netinet_in::{IPPROTO_UDP, in_addr, sockaddr_in},
+     sys_socket::constants::{AF_INET, SOCK_DGRAM},
+     time::{self, timespec},
+@@ -68,6 +68,74 @@ fn cache_insert<K: Ord, V>(map: &mut BTreeMap<K, (V, i64)>, key: K, val: V, ttl:
+     map.insert(key, (val, now.saturating_add(i64::from(ttl))));
+ }
+ 
++/// How long each asking waits for its answer before the question is sent again, in seconds: three
++/// askings in seven seconds, where there used to be one.
++const WAITS: [i64; 3] = [1, 2, 4];
++
++/// Sends a question to the name server and gives back its answer.
++///
++/// The question is asked again when no answer comes (a datagram may be lost, and the first one to a
++/// host often is, while its hardware address is looked up); an answer to another question (a late one
++/// to an earlier asking on a port given out again) is left aside; and the socket is closed, which it
++/// was not: every lookup left one open for the life of the process, and of the network stack, which
++/// goes through every socket it has for every packet.
++fn ask(question: &[u8], transaction_id: u16, dns_addr: u32) -> Result<Vec<u8>, Errno> {
++    let mut dest = [0_u8; size_of::<sockaddr_in>()];
++    *plain::from_mut_bytes(&mut dest).unwrap() = sockaddr_in {
++        sin_family: u16::try_from(AF_INET).expect("AF_INET is positive and below u16::MAX"),
++        sin_port: htons(53),
++        sin_addr: in_addr { s_addr: dns_addr },
++        ..Default::default()
++    };
++
++    let sock = Sys::socket(AF_INET, SOCK_DGRAM, i32::from(IPPROTO_UDP))?;
++    let answer = (|| {
++        Sys::connect(sock, &dest)?;
++        let mut buf = vec![0u8; 65536];
++        let mut last = Errno(ETIMEDOUT);
++        for wait in WAITS {
++            let timeout = sys_select::timeval {
++                tv_sec: wait,
++                tv_usec: 0,
++            };
++            let _ = Sys::setsockopt(
++                sock,
++                sys_socket::constants::SOL_SOCKET,
++                sys_socket::constants::SO_RCVTIMEO,
++                unsafe {
++                    core::slice::from_raw_parts(
++                        (&raw const timeout).cast::<u8>(),
++                        core::mem::size_of::<sys_select::timeval>(),
++                    )
++                },
++            );
++            if let Err(err) = Sys::sendto(sock, question, 0, None) {
++                last = err;
++                continue;
++            }
++            // Until this asking's wait is over: what is not the answer to this question does not end it.
++            let asked = time_monotonic();
++            loop {
++                match Sys::recvfrom(sock, Out::from_mut(&mut buf), 0, None) {
++                    Ok((count, _)) if count >= 2 && buf[..2] == transaction_id.to_be_bytes() => {
++                        buf.truncate(count);
++                        return Ok(buf);
++                    }
++                    Ok(_) if time_monotonic().tv_sec - asked.tv_sec <= wait => {}
++                    Ok(_) => break,
++                    Err(err) => {
++                        last = err;
++                        break;
++                    }
++                }
++            }
++        }
++        Err(last)
++    })();
++    let _ = Sys::close(sock);
++    answer
++}
++
+ pub fn lookup_host(host: &str) -> Result<LookupHost, Errno> {
+     let now = time_monotonic();
+     {
+@@ -127,43 +195,9 @@ fn lookup_host_uncached(host: &str, dns_addr: u32) -> Result<(LookupHost, u32),
+         answers: vec![],
+     };
+ 
+-    let packet_data = packet.compile();
+-
+-    let mut dest = [0_u8; size_of::<sockaddr_in>()];
+-    *plain::from_mut_bytes(&mut dest).unwrap() = sockaddr_in {
+-        sin_family: u16::try_from(AF_INET).expect("AF_INET is positive and below u16::MAX"),
+-        sin_port: htons(53),
+-        sin_addr: in_addr { s_addr: dns_addr },
+-        ..Default::default()
+-    };
+-
+-    let sock = Sys::socket(AF_INET, SOCK_DGRAM, i32::from(IPPROTO_UDP))?;
+-
+-    let timeout = sys_select::timeval {
+-        tv_sec: 7, // TODO: hardcoded, make it configurable?
+-        tv_usec: 0,
+-    };
+-
+-    let _ = Sys::connect(sock, &dest)?;
+-    let _ = Sys::setsockopt(
+-        sock,
+-        sys_socket::constants::SOL_SOCKET,
+-        sys_socket::constants::SO_RCVTIMEO,
+-        unsafe {
+-            core::slice::from_raw_parts(
+-                (&raw const timeout).cast::<u8>(),
+-                core::mem::size_of::<sys_select::timeval>(),
+-            )
+-        },
+-    );
+-
+-    Sys::sendto(sock, &packet_data, 0, None)?;
+-
+-    let mut buf = vec![0u8; 65536];
+-
+-    let (count, _srcaddr_len) = Sys::recvfrom(sock, Out::from_mut(&mut buf), 0, None)?;
++    let buf = ask(&packet.compile(), tid, dns_addr)?;
+ 
+-    let response = Dns::parse(&buf[..count]).map_err(|_| Errno(EINVAL))?;
++    let response = Dns::parse(&buf).map_err(|_| Errno(EINVAL))?;
+     let mut min_ttl = u32::MAX;
+     let addrs: Vec<_> = response
+         .answers
+@@ -253,43 +287,9 @@ fn lookup_addr_uncached(addr: &in_addr, dns_addr: u32) -> Result<(Vec<Vec<u8>>,
+             answers: vec![],
+         };
+ 
+-        let packet_data = packet.compile();
+-
+-        let mut dest_addr = [0_u8; size_of::<sockaddr_in>()];
+-        *plain::from_mut_bytes(&mut dest_addr).unwrap() = sockaddr_in {
+-            sin_family: u16::try_from(AF_INET).expect("AF_INET is positive and below u16::MAX"),
+-            sin_port: htons(53),
+-            sin_addr: in_addr { s_addr: dns_addr },
+-            ..Default::default()
+-        };
+-
+-        let sock = Sys::socket(AF_INET, SOCK_DGRAM, i32::from(IPPROTO_UDP))?;
+-
+-        let timeout = sys_select::timeval {
+-            tv_sec: 7, // TODO: hardcoded, make it configurable?
+-            tv_usec: 0,
+-        };
+-
+-        let _ = Sys::connect(sock, &dest_addr)?;
+-        let _ = Sys::setsockopt(
+-            sock,
+-            sys_socket::constants::SOL_SOCKET,
+-            sys_socket::constants::SO_RCVTIMEO,
+-            unsafe {
+-                core::slice::from_raw_parts(
+-                    (&raw const timeout).cast::<u8>(),
+-                    core::mem::size_of::<sys_select::timeval>(),
+-                )
+-            },
+-        );
+-
+-        let _bytes_sent = Sys::sendto(sock, &packet_data, 0, None)?;
+-
+-        let mut buf = [0u8; 65536];
+-
+-        let (count, _dstaddr_len) = Sys::recvfrom(sock, Out::from_mut(&mut buf), 0, None)?;
++        let buf = ask(&packet.compile(), tid, dns_addr)?;
+ 
+-        match Dns::parse(&buf[..count]) {
++        match Dns::parse(&buf) {
+             Ok(response) => {
+                 let mut min_ttl = u32::MAX;
+                 let names: Vec<_> = response
+diff --git a/src/header/netdb/redox.rs b/src/header/netdb/redox.rs
+index 314dffcd..af4a318e 100644
+--- a/src/header/netdb/redox.rs
++++ b/src/header/netdb/redox.rs
+@@ -6,11 +6,25 @@ use crate::{
+ };
+ use alloc::string::String;
+ 
++/// The name server to ask: the one the network gave with the address (the DHCP client leaves it with
++/// the network stack), and failing that the one written in `/etc/net/dns`.
++///
++/// Only the file used to be read, and nothing ever writes it: every lookup went to the public server
++/// the image is made with, whatever the network said, also on a network from which that server is
++/// reached badly or not at all.
+ pub fn get_dns_server() -> Result<String, Errno> {
+-    let mut string = String::new();
+-    let mut file = File::open(c"/etc/net/dns".into(), fcntl::O_RDONLY)?;
+-    file.read_to_string(&mut string)
+-        .map_err(|_| Errno(errno::EIO).sync())?;
+-
+-    Ok(string)
++    for path in [c"/scheme/netcfg/resolv/nameserver", c"/etc/net/dns"] {
++        let mut string = String::new();
++        let Ok(mut file) = File::open(path.into(), fcntl::O_RDONLY) else {
++            continue;
++        };
++        if file.read_to_string(&mut string).is_err() {
++            continue;
++        }
++        let address = string.trim();
++        if !address.is_empty() && address != "0.0.0.0" {
++            return Ok(String::from(address));
++        }
++    }
++    Err(Errno(errno::EIO).sync())
+ }
