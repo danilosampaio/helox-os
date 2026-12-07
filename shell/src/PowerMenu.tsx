@@ -30,7 +30,7 @@ export function PowerMenu({ prefix, deeds = ["logout", "reboot", "shutdown"], si
   const [armed, setArmed] = useState<Deed | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
-  useVeil(open);
+  useVeil(open, () => setOpen(false));
 
   const choose = (deed: Deed, event: Event) => {
     if (armed !== deed) {
@@ -44,6 +44,7 @@ export function PowerMenu({ prefix, deeds = ["logout", "reboot", "shutdown"], si
 
   return (
     <DropdownMenu.Root
+      open={open}
       onOpenChange={(now) => {
         setOpen(now);
         setArmed(null);

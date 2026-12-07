@@ -1,0 +1,111 @@
+diff --color -ru a/src/scheme.rs b/src/scheme.rs
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -94,6 +94,10 @@
+     hover: Option<WindowId>,
+     /// The desktop: the window last put at the back (see `desktop_keys` in the configuration).
+     desktop: Option<WindowId>,
++    /// Places of the screen where the desktop's window is drawn over every other window and gets
++    /// the pointer, though it is kept at the back: a menu or a panel the desktop has open. Set by
++    /// the desktop (`over`, written to the list of windows).
++    over: Vec<Rect>,
+     order: WindowOrder,
+     windows: BTreeMap<WindowId, Window>,
+     font: orbfont::Font,
+@@ -168,6 +172,7 @@
+             next_id: 1,
+             hover: None,
+             desktop: None,
++            over: Vec::new(),
+             order: WindowOrder::new(),
+             windows: BTreeMap::new(),
+             font,
+@@ -237,6 +242,27 @@
+     /// `focus N` (shown again if it was hidden, and given the keyboard), `hide N`, or `close N`
+     /// (asked of its program, as its close button does).
+     pub fn window_command(&mut self, command: &str) -> Result<()> {
++        // `over X Y WIDTH HEIGHT ...`: the places where the desktop is over the other windows, for as
++        // long as it says so; `over` alone ends it.
++        if let Some(places) = command.strip_prefix("over") {
++            let numbers: Vec<i32> = places
++                .split_whitespace()
++                .map(|number| number.parse().map_err(|_| Error::new(EINVAL)))
++                .collect::<Result<_>>()?;
++            if numbers.len() % 4 != 0 {
++                return Err(Error::new(EINVAL));
++            }
++            let places: Vec<Rect> = numbers
++                .chunks(4)
++                .filter(|place| place[2] > 0 && place[3] > 0)
++                .map(|place| Rect::new(place[0], place[1], place[2] as u32, place[3] as u32))
++                .collect();
++            for place in self.over.iter().chain(&places) {
++                self.compositor.schedule(*place);
++            }
++            self.over = places;
++            return Ok(());
++        }
+         let (verb, id) = command.split_once(' ').ok_or(Error::new(EINVAL))?;
+         let id = WindowId(id.parse().map_err(|_| Error::new(EINVAL))?);
+         if !self.windows.contains_key(&id) {
+@@ -609,6 +635,7 @@
+         self.order.remove_window(id);
+         if self.desktop == Some(id) {
+             self.desktop = None;
++            self.over.clear();
+         }
+ 
+         if let Some(window) = self.windows.remove(&id) {
+@@ -754,6 +781,16 @@
+                 }
+             }
+ 
++            // The desktop's menu or panel, over the windows it would otherwise be behind.
++            if let Some(desktop) = self.desktop.and_then(|id| self.windows.get(&id)) {
++                for place in &self.over {
++                    let place = place.intersection(&rect);
++                    if !place.is_empty() {
++                        desktop.draw(display, &place);
++                    }
++                }
++            }
++
+             if let Some(popup) = &popup {
+                 display
+                     .roi_mut(popup_rect.as_ref().unwrap())
+@@ -1304,6 +1341,17 @@
+         true
+     }
+ 
++    /// The windows from the one in front to the one at the back, as the pointer at this place meets
++    /// them: the desktop first where it is over the others.
++    fn windows_under(&self, x: i32, y: i32) -> Vec<WindowId> {
++        let over = self
++            .desktop
++            .filter(|_| self.over.iter().any(|place| place.contains(x, y)));
++        over.into_iter()
++            .chain(self.order.iter_front_to_back().filter(|&id| Some(id) != over))
++            .collect()
++    }
++
+     fn mouse_event(&mut self, event: MouseEvent) {
+         let mut new_cursor = CursorKind::LeftPtr;
+         let mut new_hover = None;
+@@ -1311,7 +1359,7 @@
+         // Check for focus switch, dragging, and forward mouse events to applications
+         match self.dragging {
+             DragMode::None => {
+-                for id in self.order.iter_front_to_back() {
++                for id in self.windows_under(event.x, event.y) {
+                     if let Some(window) = self.windows.get_mut(&id) {
+                         if window.rect().contains(event.x, event.y) {
+                             if !window.mouse_cursor {
+@@ -1652,7 +1700,7 @@
+     /// Handles first button events from user, returns WindowId that we think it should focus on.
+     /// May mutate self.dragging
+     fn button_event_initiate(&mut self, event: ButtonEvent) -> Option<WindowId> {
+-        for id in self.order.iter_front_to_back() {
++        for id in self.windows_under(self.cursor_x, self.cursor_y) {
+             let Some(window) = self.windows.get_mut(&id) else {
+                 continue;
+             };

@@ -52,25 +52,62 @@ export function App() {
   const running = useMemo(() => new Set([...state.windows.map((win) => win.app.id), ...[...openedApps.values()].map((window) => window.app.id)]), [state.windows, openedApps]);
   // When each window last was the one in use, for Alt+Tab to bring up the one left alone the longest.
   const used = useRef({ at: new Map<string, number>(), tick: 0 });
+  const outsideNow = useRef(outside);
+  outsideNow.current = outside;
   const inUse = behind || !active ? outside.find((win) => win.focused && !win.hidden) : undefined;
   const inUseKey = inUse ? `o${inUse.id}` : !behind && active ? `p${active.id}` : undefined;
   useEffect(() => {
     if (inUseKey) used.current.at.set(inUseKey, ++used.current.tick);
   }, [inUseKey]);
 
-  // In front of every window too for what the desktop shows over everything: the app list, a menu, the lock.
-  const front = choosing || locked || veiled || (!behind && active !== undefined);
+  // In front of every window too for what the desktop shows over everything: the app list, the lock.
+  const front = choosing || locked || (!behind && active !== undefined);
+  // The desktop took the keyboard to show such a thing, or a menu: when that is over, the window that
+  // had the keyboard gets it again.
+  const lastInUse = useRef<number | undefined>(undefined);
+  if (!front && inUse) lastInUse.current = inUse.id;
+  const backToUse = () => {
+    const back = lastInUse.current;
+    if (behind && back !== undefined && outsideNow.current.some((win) => win.id === back && !win.hidden)) program.window(back, "focus");
+  };
   useEffect(() => {
-    if (hasProgram()) program.front(front);
+    if (!hasProgram()) return;
+    program.front(front);
+    if (!front) backToUse();
   }, [front]);
+  // A menu or a panel of the strip does not bring the whole desktop in front, which would hide the
+  // window in use: only where the menu is, the desktop is drawn over the windows. Where that is, is
+  // looked at for as long as it is open, and told once it has stayed the same for a moment (by then
+  // it is drawn too).
+  useEffect(() => {
+    if (!hasProgram() || !veiled) return;
+    let seen = "";
+    let told = "";
+    let frame = 0;
+    const look = () => {
+      const places = [...document.querySelectorAll("[data-radix-popper-content-wrapper] > *")]
+        .map((menu) => menu.getBoundingClientRect())
+        .filter((place) => place.bottom > 0 && place.width > 0)
+        .map((place) => [Math.floor(place.left) - 2, Math.floor(place.top) - 2, Math.ceil(place.width) + 4, Math.ceil(place.height) + 4].join(" "))
+        .join(" ");
+      if (places === seen && places !== told) program.over((told = places));
+      seen = places;
+      frame = requestAnimationFrame(look);
+    };
+    look();
+    return () => {
+      cancelAnimationFrame(frame);
+      program.over("");
+      // Not when it was closed by the person's turning to another window: that one has the keyboard.
+      if (document.hasFocus()) backToUse();
+    };
+  }, [veiled]);
 
   const lock = useCallback(() => {
     setChoosing(false);
     setLocked(true);
   }, []);
 
-  const outsideNow = useRef(outside);
-  outsideNow.current = outside;
   const launch = useCallback((app: AppInfo) => {
     if (app.native) {
       setBehind(true);

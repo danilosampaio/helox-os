@@ -178,9 +178,11 @@ static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu, Gd
  * reads as a line for each, and takes `focus N`, `hide N` or `close N`. The desktop shows them in its
  * strip: it is told of each change (`__webdeskWindows`) and asks with `win N focus|hide|close`.
  *
- * Two more lines: `front 0 0|1` puts the desktop's own window in front of all those or back behind them,
- * and `shot 0 NAME` asks for a picture of the desktop, kept under that name in the Pictures folder of
- * whoever is signed in (`__webdeskShot` is told where it is).
+ * Three more lines: `front 0 0|1` puts the desktop's own window in front of all those or back behind
+ * them; `over 0 PLACES` has Orbital (our change to it, again) draw the desktop over them only at those
+ * places, four numbers each, where a menu of the strip is, and none ends that; and `shot 0 NAME` asks for
+ * a picture of the desktop, kept under that name in the Pictures folder of whoever is signed in
+ * (`__webdeskShot` is told where it is).
  *
  * The page says each as a line of fields parted by tabs, the same way its requests to the bridge travel.
  */
@@ -246,14 +248,18 @@ static gboolean watch_windows(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
-static void ask_orbital(const char *deed, int id) {
-    if (strcmp(deed, "focus") && strcmp(deed, "hide") && strcmp(deed, "close")) return;
+static void tell_orbital(const char *line) {
     int file = open("/scheme/orbital/windows", O_WRONLY);
     if (file < 0) return;
-    char *line = g_strdup_printf("%s %d", deed, id);
     if (write(file, line, strlen(line)) < 0) g_printerr("webdesk-view: Orbital did not take \"%s\"\n", line);
-    g_free(line);
     close(file);
+}
+
+static void ask_orbital(const char *deed, int id) {
+    if (strcmp(deed, "focus") && strcmp(deed, "hide") && strcmp(deed, "close")) return;
+    char *line = g_strdup_printf("%s %d", deed, id);
+    tell_orbital(line);
+    g_free(line);
 }
 
 static void on_page_asked(WebKitUserContentManager *manager, WebKitJavascriptResult *asked, gpointer data) {
@@ -272,6 +278,10 @@ static void on_page_asked(WebKitUserContentManager *manager, WebKitJavascriptRes
            everything (the app list, the locked screen, a menu) would be behind them too: while there is
            such a thing, the page asks to be in front of them all. */
         gtk_window_set_keep_above(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(page))), said[2][0] == '1');
+    } else if (g_str_equal(deed, "over") && count == 3) {
+        char *line = g_strdup_printf("over %s", said[2]);
+        tell_orbital(line);
+        g_free(line);
     } else if (g_str_equal(deed, "app") && count == 5 && id && !g_hash_table_lookup(apps, GINT_TO_POINTER(id))) {
         open_app(id, atoi(said[2]), atoi(said[3]), said[4]);
     } else if (g_str_equal(deed, "win") && count == 3) {
@@ -377,6 +387,14 @@ static void on_web_process_terminated(WebKitWebView *view, WebKitWebProcessTermi
     webkit_web_view_load_uri(view, start_uri);
 }
 
+/* The page is told which windows there are when the list changes. A page that has only now finished
+   loading was not there to be told: the list is forgotten, so that the next look at it tells the page. */
+static void on_page_loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
+    (void)view;
+    (void)data;
+    if (event == WEBKIT_LOAD_FINISHED) g_clear_pointer(&windows_seen, g_free);
+}
+
 /* No browser menu (back, reload, inspect) over the desktop. */
 static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu, GdkEvent *event, WebKitHitTestResult *hit, gpointer data) {
     (void)view;
@@ -428,6 +446,7 @@ int main(int argc, char **argv) {
        there is nothing here but those pages. */
     webkit_settings_set_javascript_can_access_clipboard(webkit_web_view_get_settings(WEBKIT_WEB_VIEW(view)), TRUE);
     g_signal_connect(view, "web-process-terminated", G_CALLBACK(on_web_process_terminated), NULL);
+    g_signal_connect(view, "load-changed", G_CALLBACK(on_page_loaded), NULL);
     g_signal_connect(view, "context-menu", G_CALLBACK(on_context_menu), NULL);
     g_signal_connect(view, "query-tooltip", G_CALLBACK(on_hint), NULL);
     gtk_container_add(GTK_CONTAINER(window), view);

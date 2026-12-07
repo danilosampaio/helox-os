@@ -22,6 +22,9 @@ export const program = {
   window: (id: number, deed: "focus" | "hide" | "close") => tell("win", id, deed),
   /** The desktop in front of the windows of the apps that are programs of their own, or back behind them. */
   front: (is: boolean) => tell("front", 0, is ? 1 : 0),
+  /** Where the desktop is drawn over those windows though it is behind them: a menu of its strip. Each
+   *  place is four numbers (left, top, width, height) of the screen; none ends it. */
+  over: (places: string) => tell("over", 0, places),
   /** A picture of the desktop, kept under this name in the Pictures folder; `__webdeskShot` is told where. */
   shot: (name: string) => tell("shot", 0, name),
 };

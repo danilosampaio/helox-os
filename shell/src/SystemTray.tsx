@@ -12,7 +12,7 @@ import { useVeil } from "./veil";
 /** One meter of the strip: its sign and a small drawing of the measure, and a panel with the rest when chosen. */
 function Meter({ label, Icon, hot, drawing, children }: { label: string; Icon: LucideIcon; hot?: boolean; drawing: ReactNode; children: ReactNode }) {
   const [open, setOpen] = useState(false);
-  useVeil(open);
+  useVeil(open, () => setOpen(false));
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
