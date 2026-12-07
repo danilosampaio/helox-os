@@ -1,0 +1,21 @@
+--- a/gdk/orbital/gdkeventsource.c
++++ b/gdk/orbital/gdkeventsource.c
+@@ -505,10 +505,14 @@
+                       event->crossing.send_event = FALSE;
+                       event->crossing.time = event_time;
+ 
+-                      event->crossing.x = last_mouse_x;
+-                      event->crossing.y = last_mouse_y;
+-                      event->crossing.x_root = item->window->x + last_mouse_x;
+-                      event->crossing.y_root = item->window->y + last_mouse_y;
++                      /* Orbital says that the pointer left, not where it went. The last place it was
++                         seen is inside the window, and whoever reads that from a leave (WebKit does)
++                         goes on believing the pointer is over what it was over: a place outside the
++                         window is given instead. */
++                      event->crossing.x = is_hovered ? last_mouse_x : -1;
++                      event->crossing.y = is_hovered ? last_mouse_y : -1;
++                      event->crossing.x_root = item->window->x + event->crossing.x;
++                      event->crossing.y_root = item->window->y + event->crossing.y;
+ 
+                       event->crossing.mode = GDK_CROSSING_NORMAL;
+                       event->crossing.detail = GDK_NOTIFY_ANCESTOR;
