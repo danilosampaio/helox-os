@@ -1,0 +1,15 @@
+--- a/src/ld_so/linker.rs
++++ b/src/ld_so/linker.rs
+@@ -268,7 +268,11 @@
+                     return Some((sym, binding, obj.clone()));
+                 }
+ 
+-                res = Some((sym, binding, obj.clone()));
++                // Of several weak definitions the first one is the one, as it is of several global
++                // ones: a library that carries a copy of the C library of its own (the prebuilt NSPR
++                // does) must not get its copy of `regcomp` called in place of the C library's, with a
++                // heap of its own that knows nothing of what it is given to free.
++                res.get_or_insert((sym, binding, obj.clone()));
+             }
+ 
+             None

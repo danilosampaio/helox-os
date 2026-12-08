@@ -1,0 +1,21 @@
+--- a/src/platform/redox/mod.rs
++++ b/src/platform/redox/mod.rs
+@@ -384,7 +384,17 @@
+                             len + start,
+                             flock.l_pid
+                         );
+-                        return r.map(|_| 0).map_err(Errno::from);
++                        // A lock that another program holds is refused with EAGAIN (POSIX: that or
++                        // EACCES). The file system says EWOULDBLOCK, which is another number here,
++                        // and a program that knows only the two (SQLite) took the refusal for a
++                        // failure of the disk.
++                        return r.map(|_| 0).map_err(|error| {
++                            Errno(if error.errno == syscall::EWOULDBLOCK {
++                                syscall::EAGAIN
++                            } else {
++                                error.errno
++                            })
++                        });
+                     }
+ 
+                     _ => return Err(Errno(EINVAL)),

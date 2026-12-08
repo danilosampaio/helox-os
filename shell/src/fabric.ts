@@ -56,7 +56,7 @@ export function draw(ctx: CanvasRenderingContext2D, width: number, height: numbe
 
   // The light at the horizon: a wide cyan haze, a warmer core, and the line itself.
   const haze = ctx.createRadialGradient(centre, HORIZON, 0, centre, HORIZON, width * 0.5);
-  haze.addColorStop(0, "rgba(34, 227, 255, 0.34)");
+  haze.addColorStop(0, "rgba(34, 227, 255, 0.2)");
   haze.addColorStop(1, "rgba(34, 227, 255, 0)");
   ctx.save();
   ctx.translate(0, HORIZON);
@@ -65,7 +65,7 @@ export function draw(ctx: CanvasRenderingContext2D, width: number, height: numbe
   ctx.fillStyle = haze;
   ctx.fillRect(0, HORIZON - width, width, 2 * width);
   const core = ctx.createRadialGradient(centre, HORIZON, 0, centre, HORIZON, width * 0.16);
-  core.addColorStop(0, "rgba(255, 120, 220, 0.42)");
+  core.addColorStop(0, "rgba(255, 120, 220, 0.24)");
   core.addColorStop(1, "rgba(255, 120, 220, 0)");
   ctx.fillStyle = core;
   ctx.fillRect(0, HORIZON - width, width, 2 * width);
@@ -89,7 +89,7 @@ export function draw(ctx: CanvasRenderingContext2D, width: number, height: numbe
     depths.forEach((z, j) => (j ? ctx.lineTo(sx(x, z), sy(x, z)) : ctx.moveTo(sx(x, z), sy(x, z))));
   }
   ctx.lineWidth = 1;
-  ctx.strokeStyle = fade(0.55);
+  ctx.strokeStyle = fade(0.36);
   ctx.stroke();
 
   // Lines across, coming toward the viewer.
@@ -101,13 +101,13 @@ export function draw(ctx: CanvasRenderingContext2D, width: number, height: numbe
     }
   }
   ctx.lineWidth = 4;
-  ctx.strokeStyle = fade(0.14);
+  ctx.strokeStyle = fade(0.07);
   ctx.stroke();
   ctx.lineWidth = 1.25;
-  ctx.strokeStyle = fade(0.9);
+  ctx.strokeStyle = fade(0.58);
   ctx.stroke();
 
-  ctx.fillStyle = "rgba(190, 250, 255, 0.9)";
+  ctx.fillStyle = "rgba(190, 250, 255, 0.6)";
   ctx.fillRect(0, HORIZON - 0.5, width, 1);
 
   // The pool of light each floater throws on the cloth under it.
@@ -116,7 +116,7 @@ export function draw(ctx: CanvasRenderingContext2D, width: number, height: numbe
     const y = sy(x, DOCK_DEPTH);
     const radius = 44 + 14 * f.weight;
     const pool = ctx.createRadialGradient(f.x, y, 0, f.x, y, radius);
-    pool.addColorStop(0, `rgba(34, 227, 255, ${0.34 + 0.3 * f.weight})`);
+    pool.addColorStop(0, `rgba(34, 227, 255, ${0.2 + 0.22 * f.weight})`);
     pool.addColorStop(1, "rgba(34, 227, 255, 0)");
     ctx.save();
     ctx.translate(0, y);

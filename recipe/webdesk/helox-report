@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Says how the machine stands: its network above all, with a lookup and a download tried, then what is
+# running. From init, as root, it says it on the console shortly after the system starts, once more a
+# few minutes later and then every five minutes; helox-logs keeps the console on the stick the system was started from, which is
+# how a start on a machine without a serial line is looked into afterwards. `helox-report now` says it
+# once, at once, to whoever asks.
+
+report() {
+    echo "======== helox-report: $1 ========"
+    date -u
+    uname -a
+    echo "processors: $(grep -c '^cpu[0-9]' /scheme/sys/stat 2>/dev/null)"
+    free
+
+    echo "-- network"
+    router=""
+    for iface in eth0 wlan0; do
+        at="/scheme/netcfg/ifaces/$iface"
+        mac="$(tr -d '\n' < "$at/mac" 2>/dev/null)"
+        [[ "$mac" == *-*-* ]] || continue
+        echo "$iface: mac $mac, address $(tr '\n' ' ' < "$at/addr/list")"
+    done
+    while read -r line; do
+        echo "route: $line"
+        [[ "$line" == "default via "* ]] && router="${line#default via }" && router="${router%% *}"
+    done < /scheme/netcfg/route/list
+    echo "name server: of the network $(tr '\n' ' ' < /scheme/netcfg/resolv/nameserver 2>/dev/null), for programs $(tr '\n' ' ' < /etc/net/dns 2>/dev/null)"
+    if [ -r /scheme/wifi/status ]; then
+        echo "wireless: $(tr '\n' ' ' < /scheme/wifi/status)"
+    fi
+    echo "network adapters: $(ls /scheme 2>/dev/null | grep '^network\.' | tr '\n' ' ')"
+
+    if [ -n "$router" ]; then
+        echo "-- the router, $router"
+        ping -c 5 "$router" 2>&1 | grep -v '^PING'
+        echo "-- an address beyond it, 1.1.1.1"
+        ping -c 5 1.1.1.1 2>&1 | grep -v '^PING'
+        echo "-- a name looked up and two files fetched"
+        for file in repo.toml nano.pkgar; do
+            # curl's own word on a failure comes on its error output; the line with the times comes
+            # either way.
+            curl -sS -o /dev/null -m 25 -w "$file: answer %{http_code}, lookup %{time_namelookup}s, connected %{time_connect}s, secured %{time_appconnect}s, done %{time_total}s, %{size_download} bytes, %{speed_download} bytes/s\n" \
+                "https://static.redox-os.org/pkg/x86_64-unknown-redox/$file" 2>&1 | grep -v 'setsockopt'
+        done
+    else
+        echo "-- no route out: nothing fetched"
+    fi
+
+    # Whole lines at a time: a line without its end, from a command that then ends, never reaches the
+    # console.
+    echo "-- interrupts that came"
+    echo "$(grep -v ': 0$' /scheme/sys/irq 2>&1 | tr '\n' ' ')"
+    echo "-- disks and other schemes"
+    echo "$(ls /scheme 2>&1 | tr '\n' ' ')"
+    echo "-- processes"
+    ps
+    # What each of them is in the middle of asking the kernel for: a program that stands still shows here.
+    echo "-- what each is waiting in"
+    cat /scheme/sys/syscall 2>&1
+    echo "======== helox-report: end ========"
+}
+
+if [ "$1" = now ]; then
+    report "asked for"
+    exit
+fi
+sleep 20
+report "20 seconds after the start"
+sleep 160
+report "3 minutes after the start"
+minutes=3
+while sleep 300; do
+    minutes=$((minutes + 5))
+    report "$minutes minutes after the start"
+done

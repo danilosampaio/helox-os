@@ -1,0 +1,125 @@
+--- a/netstack/src/scheme/mod.rs
++++ b/netstack/src/scheme/mod.rs
+@@ -73,6 +73,8 @@
+     pub const SOCKET_BUFFER_SIZE: usize = 128; //packets
+     pub const MIN_CHECK_TIMEOUT: Duration = Duration::from_millis(10);
+     pub const MAX_CHECK_TIMEOUT: Duration = Duration::from_millis(500);
++    /// How much sooner than asked the clock may wake the stack.
++    const CLOCK_SLACK: ::std::time::Duration = ::std::time::Duration::from_millis(3);
+ 
+     #[expect(clippy::too_many_arguments, reason = "all needed")]
+     pub fn new(
+@@ -172,39 +174,63 @@
+     }
+ 
+     pub fn on_network_scheme_event(&mut self) -> Result<()> {
+-        self.poll()?;
+-        Ok(())
++        let timeout = self.poll()?;
++        self.look_again_in(timeout)
+     }
+ 
+     pub fn on_ip_scheme_event(&mut self) -> Result<()> {
+         self.ip_scheme.on_scheme_event()?;
+-        let _ = self.poll()?;
+-        Ok(())
++        let timeout = self.poll()?;
++        self.look_again_in(timeout)
+     }
+ 
+     pub fn on_udp_scheme_event(&mut self) -> Result<()> {
+         self.udp_scheme.on_scheme_event()?;
+-        let _ = self.poll()?;
+-        Ok(())
++        let timeout = self.poll()?;
++        self.look_again_in(timeout)
+     }
+ 
+     pub fn on_tcp_scheme_event(&mut self) -> Result<()> {
+         self.tcp_scheme.on_scheme_event()?;
+-        let _ = self.poll()?;
+-        Ok(())
++        let timeout = self.poll()?;
++        self.look_again_in(timeout)
+     }
+ 
+     pub fn on_icmp_scheme_event(&mut self) -> Result<()> {
+         self.icmp_scheme.on_scheme_event()?;
+-        let _ = self.poll()?;
+-        Ok(())
++        let timeout = self.poll()?;
++        self.look_again_in(timeout)
+     }
+ 
+     pub fn on_time_event(&mut self) -> Result<()> {
+-        let timeout = self.poll()?;
+-        self.schedule_time_event(timeout)?;
+         //TODO: Fix network scheme to ensure events are not missed
+-        self.on_network_scheme_event()
++        let timeout = self.poll()?;
++        let now = ::std::time::Instant::now();
++        if now + Self::CLOCK_SLACK >= self.timer {
++            // The look at the clock that was due. The next one is asked for from here.
++            self.timer = now + ::std::time::Duration::from_millis(timeout.total_millis());
++            self.schedule_time_event(timeout)
++        } else {
++            // One asked for before a sooner one was: that sooner one is still to come.
++            self.look_again_in(timeout)
++        }
++    }
++
++    /// What the stack does by the clock (an acknowledgement it holds back for a moment, sending again
++    /// what got no answer) is due `timeout` from now. `timer` is when the clock is next looked at; if
++    /// that is later, a look is asked for in time. It used to be asked for only at each look at the
++    /// clock, so what a packet or a program's request made due waited for a look asked for before it,
++    /// up to half a second away: the other side of a connection waits for that acknowledgement before
++    /// it sends the rest of an answer.
++    fn look_again_in(&mut self, timeout: Duration) -> Result<()> {
++        let now = ::std::time::Instant::now();
++        let at = now + ::std::time::Duration::from_millis(timeout.total_millis());
++        let lost = now > self.timer + ::std::time::Duration::from_secs(1);
++        if at + Self::CLOCK_SLACK < self.timer || lost {
++            self.timer = at;
++            self.schedule_time_event(timeout)?;
++        }
++        Ok(())
+     }
+ 
+     pub fn on_netcfg_scheme_event(&mut self) -> Result<()> {
+--- a/netstack/src/scheme/tcp.rs
++++ b/netstack/src/scheme/tcp.rs
+@@ -11,6 +11,12 @@
+ use super::{parse_endpoint, SchemeWrapper, SocketSet};
+ use crate::port_set::PortSet;
+ 
++/// What a connection can hold of what came and was not read yet, and of what is to go. The first is
++/// also the most the other side may send before it waits for us: with 64 KiB, the most TCP can say
++/// without scaling, a connection across 20 ms got 25 Mb/s at best whatever the line.
++const RX_BUFFER: usize = 1 << 20;
++const TX_BUFFER: usize = 1 << 19;
++
+ const SO_SNDBUF: usize = 7;
+ const SO_RCVBUF: usize = 8;
+ 
+@@ -79,8 +85,8 @@
+             return Err(SyscallError::new(syscall::EACCES));
+         }
+ 
+-        let rx_packets = vec![0; 0xffff];
+-        let tx_packets = vec![0; 0xffff];
++        let rx_packets = vec![0; RX_BUFFER];
++        let tx_packets = vec![0; TX_BUFFER];
+         let rx_buffer = TcpSocketBuffer::new(rx_packets);
+         let tx_buffer = TcpSocketBuffer::new(tx_packets);
+         let mut socket = TcpSocket::new(rx_buffer, tx_buffer);
+@@ -232,8 +238,8 @@
+                     let new_handle = SchemeFile::Socket(tcp_handle.clone_with_data(None));
+ 
+                     // Creating a socket to continue listening
+-                    let rx_packets = vec![0; 0xffff];
+-                    let tx_packets = vec![0; 0xffff];
++                    let rx_packets = vec![0; RX_BUFFER];
++                    let tx_packets = vec![0; TX_BUFFER];
+                     let rx_buffer = TcpSocketBuffer::new(rx_packets);
+                     let tx_buffer = TcpSocketBuffer::new(tx_packets);
+                     let mut socket = TcpSocket::new(rx_buffer, tx_buffer);

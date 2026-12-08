@@ -517,6 +517,11 @@ fn handle(request: &Request, control: Option<&Mutex<Control>>) -> io::Result<Val
         }
         "sys.stats" => system::stats(params.get("processes").and_then(Value::as_bool).unwrap_or(true)),
         "net.status" => system::network(),
+        "sound.status" => system::sound(),
+        "sound.volume" => match params.get("volume").and_then(Value::as_u64) {
+            Some(volume) if volume <= 100 => system::set_volume(volume as u8),
+            _ => Err(bad("a volume from 0 to 100")),
+        },
         _ => Err(io::Error::new(io::ErrorKind::Unsupported, "unknown method")),
     }
 }

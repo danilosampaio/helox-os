@@ -4,9 +4,8 @@ import { Popover } from "radix-ui";
 import { useState, type ReactNode } from "react";
 
 import { t } from "./messages";
-import { Gauge, Level, sizeText, Trend, useReading, type Stats } from "./meters";
-import { useNetwork } from "./network";
-import { bridge } from "./system";
+import { Gauge, Level, sizeText, Trend, type Reading } from "./meters";
+import type { Network } from "./network";
 import { useVeil } from "./veil";
 
 /** One meter of the strip: its sign and a small drawing of the measure, and a panel with the rest when chosen. */
@@ -30,7 +29,7 @@ function Meter({ label, Icon, hot, drawing, children }: { label: string; Icon: L
         <Popover.Content
           align="end"
           sideOffset={8}
-          className="hud-corners relative z-50 grid w-72 gap-3 border border-primary/40 bg-card p-4 text-sm text-foreground shadow-[0_0_24px_-6px_var(--primary)] outline-none"
+          className="hud-corners relative z-50 grid w-72 gap-3 border border-primary/40 bg-card p-4 text-sm text-foreground shadow-[0_0_14px_-8px_var(--primary)] outline-none"
         >
           {children}
         </Popover.Content>
@@ -63,9 +62,7 @@ const Fact = ({ name, value }: { name: string; value: string }) => (
  * The meters at the right of the top strip: processor, memory, disk and network, each a small drawing that
  * opens into the figures behind it. They show what the System monitor app shows, with the same parts.
  */
-export function SystemTray({ onMonitor }: { onMonitor: () => void }) {
-  const { reading } = useReading((method, params) => bridge.call<Stats>(method, params), false);
-  const network = useNetwork();
+export function SystemTray({ reading, network, onMonitor }: { reading: Reading | null; network: Network | null; onMonitor: () => void }) {
   const more = (
     <button type="button" className="justify-self-start border border-primary/50 px-2.5 py-1 font-mono text-[11px] tracking-[0.14em] text-foreground uppercase outline-none hover:bg-primary/15 focus-visible:bg-primary/15" onClick={onMonitor}>
       {t.apps.monitor}
@@ -73,7 +70,7 @@ export function SystemTray({ onMonitor }: { onMonitor: () => void }) {
   );
 
   return (
-    <div role="group" aria-label={t.tray.title} className="flex flex-none items-center gap-1 normal-case tracking-normal">
+    <div role="group" aria-label={t.tray.title} className="flex flex-none animate-in items-center gap-1 normal-case tracking-normal duration-700 fade-in">
       {reading && (
         <>
           <Meter label={t.monitor.processor} Icon={Cpu} hot={reading.cpu >= 0.9} drawing={<Trend values={reading.past.cpu} className="h-3.5 w-9 border-b border-current/40" />}>

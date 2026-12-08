@@ -19,3 +19,5 @@ __pycache__/
 /installer/target/
 /theme/cosmic-theme-gen/target/
 /wayland/target/
+# What read-stick-logs.py takes off a stick
+/stick-logs/

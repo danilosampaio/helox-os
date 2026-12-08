@@ -73,6 +73,26 @@ elif [ -d "$base/source/drivers/net" ]; then
     done
     cp -r "$base/helox-wifi/." "$base/source/drivers/net/"
 fi
+# The interpreter of the machine's ACPI tables that acpid is built with: Redox's own copy of the `acpi`
+# crate, at the commit base's Cargo.lock names, with one change of ours (recipe/base/acpi/). It is not
+# part of base's source, so a copy with the change is put beside it, and base is told to build with that
+# one (recipe/base/acpid-aml-of-ours.patch). The copy comes from what cargo fetched for an earlier build,
+# or from Redox's server.
+acpi_rev=90cbe88e13468c7cc80a68c801a3dd2ea8f51d02
+acpi="$(find "$here/redox/build/podman/.cargo/git/checkouts" -maxdepth 2 -path "*/acpi-*/${acpi_rev:0:7}" 2> /dev/null | head -n 1)"
+if [ -z "$acpi" ]; then
+    acpi="$here/redox/build/helox-acpi-source"
+    [ -d "$acpi/.git" ] || git clone -q https://gitlab.redox-os.org/redox-os/acpi.git "$acpi"
+    git -C "$acpi" checkout -q "$acpi_rev"
+fi
+rm -rf "$base/helox-acpi"
+mkdir -p "$base/helox-acpi"
+cp -r "$acpi/Cargo.toml" "$acpi/src" "$acpi"/LICENCE-* "$base/helox-acpi/"
+git -C "$here/redox" apply --directory="${base#"$here/redox/"}/helox-acpi" "$here/recipe/base/acpi/aml-string-not-utf8.patch"
+if [ -d "$base/source" ] && ! diff -rq "$base/helox-acpi" "$base/source/helox-acpi" > /dev/null 2>&1; then
+    rm -rf "$base/source/helox-acpi"
+    cp -r "$base/helox-acpi" "$base/source/helox-acpi"
+fi
 # The image configuration, with the list of what our recipes depend on, each marked as prebuilt.
 python3 - "$here/redox/recipes" "$here/config/my-webdesk.toml" "$here/redox/config/x86_64/my-webdesk.toml" "$here/recipe" <<'PY'
 import pathlib, re, secrets, sys, tomllib
@@ -95,8 +115,11 @@ for folder in changed:
     assert found == 1, f"the {folder.name} recipe changed upstream: look at it again"
     if folder.name == "base":
         # Our crates go into the source before it is built (see above).
-        copy = 'cp -r "${COOKBOOK_RECIPE}/helox-wifi/." "${COOKBOOK_SOURCE}/drivers/net/"\n'
-        text = text.replace(copy, "")
+        copies = ['cp -r "${COOKBOOK_RECIPE}/helox-wifi/." "${COOKBOOK_SOURCE}/drivers/net/"\n',
+                  'rm -rf "${COOKBOOK_SOURCE}/helox-acpi" && cp -r "${COOKBOOK_RECIPE}/helox-acpi" "${COOKBOOK_SOURCE}/helox-acpi"\n']
+        for line in copies:
+            text = text.replace(line, "")
+        copy = "".join(copies)
         text, found = re.subn(r'(?m)^(cd "\$\{COOKBOOK_SOURCE\}" && make install-base)', lambda line: copy + line.group(1), text, count=1)
         assert found == 1, "the base recipe's script changed upstream: look at it again"
     recipe.write_text(text)
@@ -170,6 +193,184 @@ make c.webdesk c.webdesk-bridge c.webdesk-wayland c.helox-install || true
 make all
 if [ "${1:-}" = live ]; then
     make live
+    # A place on the stick for what a running system keeps of itself: a fourth partition, FAT, with files
+    # of a fixed size made here: helox.log, full of empty lines, for the text of the log, and media.tar,
+    # an archive with only a note in it, for the screenshots and recordings of the screen. Helox has no
+    # FAT of its own: it writes straight into the blocks those files already own (helox-logs, in the
+    # webdesk package), which helox.map, the first file, tells it; any other system then reads the files
+    # like any others. The file system is written here block by block, so that where each file lies is
+    # known and nothing but this script is needed.
+    python3 - "$here/redox/build/x86_64/my-webdesk/redox-live.iso" <<'PY'
+import datetime, pathlib, struct, sys, uuid, zlib
+
+image = pathlib.Path(sys.argv[1])
+SECTOR, MIB = 512, 1 << 20
+LOG, MEDIA = 96 * MIB, 1000 * MIB
+PARTITION = 1100 * MIB
+# What the two partitions of ours are called: in the partition table, and as the volume names of their
+# file systems (eleven letters at most, capitals). A firmware's list of what to start from, and a desktop's
+# list of disks, show one or the other. Each also has a number of its own that stays the same from image
+# to image, so that what points at "the boot partition of the Helox stick" still does after a new image.
+NAME, BOOT_NAME = "Helox logs", "Helox boot"
+LABEL, BOOT_LABEL = b"HELOX LOGS ", b"HELOX BOOT "
+OWN, BOOT_OWN = uuid.UUID("48454c4f-584c-4f47-8000-000000000004"), uuid.UUID("48454c4f-5842-4f4f-8000-000000000002")
+EFI_SYSTEM = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
+CLUSTER = 8  # sectors
+now = datetime.datetime.now(datetime.timezone.utc)
+made = f"image of {now:%Y-%m-%d %H:%M} UTC"
+
+with image.open("r+b") as disk:
+    disk.seek(SECTOR)
+    header = bytearray(disk.read(SECTOR))
+    assert header[:8] == b"EFI PART", "the live image has no GPT: look at it again"
+    header_size = struct.unpack_from("<I", header, 12)[0]
+    old_backup = struct.unpack_from("<Q", header, 32)[0]
+    entries_lba, count, entry_size = struct.unpack_from("<QII", header, 72)
+    disk.seek(entries_lba * SECTOR)
+    entries = bytearray(disk.read(count * entry_size))
+    names = [entries[at + 56:at + entry_size].decode("utf-16le").rstrip("\0") for at in range(0, len(entries), entry_size)]
+    if NAME in names:
+        sys.exit(0)  # this image already has it: make had nothing to build anew
+    free = next(at for at in range(0, len(entries), entry_size) if not any(entries[at:at + 16]))
+
+    # The partition goes after what is there, on a whole MiB; after it, room for the table's second copy.
+    entries_sectors = -(-count * entry_size // SECTOR)
+    disk.seek(0, 2)
+    start = -(-disk.tell() // MIB) * MIB
+    total = (start + PARTITION + MIB) // SECTOR
+    disk.truncate(total * SECTOR)
+
+    # FAT32: 32 sectors kept free, two tables, then the clusters. The root folder is cluster 2; the
+    # files follow it, each in one unbroken run.
+    sectors = PARTITION // SECTOR
+    reserved = 32
+    table = -(-(sectors // CLUSTER + 2) * 4 // SECTOR)
+    data = reserved + 2 * table
+    clusters = (sectors - data) // CLUSTER
+    files, at = [], 3
+    for name, size in (("HELOX   MAP", SECTOR), ("HELOX   LOG", LOG), ("MEDIA   TAR", MEDIA)):
+        files.append((name, size, at, data + (at - 2) * CLUSTER))
+        at += -(-size // (CLUSTER * SECTOR))
+    assert at - 2 <= clusters, "the files do not fit the partition"
+
+    def put(sector, content):
+        disk.seek(start + sector * SECTOR)
+        disk.write(content)
+
+    boot = bytearray(SECTOR)
+    boot[0:3] = b"\xEB\x58\x90"
+    boot[3:11] = b"HELOX   "
+    struct.pack_into("<HBHBHHBHHHII", boot, 11, SECTOR, CLUSTER, reserved, 2, 0, 0, 0xF8, 0, 63, 255, start // SECTOR, sectors)
+    struct.pack_into("<IHHIHH", boot, 36, table, 0, 0, 2, 1, 6)
+    boot[64:67] = b"\x80\x00\x29"
+    struct.pack_into("<I", boot, 67, zlib.crc32(made.encode()))
+    boot[71:82] = LABEL
+    boot[82:90] = b"FAT32   "
+    boot[510:512] = b"\x55\xAA"
+    facts = bytearray(SECTOR)
+    struct.pack_into("<I", facts, 0, 0x41615252)
+    struct.pack_into("<III", facts, 484, 0x61417272, clusters - (at - 2), at)
+    facts[510:512] = b"\x55\xAA"
+    for copy in (0, 6):
+        put(copy, boot)
+        put(copy + 1, facts)
+
+    chain = bytearray(table * SECTOR)
+    struct.pack_into("<III", chain, 0, 0x0FFFFFF8, 0x0FFFFFFF, 0x0FFFFFFF)
+    for name, size, first, sector in files:
+        last = first + -(-size // (CLUSTER * SECTOR)) - 1
+        for cluster in range(first, last):
+            struct.pack_into("<I", chain, cluster * 4, cluster + 1)
+        struct.pack_into("<I", chain, last * 4, 0x0FFFFFFF)
+    put(reserved, chain)
+    put(reserved + table, chain)
+
+    date = (now.year - 1980) << 9 | now.month << 5 | now.day
+    time = now.hour << 11 | now.minute << 5 | now.second // 2
+    folder = bytearray(LABEL + b"\x08" + bytes(20))
+    struct.pack_into("<HH", folder, 22, time, date)
+    for name, size, first, sector in files:
+        # 0x18: the name is shown in small letters.
+        entry = bytearray(name.encode() + b"\x20\x18\x00")
+        entry += struct.pack("<HHHHHHHI", time, date, date, first >> 16, time, date, first & 0xFFFF, size)
+        folder += entry
+    put(data, folder.ljust(CLUSTER * SECTOR, b"\0"))
+
+    # helox.map: where the two other files lie, in sectors from the start of the partition, and how long
+    # they are. Then the log, whose first line names it, and the archive, with a note as its only member:
+    # after a member comes the next one's header, or blocks of zeros where the archive ends.
+    (_, _, _, map_at), (_, _, _, log_at), (_, _, _, media_at) = files
+    put(map_at, f"HELOX-MAP-1 {made}\nlog {log_at} {LOG}\nmedia {media_at} {MEDIA}\n".encode().ljust(SECTOR, b"\n"))
+    first = f"HELOX-LOGS-1 {made}".ljust(SECTOR - 1).encode() + b"\n"
+    disk.seek(start + log_at * SECTOR)
+    disk.write(first)
+    line = b"\n" * MIB
+    for _ in range(LOG // MIB - 1):
+        disk.write(line)
+    disk.write(line[: MIB - SECTOR])
+    note = (f"Screenshots and recordings of the screen kept by Helox OS ({made}).\n"
+            "Each is named after the start of the system it is from and the number of its event;\n"
+            "helox.log, beside this archive, has a line with the same number at the moment it was made.\n").encode()
+    member = bytearray(SECTOR)
+    member[0:100] = b"HELOX-MEDIA-1/README.txt".ljust(100, b"\0")
+    member[100:136] = b"0000644\0" + b"0000000\0" + b"0000000\0" + f"{len(note):011o}\0".encode()
+    member[136:148] = f"{int(now.timestamp()):011o}\0".encode()
+    member[148:156] = b" " * 8
+    member[156:157] = b"0"
+    member[257:265] = b"ustar\0" + b"00"
+    member[148:156] = f"{sum(member):06o}\0 ".encode()
+    put(media_at, bytes(member) + note.ljust(SECTOR, b"\0"))
+
+    # The second copy of the table that was at the old end is no longer one.
+    disk.seek((old_backup - entries_sectors) * SECTOR)
+    disk.write(bytes((entries_sectors + 1) * SECTOR))
+
+    # The second bit of its attributes tells a firmware to leave the partition alone: it holds nothing to
+    # start from, and a firmware that heeds the bit does not offer it.
+    struct.pack_into("<16s16sQQQ", entries, free, uuid.UUID("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7").bytes_le, OWN.bytes_le,
+                     start // SECTOR, (start + PARTITION) // SECTOR - 1, 1 << 1)
+    entries[free + 56:free + entry_size] = NAME.encode("utf-16le").ljust(entry_size - 56, b"\0")
+    # The partition the firmware starts from, named too, in the table and in its own first sector (where
+    # the name lies depends on the kind of FAT it is).
+    for at in range(0, len(entries), entry_size):
+        if entries[at:at + 16] != EFI_SYSTEM.bytes_le:
+            continue
+        entries[at + 16:at + 32] = BOOT_OWN.bytes_le
+        entries[at + 56:at + entry_size] = BOOT_NAME.encode("utf-16le").ljust(entry_size - 56, b"\0")
+        first = struct.unpack_from("<Q", entries, at + 32)[0] * SECTOR
+        disk.seek(first)
+        sector = disk.read(SECTOR)
+        where = 71 if sector[82:87] == b"FAT32" else 43 if sector[54:57] == b"FAT" else None
+        if where:
+            disk.seek(first + where)
+            disk.write(BOOT_LABEL)
+
+    def sealed(header, this, other, entries_at):
+        header = bytearray(header)
+        struct.pack_into("<QQ", header, 24, this, other)
+        struct.pack_into("<Q", header, 48, total - entries_sectors - 2)  # the last block a partition may use
+        struct.pack_into("<Q", header, 72, entries_at)
+        struct.pack_into("<I", header, 88, zlib.crc32(entries))
+        struct.pack_into("<I", header, 16, 0)
+        struct.pack_into("<I", header, 16, zlib.crc32(header[:header_size]))
+        return header
+
+    disk.seek(entries_lba * SECTOR)
+    disk.write(entries)
+    disk.seek(SECTOR)
+    disk.write(sealed(header, 1, total - 1, entries_lba))
+    disk.seek((total - 1 - entries_sectors) * SECTOR)
+    disk.write(entries.ljust(entries_sectors * SECTOR, b"\0"))
+    disk.write(sealed(header, total - 1, 1, total - 1 - entries_sectors))
+    # The old-style table's one entry, which says "GPT", covers the whole disk.
+    disk.seek(446)
+    old_style = bytearray(disk.read(16))
+    if old_style[4] == 0xEE:
+        struct.pack_into("<I", old_style, 12, min(total - 1, 0xFFFFFFFF))
+        disk.seek(446)
+        disk.write(old_style)
+print("log partition added to", image.name)
+PY
 fi
 
 # What came ready-made, written down: Redox's server only ever has the latest build of each package and

@@ -1,0 +1,78 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -54,16 +54,14 @@
+     let orbital = Orbital::open_display(config)
+         .map_err(|e| format!("could not open display, caused by: {}", e))?;
+ 
+-    match Command::new("inputd").arg("-A").arg(&vt).status() {
+-        Ok(status) => {
+-            if !status.success() {
+-                warn!("inputd -A '{}' exited with status: {:?}", vt, status);
+-            }
+-        }
+-        Err(err) => {
+-            warn!("inputd -A '{}' failed to run with error: {}", vt, err);
+-        }
+-    }
++    // The screen is not taken here, with nothing on it yet, but when a window has first been drawn
++    // (see `scheme::take_screen`): until then it shows what the boot left on it. If no window comes,
++    // it is taken all the same after a while.
++    *scheme::SCREEN_TO_TAKE.lock().unwrap() = Some(vt);
++    std::thread::spawn(|| {
++        std::thread::sleep(std::time::Duration::from_secs(8));
++        scheme::take_screen();
++    });
+ 
+     orbital
+         .run(&scheme_name, Command::new(login_cmd).args(args))
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -19,6 +19,28 @@
+ use crate::window::{Window, WindowId};
+ use crate::window_order::{WindowOrder, WindowZOrder};
+ 
++/// The screen (the virtual terminal named at the start) that is still to be taken from whoever shows
++/// the boot's picture, and whether any window has been drawn yet. Taking the screen at once, as Orbital
++/// did, showed its empty ground for the moment before the first window: a blink of black between the
++/// boot's picture and the desktop's.
++pub(crate) static SCREEN_TO_TAKE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
++static WINDOW_DRAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// Takes the screen, once; later calls do nothing. Asked of `inputd` from a thread of its own, so
++/// that nothing here waits for the answer.
++pub(crate) fn take_screen() {
++    let Some(vt) = SCREEN_TO_TAKE.lock().unwrap().take() else {
++        return;
++    };
++    std::thread::spawn(move || {
++        match std::process::Command::new("inputd").arg("-A").arg(&vt).status() {
++            Ok(status) if status.success() => {}
++            Ok(status) => warn!("inputd -A '{}' exited with status: {:?}", vt, status),
++            Err(err) => warn!("inputd -A '{}' failed to run with error: {}", vt, err),
++        }
++    });
++}
++
+ #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+ enum CursorKind {
+     None,
+@@ -686,6 +708,7 @@
+     pub fn handle_window_sync(&mut self, id: WindowId, damages: Option<Vec<Rect>>) -> Result<()> {
+         let window = self.windows.get_mut(&id).ok_or(Error::new(EBADF))?;
+         window.handle_window_sync(&damages);
++        WINDOW_DRAWN.store(true, std::sync::atomic::Ordering::Relaxed);
+         let rect = window.rect();
+         if let Some(damages) = damages {
+             for damage in damages {
+@@ -888,6 +911,11 @@
+         });
+ 
+         self.fps_widget.end_measure();
++
++        // A window has been drawn and is now in the picture: time to show it.
++        if WINDOW_DRAWN.load(std::sync::atomic::Ordering::Relaxed) {
++            take_screen();
++        }
+     }
+ 
+     fn volume(&mut self, volume: Volume) {

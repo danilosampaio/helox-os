@@ -54,7 +54,7 @@ export function PowerMenu({ prefix, deeds = ["logout", "reboot", "shutdown"], si
       <DropdownMenu.Trigger
         aria-label={t.session.menu}
         title={failure ?? t.session.menu}
-        className="grid size-6 flex-none place-items-center border border-primary/30 text-primary outline-none hover:border-primary hover:bg-primary/15 focus-visible:border-primary focus-visible:bg-primary/15 data-[state=open]:border-primary data-[state=open]:bg-primary/15"
+        className="grid size-6 flex-none place-items-center border border-transparent text-primary outline-none hover:border-primary/60 hover:bg-primary/15 focus-visible:border-primary focus-visible:bg-primary/15 data-[state=open]:border-primary data-[state=open]:bg-primary/15"
       >
         <Power aria-hidden className="size-3.5" />
       </DropdownMenu.Trigger>
@@ -63,7 +63,7 @@ export function PowerMenu({ prefix, deeds = ["logout", "reboot", "shutdown"], si
           side={side}
           align="end"
           sideOffset={8}
-          className="hud-corners z-50 min-w-52 border border-primary/40 bg-card p-1 font-mono text-xs tracking-[0.14em] text-foreground uppercase shadow-[0_0_24px_-6px_var(--primary)]"
+          className="hud-corners z-50 min-w-52 border border-primary/40 bg-card p-1 font-mono text-xs tracking-[0.14em] text-foreground uppercase shadow-[0_0_14px_-8px_var(--primary)]"
         >
           {onLock && (
             // Closes nothing, so it is not asked twice.

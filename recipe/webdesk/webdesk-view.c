@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <gtk/gtk.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <stdlib.h>
 #include <string.h>
@@ -120,31 +121,6 @@ static char *quoted(const char *text) {
     return g_string_free(out, FALSE);
 }
 
-/* Draws what this window shows, the desktop's page, into a picture file. The windows over it are other
-   programs' and are not in it. */
-static void take_shot(const char *name) {
-    char *folder = g_build_filename(g_get_home_dir(), "Pictures", NULL);
-    /* The name is one step of a path, whatever the page sent. */
-    char *file = g_path_get_basename(name);
-    char *path = g_build_filename(folder, file, NULL);
-    int width = gtk_widget_get_allocated_width(GTK_WIDGET(page)), height = gtk_widget_get_allocated_height(GTK_WIDGET(page));
-    cairo_surface_t *picture = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
-    cairo_t *pen = cairo_create(picture);
-    gtk_widget_draw(GTK_WIDGET(page), pen);
-    cairo_destroy(pen);
-    gboolean kept = g_mkdir_with_parents(folder, 0755) == 0 && cairo_surface_write_to_png(picture, path) == CAIRO_STATUS_SUCCESS;
-    cairo_surface_destroy(picture);
-
-    char *said = quoted(path);
-    char *script = kept ? g_strdup_printf("window.__webdeskShot&&window.__webdeskShot({path:%s})", said) : g_strdup("window.__webdeskShot&&window.__webdeskShot({})");
-    webkit_web_view_evaluate_javascript(page, script, -1, NULL, NULL, NULL, NULL, NULL);
-    g_free(script);
-    g_free(said);
-    g_free(path);
-    g_free(file);
-    g_free(folder);
-}
-
 /* No hints in windows of their own: what a page says when the pointer rests on something (its `title`)
    GTK would show in a window apart, which on Orbital comes with a title bar and takes the keyboard. */
 static gboolean on_hint(GtkWidget *view, int x, int y, gboolean by_keyboard, GtkTooltip *hint, gpointer data) {
@@ -179,15 +155,26 @@ static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu, Gd
  * strip: it is told of each change (`__webdeskWindows`) and asks with `win N focus|hide|close`.
  *
  * Three more lines: `front 0 0|1` puts the desktop's own window in front of all those or back behind
- * them; `over 0 PLACES` has Orbital (our change to it, again) draw the desktop over them only at those
- * places, four numbers each, where a menu of the strip is, and none ends that; and `shot 0 NAME` asks for
- * a picture of the desktop, kept under that name in the Pictures folder of whoever is signed in
- * (`__webdeskShot` is told where it is).
+ * them; `over 0 WIDTH PLACES` has Orbital (our change to it, again) draw the desktop over them only at
+ * those places, four numbers each, where a menu of the strip is, and nothing after the 0 ends that (the
+ * numbers are in the page's measure, in which the page is WIDTH wide); and `capture 0 shot|record`
+ * asks for a screenshot, or for a recording of the screen to start or to end (Orbital counts the request
+ * and helox-logs does it; the page is told whether a recording runs, in the document's
+ * `data-helox-capture`, and of each one kept, `__heloxCaptured`), with `note 0 EVENT FILE WORDS` for what
+ * a person writes about one.
  *
  * The page says each as a line of fields parted by tabs, the same way its requests to the bridge travel.
  */
 static GHashTable *apps;
 static char *windows_seen;
+/* What the page was last told of helox-logs, which takes the screenshots and the recordings and says in
+   a file how it stands ("idle", "recording"): the strip's buttons for them go by it. */
+static char *capture_told;
+/* Whether the page is there: loaded to its end. */
+static gboolean page_loaded;
+/* The last picture or recording that helox-logs kept for a person, as it names it in a file ("E012
+   screenshot"). The page is told of a new one, and offers to take down a few words about it. */
+static char *event_seen;
 
 static void tell_page(const char *call, int id, const char *text) {
     char *said = text ? quoted(text) : NULL;
@@ -245,6 +232,37 @@ static gboolean watch_windows(gpointer data) {
         windows_seen = g_strdup(list);
         tell_page("__webdeskWindows", 0, list);
     }
+    char event[512] = "";
+    int named = open("/tmp/helox-logs.event", O_RDONLY);
+    if (named >= 0) {
+        ssize_t length = read(named, event, sizeof event - 1);
+        close(named);
+        event[length > 0 ? length : 0] = 0;
+        g_strchomp(event);
+    }
+    if (!event_seen) {
+        /* What was kept before this program started is not asked about. */
+        event_seen = g_strdup(event);
+    } else if (strcmp(event_seen, event)) {
+        g_free(event_seen);
+        event_seen = g_strdup(event);
+        if (page_loaded && event[0]) tell_page("__heloxCaptured", 0, event);
+    }
+    char state[32] = "";
+    int stands = open("/tmp/helox-logs.status", O_RDONLY);
+    if (stands >= 0) {
+        ssize_t length = read(stands, state, sizeof state - 1);
+        close(stands);
+        state[length > 0 ? length : 0] = 0;
+        g_strchomp(state);
+    }
+    if (page_loaded && (g_str_equal(state, "idle") || g_str_equal(state, "recording")) && g_strcmp0(capture_told, state)) {
+        g_free(capture_told);
+        capture_told = g_strdup(state);
+        char *script = g_strdup_printf("document.documentElement.dataset.heloxCapture='%s';dispatchEvent(new Event('helox-capture'))", state);
+        webkit_web_view_evaluate_javascript(page, script, -1, NULL, NULL, NULL, NULL, NULL);
+        g_free(script);
+    }
     return G_SOURCE_CONTINUE;
 }
 
@@ -256,7 +274,7 @@ static void tell_orbital(const char *line) {
 }
 
 static void ask_orbital(const char *deed, int id) {
-    if (strcmp(deed, "focus") && strcmp(deed, "hide") && strcmp(deed, "close")) return;
+    if (strcmp(deed, "focus") && strcmp(deed, "hide") && strcmp(deed, "close") && strcmp(deed, "max")) return;
     char *line = g_strdup_printf("%s %d", deed, id);
     tell_orbital(line);
     g_free(line);
@@ -271,17 +289,62 @@ static void on_page_asked(WebKitUserContentManager *manager, WebKitJavascriptRes
     int id = count > 1 ? atoi(said[1]) : 0;
     const char *deed = count ? said[0] : "";
 
-    if (g_str_equal(deed, "shot") && count == 3) {
-        take_shot(said[2]);
+    if (g_str_equal(deed, "note") && count == 5 && strlen(said[2]) == 4 && (said[2][0] == 'E' || said[2][0] == 'A')
+               && g_ascii_isdigit(said[2][1]) && g_ascii_isdigit(said[2][2]) && g_ascii_isdigit(said[2][3])) {
+        /* A person's words about a picture or a recording. Under its number, in a log file of this
+           desktop: helox-logs follows those files, so the words reach the log on the stick, where one is
+           kept. And in a text file beside the picture or the recording itself, when it is a file of this
+           person's: the same name, ending in ".txt". */
+        char *path = g_strdup_printf("/tmp/webdesk-%s/notes.log", g_get_user_name());
+        char *line = g_strdup_printf("%s description: %s\n", said[2], said[4]);
+        int file = open(path, O_WRONLY | O_APPEND | O_CREAT, 0600);
+        if (file < 0 || write(file, line, strlen(line)) < 0) g_printerr("webdesk-view: the description of %s could not be kept\n", said[2]);
+        if (file >= 0) close(file);
+        g_free(line);
+        g_free(path);
+        const char *ending = strrchr(said[3], '.');
+        if (g_str_has_prefix(said[3], g_get_home_dir()) && !strstr(said[3], "/../") && ending && (g_str_equal(ending, ".png") || g_str_equal(ending, ".avi"))
+            && g_file_test(said[3], G_FILE_TEST_IS_REGULAR)) {
+            char *beside = g_strdup_printf("%.*s.txt", (int)(ending - said[3]), said[3]);
+            line = g_strdup_printf("%s\n", said[4]);
+            file = open(beside, O_WRONLY | O_APPEND | O_CREAT, 0644);
+            if (file < 0 || write(file, line, strlen(line)) < 0) g_printerr("webdesk-view: no text file beside %s\n", said[3]);
+            if (file >= 0) close(file);
+            g_free(line);
+            g_free(beside);
+        }
+    } else if (g_str_equal(deed, "capture") && count == 3 && (g_str_equal(said[2], "shot") || g_str_equal(said[2], "record"))) {
+        /* Orbital counts the request, helox-logs takes the picture or starts and ends the recording. */
+        char *line = g_strdup_printf("capture %s", said[2]);
+        tell_orbital(line);
+        g_free(line);
     } else if (g_str_equal(deed, "front") && count == 3) {
         /* The desktop is behind the windows of the apps that are programs of their own. What it shows over
            everything (the app list, the locked screen, a menu) would be behind them too: while there is
            such a thing, the page asks to be in front of them all. */
         gtk_window_set_keep_above(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(page))), said[2][0] == '1');
     } else if (g_str_equal(deed, "over") && count == 3) {
-        char *line = g_strdup_printf("over %s", said[2]);
-        tell_orbital(line);
-        g_free(line);
+        /* Orbital counts the screen's dots. The page counts its own units, and GTK's Orbital back end
+           makes a unit more than a dot on a screen it takes to be dense (1920 by 1080 is 1634 units
+           wide), without saying by how much: the page covers the screen, so its width in units and the
+           screen's in dots tell. A little is added around each place for the corners the menu draws
+           just outside itself. */
+        char **numbers = g_strsplit(said[2], " ", -1);
+        guint given = g_strv_length(numbers);
+        double page_width = given ? g_ascii_strtod(numbers[0], NULL) : 0;
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+        double dots = page_width > 0 ? gdk_screen_get_width(gdk_screen_get_default()) / page_width : 1;
+        G_GNUC_END_IGNORE_DEPRECATIONS
+        GString *line = g_string_new("over");
+        for (guint at = 1; at + 3 < given; at += 4) {
+            double left = g_ascii_strtod(numbers[at], NULL) * dots, top = g_ascii_strtod(numbers[at + 1], NULL) * dots;
+            double right = left + g_ascii_strtod(numbers[at + 2], NULL) * dots, bottom = top + g_ascii_strtod(numbers[at + 3], NULL) * dots;
+            int x = (int)floor(left) - 2, y = (int)floor(top) - 2;
+            g_string_append_printf(line, " %d %d %d %d", x, y, (int)ceil(right) + 2 - x, (int)ceil(bottom) + 2 - y);
+        }
+        tell_orbital(line->str);
+        g_string_free(line, TRUE);
+        g_strfreev(numbers);
     } else if (g_str_equal(deed, "app") && count == 5 && id && !g_hash_table_lookup(apps, GINT_TO_POINTER(id))) {
         open_app(id, atoi(said[2]), atoi(said[3]), said[4]);
     } else if (g_str_equal(deed, "win") && count == 3) {
@@ -377,22 +440,54 @@ static gboolean cover_screen(gpointer data) {
 /* If the desktop's process dies, it is loaded again, and the windows of its own apps, which the new page
    knows nothing of, are closed; it is told again which windows there are. */
 static void on_web_process_terminated(WebKitWebView *view, WebKitWebProcessTerminationReason reason, gpointer data) {
-    (void)reason;
     (void)data;
+    g_printerr("webdesk-view: the page's process ended (%s); loading the page again\n",
+               reason == WEBKIT_WEB_PROCESS_CRASHED ? "it crashed" : reason == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT ? "too much memory" : "it was ended");
     GList *open = g_hash_table_get_values(apps);
     g_hash_table_remove_all(apps);
     g_list_foreach(open, (GFunc)(void (*)(void))gtk_widget_destroy, NULL);
     g_list_free(open);
     g_clear_pointer(&windows_seen, g_free);
+    g_clear_pointer(&capture_told, g_free);
     webkit_web_view_load_uri(view, start_uri);
+}
+
+static gboolean on_load_failed(WebKitWebView *view, WebKitLoadEvent event, const char *address, GError *error, gpointer data) {
+    (void)view;
+    (void)event;
+    (void)address;
+    (void)data;
+    g_printerr("webdesk-view: the page did not load: %s\n", error ? error->message : "no reason given");
+    return FALSE;
 }
 
 /* The page is told which windows there are when the list changes. A page that has only now finished
    loading was not there to be told: the list is forgotten, so that the next look at it tells the page. */
+
 static void on_page_loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
-    (void)view;
     (void)data;
-    if (event == WEBKIT_LOAD_FINISHED) g_clear_pointer(&windows_seen, g_free);
+    /* Said in the session's log, without what follows the "#" of the address: the token is there. */
+    char *address = g_strdup(webkit_web_view_get_uri(view) ? webkit_web_view_get_uri(view) : "");
+    char *secret = strchr(address, '#');
+    if (secret) *secret = 0;
+    g_printerr("webdesk-view: %s %s\n", address,
+               event == WEBKIT_LOAD_STARTED ? "is being fetched" : event == WEBKIT_LOAD_COMMITTED ? "is being read" : event == WEBKIT_LOAD_FINISHED ? "is loaded" : "was sent elsewhere");
+    g_free(address);
+    if (event != WEBKIT_LOAD_FINISHED) return;
+    page_loaded = TRUE;
+    g_clear_pointer(&windows_seen, g_free);
+    g_clear_pointer(&capture_told, g_free);
+}
+
+/* Now and then, more often on a machine with many processors, the engine's helper for the page starts
+   and then stops for good before the page is there: the window stays see-through, and what is on screen
+   is the picture behind it, for ever. Whoever keeps this window (websession-window) starts this program
+   again when it ends: so it ends, when the page has not loaded after a while. */
+static gboolean end_without_page(gpointer data) {
+    (void)data;
+    if (page_loaded) return G_SOURCE_REMOVE;
+    g_printerr("webdesk-view: the page did not load; ending, to be started again\n");
+    _exit(1);
 }
 
 /* No browser menu (back, reload, inspect) over the desktop. */
@@ -445,8 +540,13 @@ int main(int argc, char **argv) {
     /* The desktop's own pages may read what was copied when asked to paste (the Terminal's Ctrl+Shift+V):
        there is nothing here but those pages. */
     webkit_settings_set_javascript_can_access_clipboard(webkit_web_view_get_settings(WEBKIT_WEB_VIEW(view)), TRUE);
+    /* What the desktop's page says on its console (its own errors above all) goes to this program's
+       output, which the session keeps in its log. */
+    webkit_settings_set_enable_write_console_messages_to_stdout(webkit_web_view_get_settings(WEBKIT_WEB_VIEW(view)), TRUE);
+    g_signal_connect(view, "load-failed", G_CALLBACK(on_load_failed), NULL);
     g_signal_connect(view, "web-process-terminated", G_CALLBACK(on_web_process_terminated), NULL);
     g_signal_connect(view, "load-changed", G_CALLBACK(on_page_loaded), NULL);
+    g_timeout_add_seconds(20, end_without_page, NULL);
     g_signal_connect(view, "context-menu", G_CALLBACK(on_context_menu), NULL);
     g_signal_connect(view, "query-tooltip", G_CALLBACK(on_hint), NULL);
     gtk_container_add(GTK_CONTAINER(window), view);

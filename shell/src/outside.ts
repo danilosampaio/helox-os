@@ -9,7 +9,8 @@ import type { AppMessage } from "./broker";
 import { program } from "./program";
 import { broker } from "./system";
 
-export type OutsideWindow = { id: number; title: string; focused: boolean; hidden: boolean };
+/** `maximized`: as large as it goes, and then without a title bar of Orbital's (the strip has its buttons). */
+export type OutsideWindow = { id: number; title: string; focused: boolean; hidden: boolean; maximized: boolean };
 /** A window opened for the page of one of the desktop's apps, by the number it was asked for under. */
 type Opened = { app: App; title: string };
 
@@ -38,14 +39,15 @@ const hooks = window as unknown as {
   __webdeskAppClosed: (id: number) => void;
 };
 
-// A line for each window: its number, whether it has the keyboard, whether it is hidden, its title.
+// A line for each window: its number, whether it has the keyboard, how it stands (1 hidden, 2 as large as
+// it goes), its title.
 hooks.__webdeskWindows = (lines) => {
   windows = lines
     .split("\n")
     .filter(Boolean)
     .map((line) => {
-      const [id, focused, hidden, ...title] = line.split("\t");
-      return { id: Number(id), focused: focused === "1", hidden: hidden === "1", title: title.join(" ") };
+      const [id, focused, stands, ...title] = line.split("\t");
+      return { id: Number(id), focused: focused === "1", hidden: stands === "1", maximized: stands === "2", title: title.join(" ") };
     })
     // The window program's own helpers have windows too, with no name: not a person's windows.
     .filter((win) => win.title !== "");

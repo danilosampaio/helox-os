@@ -1,0 +1,235 @@
+--- a/drivers/audio/ihdad/src/hda/common.rs
++++ b/drivers/audio/ihdad/src/hda/common.rs
+@@ -172,6 +172,11 @@
+         }
+     }
+ 
++    /// The maker of the board says this jack cannot tell whether something is plugged into it.
++    pub fn no_presence_detect(&self) -> bool {
++        self.value & (1 << 8) != 0
++    }
++
+     pub fn sequence(&self) -> u8 {
+         (self.value & 0xF) as u8
+     }
+--- a/drivers/audio/ihdad/src/hda/device.rs
++++ b/drivers/audio/ihdad/src/hda/device.rs
+@@ -353,6 +353,11 @@
+         for i in 0..root_count {
+             let afg = self.read_node((codec, root_start + i))?;
+             log::debug!("{}", afg);
++            // The audio function group is switched on: a codec may leave the link's reset asleep,
++            // and nothing under a sleeping group makes a sound.
++            if afg.function_group_type == 1 {
++                self.set_power_state(afg.addr, 0)?;
++            }
+             let afg_count = afg.subnode_count;
+             let afg_start = afg.subnode_start;
+ 
+@@ -365,8 +370,19 @@
+                     HDAWidgetType::BeepGenerator => self.beep_addr = widget.addr,
+                     HDAWidgetType::PinComplex => {
+                         let config = widget.configuration_default();
++                        // A pin the board's maker left unconnected, or one that cannot drive a
++                        // signal out, is no output, whatever device its configuration names:
++                        // codecs mark every unused pin as a "speaker" that is not there (Realtek's
++                        // 0x411111f0), and the first of those used to be taken for the output.
++                        let wired = !matches!(
++                            config.port_connectivity(),
++                            PortConnectivity::NoPhysicalConnection
++                        );
++                        let pin_caps = self.cmd.cmd12(widget.addr, 0xF00, 0x0C)?;
+                         if config.is_output() {
+-                            self.output_pins.push(widget.addr);
++                            if wired && pin_caps & (1 << 4) != 0 {
++                                self.output_pins.push(widget.addr);
++                            }
+                         } else if config.is_input() {
+                             self.input_pins.push(widget.addr);
+                         }
+@@ -383,45 +399,74 @@
+     }
+ 
+     pub fn find_best_output_pin(&mut self) -> Result<WidgetAddr> {
+-        let outs = &self.output_pins;
++        let outs = self.output_pins.clone();
+         if outs.len() == 1 {
+             return Ok(outs[0]);
+-        } else if outs.len() > 1 {
+-            //TODO: change output based on "unsolicited response" interrupts
+-            // Check for devices in this order: Headphone, Speaker, Line Out
+-            for supported_device in &[DefaultDevice::HPOut, DefaultDevice::Speaker] {
+-                for &out in outs {
+-                    let widget = self.widget_map.get(&out).unwrap();
+-                    let cd = widget.configuration_default();
+-                    if cd.sequence() == 0 && &cd.default_device() == supported_device {
+-                        // Check for jack detect bit
+-                        let pin_caps = self.cmd.cmd12(widget.addr, 0xF00, 0x0C)?;
+-                        if pin_caps & (1 << 2) != 0 {
+-                            // Check for presence
+-                            let pin_sense = self.cmd.cmd12(widget.addr, 0xF09, 0)?;
+-                            if pin_sense & (1 << 31) == 0 {
+-                                // Skip if nothing is plugged in
+-                                continue;
+-                            }
++        }
++        //TODO: change output based on "unsolicited response" interrupts
++        // Headphones when they are plugged in, else the speaker of the machine, else a line out.
++        // A jack with nothing in it is passed over; a speaker wired to the board has no jack to
++        // ask, and one whose maker says it cannot tell is believed to be there.
++        for supported_device in &[
++            DefaultDevice::HPOut,
++            DefaultDevice::Speaker,
++            DefaultDevice::LineOut,
++        ] {
++            for &out in &outs {
++                let cd = self.widget_map.get(&out).unwrap().configuration_default();
++                if cd.sequence() != 0 || &cd.default_device() != supported_device {
++                    continue;
++                }
++                let jack = matches!(cd.port_connectivity(), PortConnectivity::ConnectedToJack)
++                    && !cd.no_presence_detect();
++                if jack {
++                    let pin_caps = self.cmd.cmd12(out, 0xF00, 0x0C)?;
++                    if pin_caps & (1 << 2) != 0 {
++                        if pin_caps & (1 << 1) != 0 {
++                            // The pin measures only when told to.
++                            self.cmd.cmd12(out, 0x709, 0)?;
++                        }
++                        let pin_sense = self.cmd.cmd12(out, 0xF09, 0)?;
++                        if pin_sense & (1 << 31) == 0 {
++                            // Skip if nothing is plugged in
++                            continue;
+                         }
+-                        return Ok(out);
+                     }
+                 }
++                return Ok(out);
+             }
+         }
+-        Err(Error::new(ENODEV))
++        // No speaker and nothing plugged in: the first output there is, so that what is plugged
++        // in later is heard.
++        outs.first().copied().ok_or(Error::new(ENODEV))
+     }
+ 
+     pub fn find_path_to_dac(&self, addr: WidgetAddr) -> Option<Vec<WidgetAddr>> {
+-        let widget = self.widget_map.get(&addr).unwrap();
++        self.path_to_dac(addr, 0)
++    }
++
++    fn path_to_dac(&self, addr: WidgetAddr, depth: usize) -> Option<Vec<WidgetAddr>> {
++        let widget = self.widget_map.get(&addr)?;
+         if widget.widget_type() == HDAWidgetType::AudioOutput {
+-            Some(vec![addr])
+-        } else {
+-            let connection = widget.connections.get(widget.connection_default as usize)?;
+-            let mut path = self.find_path_to_dac(*connection)?;
+-            path.insert(0, addr);
+-            Some(path)
++            return Some(vec![addr]);
+         }
++        if depth >= 6 {
++            return None;
++        }
++        // The connection the widget is set to, then its others: the one a codec selects at
++        // power-on need not be one that ends in a converter.
++        let selected = widget.connection_default as usize;
++        let others = (0..widget.connections.len()).filter(|&index| index != selected);
++        for index in core::iter::once(selected).chain(others) {
++            let Some(&next) = widget.connections.get(index) else {
++                continue;
++            };
++            if let Some(mut path) = self.path_to_dac(next, depth + 1) {
++                path.insert(0, addr);
++                return Some(path);
++            }
++        }
++        None
+     }
+ 
+     /*
+@@ -478,18 +523,53 @@
+         let dac = *path.last().unwrap();
+         let pin = *path.first().unwrap();
+ 
+-        log::debug!("Path to DAC: {:X?}", path);
++        log::info!(
++            "output through pin {:01X}:{:02X} ({:?}), path to its converter {:X?}",
++            pin.0,
++            pin.1,
++            self.widget_map
++                .get(&pin)
++                .unwrap()
++                .configuration_default()
++                .default_device(),
++            path
++        );
+ 
+         // Set power state 0 (on) for all widgets in path
+         for &addr in &path {
+             self.set_power_state(addr, 0)?;
+         }
+ 
+-        // Pin enable (0x80 = headphone amp enable, 0x40 = output enable)
+-        self.cmd.cmd12(pin, 0x707, 0xC0)?;
++        // Each widget of the path listens to the next one: a widget with several inputs that is
++        // not a mixer has one of them selected.
++        for pair in path.windows(2) {
++            let widget = self.widget_map.get(&pair[0]).unwrap();
++            let index = widget.connections.iter().position(|&next| next == pair[1]);
++            let selects = widget.connections.len() > 1
++                && widget.widget_type() != HDAWidgetType::AudioMixer;
++            if let (Some(index), true) = (index, selects) {
++                self.cmd.cmd12(pair[0], 0x701, index as u8)?;
++            }
++        }
+ 
+-        // EAPD enable
+-        self.cmd.cmd12(pin, 0x70C, 2)?;
++        // Pin enable (0x40 = output enable, 0x80 = headphone amp enable, where the pin has one)
++        let pin_caps = self.cmd.cmd12(pin, 0xF00, 0x0C)?;
++        let headphone_amp = if pin_caps & (1 << 3) != 0 { 0x80 } else { 0 };
++        self.cmd.cmd12(pin, 0x707, 0x40 | headphone_amp)?;
++
++        // EAPD enable, on every pin that has the control: it switches an amplifier outside the
++        // codec, and the one of a machine's speaker is often wired to another pin's.
++        let pins: Vec<WidgetAddr> = self
++            .widget_map
++            .values()
++            .filter(|widget| widget.widget_type() == HDAWidgetType::PinComplex)
++            .map(|widget| widget.addr)
++            .collect();
++        for addr in pins {
++            if self.cmd.cmd12(addr, 0xF00, 0x0C)? & (1 << 16) != 0 {
++                self.cmd.cmd12(addr, 0x70C, 2)?;
++            }
++        }
+ 
+         // Set DAC stream and channel
+         self.set_stream_channel(dac, 1, 0)?;
+@@ -523,10 +603,22 @@
+             // Read widget capabilities
+             let caps = self.cmd.cmd12(addr, 0xF00, 0x09)?;
+ 
+-            //TODO: do we need to set any other indexes?
++            // The input of a mixer that the path comes in through; its other inputs stay as
++            // they are.
+             let left = true;
+             let right = true;
+-            let index = 0;
++            let index = path
++                .iter()
++                .position(|&widget| widget == addr)
++                .and_then(|at| path.get(at + 1))
++                .and_then(|next| {
++                    let widget = self.widget_map.get(&addr)?;
++                    if widget.widget_type() != HDAWidgetType::AudioMixer {
++                        return None;
++                    }
++                    widget.connections.iter().position(|other| other == next)
++                })
++                .unwrap_or(0) as u8;
+             let mute = false;
+ 
+             // Check for input amp

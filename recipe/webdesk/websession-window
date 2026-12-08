@@ -10,7 +10,8 @@ while true; do
     # Now and then WebKit hangs on Redox while starting its helper processes, with a black screen, and stays
     # so. If the helpers are not there after a while, the window is killed, and the loop starts it again.
     # There are two at least, one for the network and one for each page: the hang was also seen with the
-    # first there and the second never coming.
+    # first there and the second never coming. (With both there and the page still not coming, webdesk-view
+    # ends by itself, and the loop starts it again too.)
     sleep 15
     if [ "$(ps | grep 'webkit2gtk-4.1/WebK' | cut -d' ' -f1 | sort -u | wc -l)" -lt 2 ]; then
         echo "websession-window: the page did not start; starting it again"

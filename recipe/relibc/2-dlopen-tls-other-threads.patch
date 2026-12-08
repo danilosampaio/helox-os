@@ -1,5 +1,5 @@
 diff --git a/src/header/dl-tls/mod.rs b/src/header/dl-tls/mod.rs
-index eab935d7..4e2699d9 100644
+index eab935d..4e2699d 100644
 --- a/src/header/dl-tls/mod.rs
 +++ b/src/header/dl-tls/mod.rs
 @@ -22,6 +22,10 @@ pub struct dl_tls_index {
@@ -14,7 +14,7 @@ index eab935d7..4e2699d9 100644
  
      #[cfg(feature = "trace_tls")]
 diff --git a/src/ld_so/linker.rs b/src/ld_so/linker.rs
-index d00dcbe0..4a12c646 100644
+index d00dcbe..df14a81 100644
 --- a/src/ld_so/linker.rs
 +++ b/src/ld_so/linker.rs
 @@ -12,7 +12,7 @@ use object::{
@@ -35,7 +35,35 @@ index d00dcbe0..4a12c646 100644
  };
  
  #[derive(Debug, Copy, Clone)]
-@@ -766,6 +766,8 @@ impl Linker {
+@@ -663,7 +663,8 @@ impl Linker {
+         let mut new_objects = Vec::new();
+         let mut objects_data = Vec::new();
+         let mut tcb_masters = Vec::new();
+-        let loaded_dso = self.load_objects_recursive(
++        let tls_modules_before = self.next_tls_module_id;
++        let loaded_dso = match self.load_objects_recursive(
+             path,
+             runpath,
+             base_addr,
+@@ -673,7 +674,16 @@ impl Linker {
+             &mut tcb_masters,
+             None,
+             scope,
+-        )?;
++        ) {
++            Ok(dso) => dso,
++            Err(err) => {
++                // What was loaded before the failure is given up, and its modules never get into
++                // the masters list: their numbers are for the next ones, or every module after
++                // them would be looked for one place too far in that list.
++                self.next_tls_module_id = tls_modules_before;
++                return Err(err);
++            }
++        };
+ 
+         unsafe {
+             if !dlopened {
+@@ -766,6 +776,8 @@ impl Linker {
                      }
                  }
  
@@ -44,8 +72,18 @@ index d00dcbe0..4a12c646 100644
                  tcb.append_masters(tcb_masters);
                  // Copy the master data into the static TLS block.
                  tcb.copy_masters().map_err(|_| DlError::Malformed)?;
+@@ -783,6 +795,9 @@ impl Linker {
+                 let tcb = Tcb::current().expect("failed to get current tcb");
+ 
+                 // TLS variables for dlopen'ed objects are lazily allocated in `__tls_get_addr`.
++                // The new modules go after those of every `dlopen` before this one, also of those
++                // other threads did: a module's place in the list is its number.
++                tcb.refresh_masters();
+                 tcb.append_masters(tcb_masters);
+             }
+         }
 diff --git a/src/ld_so/tcb.rs b/src/ld_so/tcb.rs
-index fbb99276..b7a75eb5 100644
+index fbb9927..b7a75eb 100644
 --- a/src/ld_so/tcb.rs
 +++ b/src/ld_so/tcb.rs
 @@ -1,10 +1,10 @@
@@ -141,7 +179,7 @@ index fbb99276..b7a75eb5 100644
                      let offset = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
                          // x86{_64} TLS layout is backwards
 diff --git a/src/pthread/mod.rs b/src/pthread/mod.rs
-index 1a5ee232..62729993 100644
+index 1a5ee23..6272999 100644
 --- a/src/pthread/mod.rs
 +++ b/src/pthread/mod.rs
 @@ -168,6 +168,7 @@ pub(crate) unsafe fn create(

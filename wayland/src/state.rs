@@ -80,6 +80,8 @@ pub struct Host {
     pub asked: u32,
     /// The person asked to close the window once already.
     pub closing: bool,
+    /// The Orbital window was taken off the screen because the program has no window left.
+    pub put_away: bool,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -155,6 +157,7 @@ impl Host {
             program: None,
             asked: 0,
             closing: false,
+            put_away: false,
             compositor_state: CompositorState::new::<Host>(&handle),
             xdg_shell_state: XdgShellState::new::<Host>(&handle),
             shm_state: ShmState::new::<Host>(&handle, vec![]),

@@ -132,7 +132,12 @@ pub fn network() -> io::Result<Value> {
     };
     // An address of all zeros is what the system has before the network gave it one.
     let address = address.filter(|address| address != "0.0.0.0");
-    Ok(json!({ "address": address, "router": kept("ip_router"), "names": kept("dns") }))
+    // Bytes received and sent since the system started, as its network stack counts them (our change to
+    // it); nothing where it does not say.
+    let traffic = fs::read_to_string("/scheme/netcfg/traffic").ok();
+    let mut counts = traffic.iter().flat_map(|text| text.split_whitespace()).map(|count| count.parse::<u64>().ok());
+    let (received, sent) = (counts.next().flatten(), counts.next().flatten());
+    Ok(json!({ "address": address, "router": kept("ip_router"), "names": kept("dns"), "received": received, "sent": sent }))
 }
 
 /// The wireless card as its driver describes it, in the two files of its scheme: `status`, a `name=value`
@@ -171,4 +176,61 @@ pub fn wifi() -> io::Result<Value> {
         "address": of("mac"),
         "networks": networks.into_iter().map(|(name, signal, channel, security)| json!({ "ssid": name, "signal": signal, "channel": channel, "security": security })).collect::<Vec<_>>(),
     }))
+}
+
+/// The sound of the machine: whether there is any, and how loud, 0 to 100. Redox's mixer (`audiod`) keeps
+/// the loudness in `/scheme/audio/volume`, and is there only when the driver of a sound card started.
+/// `HELOX_SOUND` names another folder with a `volume` file, for trying the desktop where there is none.
+pub fn sound() -> io::Result<Value> {
+    let Ok(told) = fs::read_to_string(format!("{}/volume", sound_folder())) else {
+        return Ok(json!({ "present": false }));
+    };
+    Ok(json!({ "present": true, "volume": told.trim().parse::<u8>().unwrap_or(0).min(100) }))
+}
+
+/// Sets how loud, and plays a short note at the new loudness: the person hears what they chose.
+pub fn set_volume(volume: u8) -> io::Result<Value> {
+    let folder = sound_folder();
+    fs::write(format!("{folder}/volume"), volume.min(100).to_string())?;
+    if folder.starts_with("/scheme/") {
+        std::thread::spawn(move || {
+            let _ = note(&folder);
+        });
+    }
+    sound()
+}
+
+fn sound_folder() -> String {
+    std::env::var("HELOX_SOUND").unwrap_or_else(|_| "/scheme/audio".into())
+}
+
+/// A fifth of a second of one tone (660 Hz), rising and falling so that it does not click, as the mixer
+/// takes sound: two channels of 16 bits, 44 100 times a second. The mixer takes a little at a time and
+/// says "later" when it has enough.
+fn note(folder: &str) -> io::Result<()> {
+    use std::io::Write;
+    const RATE: f32 = 44_100.0;
+    const FRAMES: usize = 8820;
+    let mut sound = Vec::with_capacity(FRAMES * 4);
+    for frame in 0..FRAMES {
+        let edge = (frame.min(FRAMES - frame) as f32 / 900.0).min(1.0);
+        let sample = ((frame as f32 * 660.0 * std::f32::consts::TAU / RATE).sin() * edge * 14_000.0) as i16;
+        sound.extend_from_slice(&sample.to_le_bytes());
+        sound.extend_from_slice(&sample.to_le_bytes());
+    }
+    let mut mixer = fs::OpenOptions::new().write(true).open(folder)?;
+    let mut rest = &sound[..];
+    let mut patience = 400;
+    while !rest.is_empty() && patience > 0 {
+        match mixer.write(&rest[..rest.len().min(2048)]) {
+            Ok(taken) if taken > 0 => rest = &rest[taken..],
+            _ => {
+                patience -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+    // The mixer drops what a program has not yet played when the program closes: wait it out.
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    Ok(())
 }

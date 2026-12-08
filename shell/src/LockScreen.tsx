@@ -53,7 +53,7 @@ export function LockScreen({ onUnlock }: { onUnlock: () => void }) {
   };
 
   return (
-    <div role="dialog" aria-modal aria-label={t.lock.title} className="absolute inset-0 z-50 bg-[#01060b]">
+    <div role="dialog" aria-modal aria-label={t.lock.title} className="hud-wall absolute inset-0 z-50">
       <Backdrop />
       <form onSubmit={submit} className="hud-corners absolute bottom-16 left-1/2 flex -translate-x-1/2 items-end gap-3 border border-primary/30 bg-card/90 px-5 py-4">
         <Lock aria-hidden className="mb-2.5 size-4 text-primary" />

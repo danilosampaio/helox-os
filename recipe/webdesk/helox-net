@@ -5,6 +5,7 @@
 
 wifi=/scheme/wifi
 refused=0
+said=""
 
 while true; do
     # The wireless card, when there is one: its driver says where it stands and takes orders on "control".
@@ -42,7 +43,18 @@ while true; do
             read -r address < "$at"
             [ "$address" = "Not configured" ] || continue
             [ "$iface" = wlan0 ] && [ "$state" != connected ] && continue
-            dhcpd "$iface" 2 > /dev/null 2>&1 && break
+            # What came of it goes to the console when it is not what the last try said: without a
+            # cable this is tried for ever.
+            if answer="$(dhcpd -v "$iface" 2 2>&1)"; then
+                echo "helox-net: $iface was given an address"
+                echo "$answer"
+                said=""
+                break
+            elif [ "$answer" != "$said" ]; then
+                echo "helox-net: no address for $iface"
+                echo "$answer"
+                said="$answer"
+            fi
         done
     fi
 

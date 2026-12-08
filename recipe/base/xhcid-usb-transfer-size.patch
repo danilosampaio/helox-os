@@ -1,0 +1,20 @@
+diff --git a/drivers/usb/xhcid/src/xhci/transfer.rs b/drivers/usb/xhcid/src/xhci/transfer.rs
+index 364d878..e496011 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer.rs
+@@ -469,6 +469,15 @@ impl<const N: usize> Xhci<N> {
+                 "CUSTOM_TRANSFER",
+                 |trb, cycle| {
+                     let len = cmp::min(bytes_left, max_transfer_size as usize) as u32;
++                    // How many packets of the transfer are still to come after this piece: none
++                    // after the last one. A controller that is told of more waits for them. (It
++                    // was told 16 after the only piece of a transfer, whatever its length. An
++                    // emulated controller does not look; a real one never ended a transfer out, so
++                    // no USB disk answered its first command.)
++                    let estimated_td_size = cmp::min(
++                        div_round_up(bytes_left - len as usize, cmp::max(max_packet_size as usize, 1)),
++                        0x1F,
++                    ) as u8;
+ 
+                     // set the interrupt on completion (IOC) flag for the last trb.
+                     let ioc = bytes_left <= max_transfer_size as usize;

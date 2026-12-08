@@ -29,6 +29,10 @@ impl XdgShellHandler for Host {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        if self.put_away {
+            self.put_away = false;
+            self.window.set_flag(orbclient::WindowFlag::Hidden, false);
+        }
         self.output.enter(surface.wl_surface());
         self.windows.push(Mapped {
             window: Window::new_wayland_window(surface),
@@ -40,6 +44,12 @@ impl XdgShellHandler for Host {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.windows
             .retain(|mapped| mapped.window.toplevel() != Some(&surface));
+        if self.windows.is_empty() && !self.put_away {
+            // The program's last window is gone, and the program itself is about to be (Firefox takes
+            // a second to end): an empty window with its title bar is not left on the screen meanwhile.
+            self.put_away = true;
+            self.window.set_flag(orbclient::WindowFlag::Hidden, true);
+        }
         self.focus_front();
         self.retitle();
         self.dirty = true;

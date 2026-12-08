@@ -3,10 +3,13 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 
 import { APPS, type App as AppInfo } from "./apps";
 import { Backdrop } from "./Backdrop";
+import { CaptureNote } from "./CaptureNote";
 import { Dock } from "./Dock";
 import { Launcher } from "./Launcher";
 import { LockScreen } from "./LockScreen";
 import { t, timeZone } from "./messages";
+import { useReading, type Stats } from "./meters";
+import { useNetwork } from "./network";
 import { shortcutOf, type Shortcut } from "./shortcuts";
 import { Toasts } from "./Toasts";
 import { notify } from "./notices";
@@ -14,9 +17,10 @@ import { openApp, useOpenedApps, useOutsideWindows } from "./outside";
 import { hasProgram, program } from "./program";
 import { useVeiled } from "./veil";
 import { bridge, broker } from "./system";
+import { Switcher, type Switched } from "./Switcher";
 import { Taskbar } from "./Taskbar";
 import { Window } from "./Window";
-import { type Action, activeWindow, initialState, reduce } from "./windows";
+import { type Action, activeWindow, initialState, reduce, titleOf } from "./windows";
 
 /** The desktop: the strip at the top, the windows over the backdrop, and the dock at the bottom. */
 export function App() {
@@ -24,7 +28,14 @@ export function App() {
   const [dragging, setDragging] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [locked, setLocked] = useState(false);
+  // Alt+Tab while Alt is held: the windows it goes round, and the one it is at (see Switcher.tsx).
+  const [switching, setSwitching] = useState<{ items: Switched[]; index: number } | null>(null);
+  const switchingNow = useRef(switching);
+  switchingNow.current = switching;
   const veiled = useVeiled();
+  // The machine's figures, asked for once and shown twice: in the strip's meters and on the wall.
+  const { reading } = useReading((method, params) => bridge.call<Stats>(method, params), false);
+  const network = useNetwork();
   // The apps that are programs of their own have their windows over the desktop, and so over the windows
   // of the desktop's own apps. Whichever kind was opened or chosen last is the one in front: the desktop
   // comes in front of the others' windows for its own, and goes back behind when one of theirs is opened.
@@ -39,8 +50,6 @@ export function App() {
 
   useEffect(() => {
     void bridge.call<{ live?: boolean }>("sys.info").then((info) => setLive(info.live === true), () => undefined);
-    // The window program says where it kept a picture of the screen, or that it could not.
-    (window as unknown as { __webdeskShot: (kept: { path?: string }) => void }).__webdeskShot = (kept) => notify(kept.path ? t.shot.saved(kept.path) : t.shot.failed);
   }, []);
   const desktop = useRef<HTMLElement>(null);
   const active = activeWindow(state.windows);
@@ -66,6 +75,11 @@ export function App() {
   // had the keyboard gets it again.
   const lastInUse = useRef<number | undefined>(undefined);
   if (!front && inUse) lastInUse.current = inUse.id;
+  // A press on the strip gives the desktop the keyboard, and the list of windows then names none as in
+  // use: the strip goes on showing the one that was, or the buttons it has for that window would be gone
+  // before the press on one of them is over (the close button then did nothing, now and then). A press
+  // on the wall itself is the person turning away from the window.
+  const shown = inUse ?? (behind || !active ? outside.find((win) => win.id === lastInUse.current && !win.hidden) : undefined);
   const backToUse = () => {
     const back = lastInUse.current;
     if (behind && back !== undefined && outsideNow.current.some((win) => win.id === back && !win.hidden)) program.window(back, "focus");
@@ -78,19 +92,23 @@ export function App() {
   // A menu or a panel of the strip does not bring the whole desktop in front, which would hide the
   // window in use: only where the menu is, the desktop is drawn over the windows. Where that is, is
   // looked at for as long as it is open, and told once it has stayed the same for a moment (by then
-  // it is drawn too).
+  // it is drawn too). The page's measure is not the screen's (the page is enlarged on a dense
+  // screen): the page's width goes first, for the window program to work the places out from.
   useEffect(() => {
     if (!hasProgram() || !veiled) return;
     let seen = "";
     let told = "";
     let frame = 0;
     const look = () => {
-      const places = [...document.querySelectorAll("[data-radix-popper-content-wrapper] > *")]
+      const places = [...document.querySelectorAll("[data-radix-popper-content-wrapper] > *, [data-over-windows]")]
         .map((menu) => menu.getBoundingClientRect())
         .filter((place) => place.bottom > 0 && place.width > 0)
-        .map((place) => [Math.floor(place.left) - 2, Math.floor(place.top) - 2, Math.ceil(place.width) + 4, Math.ceil(place.height) + 4].join(" "))
+        .map((place) => [place.left, place.top, place.width, place.height].map((number) => number.toFixed(2)).join(" "))
         .join(" ");
-      if (places === seen && places !== told) program.over((told = places));
+      if (places === seen && places !== told) {
+        told = places;
+        program.over(places && `${document.documentElement.getBoundingClientRect().width.toFixed(2)} ${places}`);
+      }
       seen = places;
       frame = requestAnimationFrame(look);
     };
@@ -102,6 +120,13 @@ export function App() {
       if (document.hasFocus()) backToUse();
     };
   }, [veiled]);
+
+  // A press on the strip's buttons for the screen took the keyboard from the window in use: it gets the
+  // keyboard back first, so that the picture is of the screen as it was.
+  const capture = (what: "shot" | "record") => {
+    backToUse();
+    setTimeout(() => program.capture(what), 200);
+  };
 
   const lock = useCallback(() => {
     setChoosing(false);
@@ -142,9 +167,11 @@ export function App() {
   }, []);
 
   // One of the windows outside the page, chosen in the strip or by Alt+Tab: the desktop goes behind them.
-  const toOutside = useCallback((id: number, deed: "focus" | "hide" | "close") => {
+  const toOutside = useCallback((id: number, deed: "focus" | "hide" | "close" | "max") => {
     setBehind(true);
     program.window(id, deed);
+    // Made larger or smaller from the strip, it is still the window in use: the keyboard goes back to it.
+    if (deed === "max") program.window(id, "focus");
   }, []);
 
   // The desktop's key combinations, pressed here or handed over by the page of an app.
@@ -153,9 +180,7 @@ export function App() {
     if (locked) return;
     const start = (id: AppInfo["id"]) => launch(APPS.find((app) => app.id === id)!);
     if (shortcut === "shot") {
-      // Named by the day and the time here, which the window program has no way to know in the machine's zone.
-      const when = new Date().toLocaleString("sv-SE", { timeZone }).replace(/[: ]/g, "-");
-      if (hasProgram()) program.shot(`${t.shot.name} ${when}.png`);
+      if (hasProgram()) program.capture("shot");
       else notify(t.shot.failed);
     } else if (shortcut === "lock") lock();
     else if (shortcut === "launcher") setChoosing((now) => !now);
@@ -163,13 +188,20 @@ export function App() {
     else if (shortcut === "close" && inUse) toOutside(inUse.id, "close");
     else if (shortcut === "close" && !behind && active) dispatch({ type: "close", id: active.id });
     else if (shortcut === "switch") {
-      // Each press brings up the window left alone the longest, of either kind: they all come round.
-      const others = [
-        ...outside.map((win) => ({ key: `o${win.id}`, go: () => toOutside(win.id, "focus") })),
-        ...state.windows.map((win) => ({ key: `p${win.id}`, go: () => act({ type: "focus", id: win.id }) })),
-      ].filter((window) => window.key !== inUseKey);
-      const at = (key: string) => used.current.at.get(key) ?? 0;
-      others.sort((a, b) => at(a.key) - at(b.key))[0]?.go();
+      // The first press shows the windows of either kind, the one in use first and the others as they
+      // were last used, and stands at the one used before it; each further press goes one on. Letting
+      // go of Alt brings up the one it stands at (below).
+      if (switching) {
+        setSwitching({ items: switching.items, index: (switching.index + 1) % switching.items.length });
+        return;
+      }
+      const at = (key: string) => (key === inUseKey ? Infinity : (used.current.at.get(key) ?? 0));
+      const items: Switched[] = [
+        ...outside.map((win) => ({ key: `o${win.id}`, title: win.title, go: () => toOutside(win.id, "focus") })),
+        ...state.windows.map((win) => ({ key: `p${win.id}`, title: titleOf(win), go: () => act({ type: "focus", id: win.id }) })),
+      ].sort((a, b) => at(b.key) - at(a.key));
+      if (items.length > 1) setSwitching({ items, index: inUseKey ? 1 : 0 });
+      else items[0]?.go();
     }
   };
   useEffect(() => {
@@ -179,9 +211,25 @@ export function App() {
       event.preventDefault();
       shortcuts.current(shortcut);
     };
+    // Alt let go ends Alt+Tab at the window it stands at; Escape ends it where it began.
+    const onKeyUp = (event: KeyboardEvent) => {
+      const now = switchingNow.current;
+      if (!now || event.key !== "Alt") return;
+      setSwitching(null);
+      now.items[now.index]?.go();
+    };
+    const onEscape = (event: KeyboardEvent) => {
+      if (switchingNow.current && event.key === "Escape") setSwitching(null);
+    };
     addEventListener("keydown", onKey, true);
+    addEventListener("keydown", onEscape, true);
+    addEventListener("keyup", onKeyUp, true);
     broker.onShortcut = (shortcut) => shortcuts.current(shortcut);
-    return () => removeEventListener("keydown", onKey, true);
+    return () => {
+      removeEventListener("keydown", onKey, true);
+      removeEventListener("keydown", onEscape, true);
+      removeEventListener("keyup", onKeyUp, true);
+    };
   }, []);
 
   // A click inside an app's page never reaches this document: the page taking the focus is what tells of it.
@@ -196,17 +244,26 @@ export function App() {
 
   return (
     // Nothing of the desktop itself is text to select or a thing to drag: only what is inside the apps is.
-    <div className="relative flex h-full flex-col bg-[#01060b] select-none [&_*]:[-webkit-user-drag:none]">
+    <div className="hud-wall relative flex h-full flex-col select-none [&_*]:[-webkit-user-drag:none]">
       {/* Behind a locked screen nothing can be reached, by pointer or by keyboard. */}
       <div inert={locked} className="contents">
-      <Taskbar windows={inOpeningOrder} active={behind ? undefined : active} dispatch={act} outside={outside} onOutside={(win) => toOutside(win.id, win.focused && !win.hidden ? "hide" : "focus")} onLauncher={() => setChoosing((now) => !now)} onLock={lock} onMonitor={() => shortcuts.current("monitor")} />
-      <main ref={desktop} id="desktop" className={cn("relative min-h-0 flex-1 overflow-hidden", dragging && "select-none [&_iframe]:pointer-events-none")}>
-        <Backdrop />
+      <Taskbar windows={inOpeningOrder} active={behind ? undefined : active} dispatch={act} outside={outside} onOutside={(win) => toOutside(win.id, win.focused && !win.hidden ? "hide" : "focus")} onWindow={toOutside} shown={shown} onLauncher={() => setChoosing((now) => !now)} onLock={lock} onMonitor={() => shortcuts.current("monitor")} onCapture={capture} reading={reading} network={network} />
+      <main
+        ref={desktop}
+        id="desktop"
+        className={cn("relative min-h-0 flex-1 overflow-hidden", dragging && "select-none [&_iframe]:pointer-events-none")}
+        onPointerDown={(event) => {
+          if (event.target === event.currentTarget) lastInUse.current = undefined;
+        }}
+      >
+        <Backdrop reading={reading} network={network} />
         {inOpeningOrder.map((win) => (
           <Window key={win.id} win={win} zIndex={state.windows.indexOf(win) + 1} active={win === active} desktop={desktop} dispatch={act} onDragging={setDragging} />
         ))}
         {choosing && <Launcher apps={offered} onClose={() => setChoosing(false)} onLaunch={launch} />}
         <Toasts />
+        <CaptureNote />
+        {switching && <Switcher items={switching.items} index={switching.index} />}
       </main>
       <Dock apps={offered} running={running} onLaunch={launch} />
       </div>

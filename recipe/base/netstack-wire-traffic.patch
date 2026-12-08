@@ -1,0 +1,73 @@
+--- a/netstack/src/link/ethernet.rs
++++ b/netstack/src/link/ethernet.rs
+@@ -12,6 +12,12 @@
+ };
+ 
+ use super::LinkDevice;
++use std::sync::atomic::{AtomicU64, Ordering};
++
++/// Bytes taken from the network's cards and given to them since the stack started, frames and all: what
++/// `/scheme/netcfg/traffic` tells, for a desktop to show how busy the network is.
++pub static RECEIVED: AtomicU64 = AtomicU64::new(0);
++pub static SENT: AtomicU64 = AtomicU64::new(0);
+ 
+ struct Neighbor {
+     hardware_address: EthernetAddress,
+@@ -99,6 +105,8 @@
+                 "Dropped outboud packet on {} (failed to write to network file)",
+                 self.name
+             )
++        } else {
++            SENT.fetch_add(self.output_buffer.len() as u64, Ordering::Relaxed);
+         }
+     }
+ 
+@@ -347,15 +355,20 @@
+ 
+         let mut input_buffer = std::mem::take(&mut self.input_buffer);
+         loop {
+-            if let Err(e) = self.network_file.read(&mut input_buffer) {
+-                if e.kind() != ErrorKind::WouldBlock {
+-                    error!("Failed to read ethernet device on link {}", self.name);
+-                } else {
+-                    // No packet to read but we check if we have arp to send
+-                    self.send_arp(now);
++            match self.network_file.read(&mut input_buffer) {
++                Ok(count) => {
++                    RECEIVED.fetch_add(count as u64, Ordering::Relaxed);
++                }
++                Err(e) => {
++                    if e.kind() != ErrorKind::WouldBlock {
++                        error!("Failed to read ethernet device on link {}", self.name);
++                    } else {
++                        // No packet to read but we check if we have arp to send
++                        self.send_arp(now);
++                    }
++                    self.input_buffer = input_buffer;
++                    return None;
+                 }
+-                self.input_buffer = input_buffer;
+-                return None;
+             }
+             let packet = EthernetFrame::new_unchecked(&input_buffer[..]);
+             let Ok(repr) = EthernetRepr::parse(&packet) else {
+--- a/netstack/src/scheme/netcfg/mod.rs
++++ b/netstack/src/scheme/netcfg/mod.rs
+@@ -267,6 +267,17 @@
+                 }
+             },
+         },
++        // Helox: bytes received and sent on every card since the stack started, "RECEIVED SENT".
++        "traffic" => {
++            ro [] || {
++                use std::sync::atomic::Ordering;
++                format!(
++                    "{} {}\n",
++                    crate::link::ethernet::RECEIVED.load(Ordering::Relaxed),
++                    crate::link::ethernet::SENT.load(Ordering::Relaxed)
++                )
++            }
++        },
+         "ifaces" => {
+             // Helox: an interface for the cable and one for the wireless card, each with the same files.
+             "eth0" => {

@@ -1,0 +1,15 @@
+--- a/src/mount/redox/resource.rs
++++ b/src/mount/redox/resource.rs
+@@ -263,7 +263,11 @@
+     }
+ 
+     fn sync(&mut self, _fmaps: &mut Fmaps, _tx: &mut Transaction<D>) -> Result<()> {
+-        Err(Error::new(EBADF))
++        // fsync on a directory is how a program makes the creation or removal of a file last, and
++        // it works everywhere else. Here every change to a directory is already on disk when the
++        // call that made it returns, so there is nothing left to do; refusing it made SQLite take
++        // a finished transaction for a failed one.
++        Ok(())
+     }
+ 
+     fn truncate(&mut self, _len: u64, _tx: &mut Transaction<D>) -> Result<()> {

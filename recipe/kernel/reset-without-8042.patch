@@ -1,8 +1,69 @@
 diff --git a/src/arch/x86_shared/stop.rs b/src/arch/x86_shared/stop.rs
-index 498345b..e08a281 100644
+index 498345b..1da159e 100644
 --- a/src/arch/x86_shared/stop.rs
 +++ b/src/arch/x86_shared/stop.rs
-@@ -14,10 +14,29 @@ pub unsafe fn kreset() -> ! {
+@@ -6,16 +6,75 @@ use crate::{
+     time,
+ };
+ 
++/// The port and the value that reset the machine, as its firmware says in the ACPI tables (the FADT's
++/// reset register), when it names a port.
++fn acpi_reset_port() -> Option<(u16, u8)> {
++    const FLAGS: usize = 112;
++    const RESET_REG_SUP: u32 = 1 << 10;
++    const RESET_REG: usize = 116;
++    const RESET_VALUE: usize = 128;
++    const SYSTEM_IO: u8 = 1;
++
++    let fadts = crate::acpi::find_sdt("FACP");
++    let fadt = *fadts.first()?;
++    if (fadt.length as usize) <= RESET_VALUE {
++        return None;
++    }
++    let bytes = fadt as *const crate::acpi::sdt::Sdt as *const u8;
++    unsafe {
++        let flags = u32::from_le((bytes.add(FLAGS) as *const u32).read_unaligned());
++        let space = bytes.add(RESET_REG).read();
++        let address = u64::from_le((bytes.add(RESET_REG + 4) as *const u64).read_unaligned());
++        if flags & RESET_REG_SUP == 0 || space != SYSTEM_IO || address == 0 || address > 0xFFFF {
++            return None;
++        }
++        Some((address as u16, bytes.add(RESET_VALUE).read()))
++    }
++}
++
++/// Time for a reset that was asked for to happen, before the next way is tried.
++fn reset_pause() {
++    for _ in 0..1_000_000 {
++        core::hint::spin_loop();
++    }
++}
++
+ pub unsafe fn kreset() -> ! {
+     unsafe {
+         info!("kreset");
+ 
++        // The way the firmware names, first: on a machine of today the others may not be there, and
++        // its keyboard controller may be one the firmware plays, which answers a reset by hanging.
++        if let Some((port, value)) = acpi_reset_port() {
++            println!("Reset with ACPI: {:#X} to port {:#X}", value, port);
++            Pio::<u8>::new(port).write(value);
++            reset_pause();
++        }
++
++        // The chipset's reset control register: a warm reset, then a cold one.
++        {
++            println!("Reset with port 0xCF9");
++            let mut port = Pio::<u8>::new(0xCF9);
++            for value in [0x06, 0x0E] {
++                port.write(0x02);
++                reset_pause();
++                port.write(value);
++                reset_pause();
++            }
++        }
++
+         // 8042 reset
          {
              println!("Reset with 8042");
              let mut port = Pio::<u8>::new(0x64);
@@ -14,22 +75,7 @@ index 498345b..e08a281 100644
 +                }
 +            }
              port.write(0xFE);
++            reset_pause();
          }
  
-+        // The chipset's reset control register, for machines without an 8042.
-+        {
-+            println!("Reset with port 0xCF9");
-+            let mut port = Pio::<u8>::new(0xCF9);
-+            port.write(0x02);
-+            for _ in 0..100_000 {
-+                core::hint::spin_loop();
-+            }
-+            port.write(0x06);
-+            for _ in 0..100_000 {
-+                core::hint::spin_loop();
-+            }
-+        }
-+
          emergency_reset();
-     }
- }

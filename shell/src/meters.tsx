@@ -64,6 +64,13 @@ export function useReading(ask: (method: string, params: object) => Promise<Stat
   return { reading, failure };
 }
 
+/** A rate in bytes a second, short: "850 B/s", "12 KB/s", "3,4 MB/s". */
+export function rateText(bytes: number): string {
+  if (bytes < 1000) return `${Math.round(bytes)} B/s`;
+  if (bytes < 1e6) return `${Math.round(bytes / 1000)} KB/s`;
+  return `${(bytes / 1e6).toLocaleString(locale, { maximumFractionDigits: 1 })} MB/s`;
+}
+
 const whole = (part: number) => Math.round(Math.min(Math.max(part, 0), 1) * 100);
 
 /** A measure from nothing to all, as a bar and the number beside it. */
@@ -77,7 +84,7 @@ export function Gauge({ label, part, detail }: { label: string; part: number; de
       </div>
       <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} className="flex items-center gap-3">
         <div className="h-2 flex-1 bg-primary/15">
-          <div className={`h-full transition-[width] duration-500 ${percent >= 90 ? "bg-destructive" : "bg-primary shadow-[0_0_8px_var(--primary)]"}`} style={{ width: `${percent}%` }} />
+          <div className={`h-full transition-[width] duration-500 ${percent >= 90 ? "bg-destructive" : "bg-primary shadow-[0_0_4px_var(--primary)]"}`} style={{ width: `${percent}%` }} />
         </div>
         <span className="w-12 text-right font-mono text-sm tabular-nums">{percent}%</span>
       </div>

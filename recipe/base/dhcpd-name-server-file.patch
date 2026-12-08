@@ -1,0 +1,16 @@
+--- a/dhcpd/src/main.rs
++++ b/dhcpd/src/main.rs
+@@ -355,6 +355,13 @@
+                 "failed to set name server"
+             );
+ 
++            // Programs of an ordinary user cannot open the netcfg scheme, and look the server up in
++            // this file: without it they asked the server the image was made with, whatever the
++            // network said.
++            if let Err(err) = std::fs::write("/etc/net/dns", format!("{}\n", nameserver)) {
++                println!("DHCP: failed to write /etc/net/dns: {}", err);
++            }
++
+             if verbose {
+                 let new_dns = try_fmt!(get_cfg_value("resolv/nameserver"), "failed to get dns");
+                 println!("DHCP: New DNS: {}", new_dns.trim());

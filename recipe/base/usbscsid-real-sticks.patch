@@ -1,0 +1,621 @@
+diff --git a/drivers/storage/usbscsid/Cargo.toml b/drivers/storage/usbscsid/Cargo.toml
+index b700ba7..f82e15d 100644
+--- a/drivers/storage/usbscsid/Cargo.toml
++++ b/drivers/storage/usbscsid/Cargo.toml
+@@ -13,7 +13,6 @@ base64 = "0.23" # Only for debugging
+ libredox.workspace = true
+ plain.workspace = true
+ driver-block = { path = "../driver-block" }
+-daemon = { path = "../../../daemon" }
+ redox_event.workspace = true
+ redox_syscall = { workspace = true, features = ["std"] }
+ thiserror.workspace = true
+diff --git a/drivers/storage/usbscsid/src/main.rs b/drivers/storage/usbscsid/src/main.rs
+index 98f6cb1..c9aef84 100644
+--- a/drivers/storage/usbscsid/src/main.rs
++++ b/drivers/storage/usbscsid/src/main.rs
+@@ -11,10 +11,9 @@ pub mod scsi;
+ use crate::protocol::Protocol;
+ use crate::scsi::Scsi;
+ 
++// Started by xhcid for a device that is plugged in, not by init: there is nobody to tell that it
++// is ready, so it is an ordinary program.
+ fn main() {
+-    daemon::Daemon::new(daemon);
+-}
+-fn daemon(daemon: daemon::Daemon) -> ! {
+     let mut args = env::args().skip(1);
+ 
+     const USAGE: &str = "usbscsid <scheme> <port> <protocol>";
+@@ -81,11 +80,17 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+ 
+     // TODO: Let all of the USB drivers fork or be managed externally, and xhcid won't have to keep
+     // track of all the drivers.
+-    let mut scsi = Scsi::new(&mut *protocol).expect("usbscsid: failed to setup SCSI");
+-    println!("SCSI initialized");
+-    let mut buffer = [0u8; 512];
+-    scsi.read(&mut *protocol, 0, &mut buffer).unwrap();
+-    println!("DISK CONTENT: {}", base64::encode(&buffer[..]));
++    let mut scsi = match Scsi::new(&mut *protocol) {
++        Ok(scsi) => scsi,
++        Err(err) => {
++            eprintln!("usbscsid: port {port}: the disk did not start: {err}");
++            std::process::exit(1);
++        }
++    };
++    println!(
++        "usbscsid: port {}: {} blocks of {} bytes, as {}",
++        port, scsi.block_count, scsi.block_size, disk_scheme_name
++    );
+ 
+     let event_queue = event::EventQueue::new().unwrap();
+ 
+@@ -108,9 +113,6 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         &driver_block::FuturesExecutor,
+     );
+ 
+-    // FIXME should this wait notifying readiness until the disk scheme is created?
+-    daemon.ready();
+-
+     //libredox::call::setrens(0, 0).expect("usbscsid: failed to enter null namespace");
+ 
+     event_queue
+@@ -129,7 +131,6 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+         }
+     }
+ 
+-    std::process::exit(0);
+ }
+ 
+ struct UsbDisk<'a> {
+diff --git a/drivers/storage/usbscsid/src/protocol/bot.rs b/drivers/storage/usbscsid/src/protocol/bot.rs
+index bd62ef7..810eb87 100644
+--- a/drivers/storage/usbscsid/src/protocol/bot.rs
++++ b/drivers/storage/usbscsid/src/protocol/bot.rs
+@@ -86,9 +86,8 @@ pub struct BulkOnlyTransport<'a> {
+     handle: &'a XhciClientHandle,
+     bulk_in: XhciEndpHandle,
+     bulk_out: XhciEndpHandle,
+-    bulk_in_num: u8,
+-    bulk_out_num: u8,
+-    max_lun: u8,
++    bulk_in_address: u8,
++    bulk_out_address: u8,
+     current_tag: u32,
+     interface_num: u8,
+ }
+@@ -98,102 +97,75 @@ pub const FEATURE_ENDPOINT_HALT: u16 = 0;
+ impl<'a> BulkOnlyTransport<'a> {
+     pub fn init(
+         handle: &'a XhciClientHandle,
+-        config_desc: &ConfDesc,
++        _config_desc: &ConfDesc,
+         if_desc: &IfDesc,
+     ) -> Result<Self, ProtocolError> {
+         let endpoints = &if_desc.endpoints;
+ 
+-        let bulk_in_num = (endpoints
++        let bulk_in = endpoints
+             .iter()
+             .position(|endpoint| endpoint.direction() == EndpDirection::In)
+-            .unwrap()
+-            + 1) as u8;
+-        let bulk_out_num = (endpoints
++            .ok_or(ProtocolError::ProtocolError("no bulk in endpoint"))?;
++        let bulk_out = endpoints
+             .iter()
+             .position(|endpoint| endpoint.direction() == EndpDirection::Out)
+-            .unwrap()
+-            + 1) as u8;
+-
+-        let max_lun = get_max_lun(handle, 0)?;
+-        println!("BOT_MAX_LUN {}", max_lun);
++            .ok_or(ProtocolError::ProtocolError("no bulk out endpoint"))?;
+ 
++        // Not asked: how many units the device has. Only the first one is used, and a device
++        // with a single unit may answer that question with a stall.
+         Ok(Self {
+-            bulk_in: handle.open_endpoint(bulk_in_num)?,
+-            bulk_out: handle.open_endpoint(bulk_out_num)?,
+-            bulk_in_num,
+-            bulk_out_num,
++            bulk_in: handle.open_endpoint(bulk_in as u8 + 1)?,
++            bulk_out: handle.open_endpoint(bulk_out as u8 + 1)?,
++            bulk_in_address: endpoints[bulk_in].address,
++            bulk_out_address: endpoints[bulk_out].address,
+             handle,
+-            max_lun,
+             current_tag: 0,
+             interface_num: if_desc.number,
+         })
+     }
+-    fn clear_stall_in(&mut self) -> Result<(), XhciClientHandleError> {
+-        if self.bulk_in.status()? == EndpointStatus::Halted {
+-            self.bulk_in.reset(false)?;
+-            self.handle.clear_feature(
+-                PortReqRecipient::Endpoint,
+-                u16::from(self.bulk_in_num),
+-                FEATURE_ENDPOINT_HALT,
+-            )?;
+-        }
+-        Ok(())
+-    }
+-    fn clear_stall_out(&mut self) -> Result<(), XhciClientHandleError> {
+-        if self.bulk_out.status()? == EndpointStatus::Halted {
+-            self.bulk_out.reset(false)?;
+-            self.handle.clear_feature(
+-                PortReqRecipient::Endpoint,
+-                u16::from(self.bulk_out_num),
+-                FEATURE_ENDPOINT_HALT,
+-            )?;
++    /// Takes a stall away from an endpoint, on the controller's side and on the device's.
++    fn clear_stall(&mut self, input: bool) -> Result<(), XhciClientHandleError> {
++        let (endpoint, address) = if input {
++            (&mut self.bulk_in, self.bulk_in_address)
++        } else {
++            (&mut self.bulk_out, self.bulk_out_address)
++        };
++        if endpoint.status()? == EndpointStatus::Halted {
++            endpoint.reset(true)?;
+         }
+-        Ok(())
++        self.handle.clear_feature(
++            PortReqRecipient::Endpoint,
++            u16::from(address),
++            FEATURE_ENDPOINT_HALT,
++        )
+     }
++    /// What the bulk-only transport asks for after a command went wrong beyond telling how.
+     fn reset_recovery(&mut self) -> Result<(), ProtocolError> {
+         bulk_only_mass_storage_reset(self.handle, self.interface_num.into())?;
+-        self.clear_stall_in()?;
+-        self.clear_stall_out()?;
+-
+-        if self.bulk_in.status()? == EndpointStatus::Halted
+-            || self.bulk_out.status()? == EndpointStatus::Halted
+-        {
+-            return Err(ProtocolError::RecoveryFailed);
+-        }
++        self.clear_stall(true)?;
++        self.clear_stall(false)?;
+         Ok(())
+     }
+-    fn read_csw_raw(
+-        &mut self,
+-        csw_buffer: &mut [u8; 13],
+-        already: bool,
+-    ) -> Result<(), ProtocolError> {
+-        match self.bulk_in.transfer_read(&mut csw_buffer[..])? {
+-            PortTransferStatus {
+-                kind: PortTransferStatusKind::Stalled,
+-                ..
+-            } => {
+-                if already {
+-                    self.reset_recovery()?;
+-                }
+-                println!("bulk in endpoint stalled when reading CSW");
+-                self.clear_stall_in()?;
+-                self.read_csw_raw(csw_buffer, true)?;
+-            }
+-            PortTransferStatus {
+-                kind: PortTransferStatusKind::ShortPacket,
+-                bytes_transferred,
+-            } if bytes_transferred != 13 => {
+-                panic!(
+-                    "received a short packet when reading CSW ({} != 13)",
+-                    bytes_transferred
+-                )
++    fn read_csw(&mut self, csw_buffer: &mut [u8; 13]) -> Result<(), ProtocolError> {
++        for attempt in 0..2 {
++            match self.bulk_in.transfer_read(&mut csw_buffer[..])? {
++                PortTransferStatus {
++                    kind: PortTransferStatusKind::Stalled,
++                    ..
++                } if attempt == 0 => self.clear_stall(true)?,
++                PortTransferStatus {
++                    kind: PortTransferStatusKind::Success,
++                    ..
++                } => return Ok(()),
++                PortTransferStatus {
++                    kind: PortTransferStatusKind::ShortPacket,
++                    bytes_transferred: 13,
++                } => return Ok(()),
++                _ => break,
+             }
+-            _ => (),
+         }
+-        Ok(())
+-    }
+-    fn read_csw(&mut self, csw_buffer: &mut [u8; 13]) -> Result<(), ProtocolError> {
+-        self.read_csw_raw(csw_buffer, false)
++        self.reset_recovery()?;
++        Err(ProtocolError::ProtocolError("no status came for the command"))
+     }
+ }
+ 
+@@ -205,120 +177,69 @@ impl<'a> Protocol for BulkOnlyTransport<'a> {
+     ) -> Result<SendCommandStatus, ProtocolError> {
+         self.current_tag += 1;
+         let tag = self.current_tag;
++        let data_len = data.len() as u32;
+ 
+         let mut cbw_bytes = [0u8; 31];
+         let cbw = plain::from_mut_bytes::<CommandBlockWrapper>(&mut cbw_bytes).unwrap();
+-        *cbw = CommandBlockWrapper::new(tag, data.len() as u32, data.direction().into(), 0, cb)?;
++        *cbw = CommandBlockWrapper::new(tag, data_len, data.direction().into(), 0, cb)?;
+         let cbw = *cbw;
+ 
+         match self.bulk_out.transfer_write(&cbw_bytes)? {
+             PortTransferStatus {
+-                kind: PortTransferStatusKind::Stalled,
+-                ..
+-            } => {
+-                // TODO: Error handling
+-                panic!("bulk out endpoint stalled when sending CBW {:?}", cbw);
+-                //self.clear_stall_out()?;
+-                //dbg!(self.bulk_in.status()?, self.bulk_out.status()?);
++                kind: PortTransferStatusKind::Success,
++                bytes_transferred: 31,
++            } => (),
++            _ => {
++                self.reset_recovery()?;
++                return Err(ProtocolError::ProtocolError("the command was not taken"));
+             }
+-            PortTransferStatus {
+-                bytes_transferred, ..
+-            } if bytes_transferred != 31 => {
+-                panic!(
+-                    "received short packet when sending CBW ({} != 31)",
+-                    bytes_transferred
+-                );
+-            }
+-            _ => (),
+         }
+ 
+-        let early_residue: Option<NonZeroU32> = match data {
+-            DeviceReqData::In(buffer) => match self.bulk_in.transfer_read(buffer)? {
+-                PortTransferStatus {
+-                    kind,
+-                    bytes_transferred,
+-                } => match kind {
+-                    PortTransferStatusKind::Success => None,
+-                    PortTransferStatusKind::ShortPacket => {
+-                        println!(
+-                            "received short packet (len {}) when transferring data",
+-                            bytes_transferred
+-                        );
+-                        NonZeroU32::new(bytes_transferred)
+-                    }
+-                    PortTransferStatusKind::Stalled => {
+-                        panic!("bulk in endpoint stalled when reading data");
+-                        //self.clear_stall_in()?;
+-                    }
+-                    PortTransferStatusKind::Unknown => {
+-                        return Err(ProtocolError::XhciError(
+-                            XhciClientHandleError::InvalidResponse(Invalid(
+-                                "unknown transfer status",
+-                            )),
+-                        ));
+-                    }
+-                },
+-            },
+-            DeviceReqData::Out(buffer) => match self.bulk_out.transfer_write(buffer)? {
+-                PortTransferStatus {
+-                    kind,
+-                    bytes_transferred,
+-                } => match kind {
+-                    PortTransferStatusKind::Success => None,
+-                    PortTransferStatusKind::ShortPacket => {
+-                        println!(
+-                            "received short packet (len {}) when transferring data",
+-                            bytes_transferred
+-                        );
+-                        NonZeroU32::new(bytes_transferred)
+-                    }
+-                    PortTransferStatusKind::Stalled => {
+-                        panic!("bulk out endpoint stalled when reading data");
+-                        //self.clear_stall_out()?;
+-                    }
+-                    PortTransferStatusKind::Unknown => {
+-                        return Err(ProtocolError::XhciError(
+-                            XhciClientHandleError::InvalidResponse(Invalid(
+-                                "unknown transfer status",
+-                            )),
+-                        ));
+-                    }
+-                },
+-            },
+-            DeviceReqData::NoData => None,
++        // The data, if the command has any. A device that has less to give, or takes less, ends
++        // it early (a short packet) or stalls the endpoint; either way its status comes next.
++        let (status, input) = match data {
++            DeviceReqData::In(buffer) => (Some(self.bulk_in.transfer_read(buffer)?), true),
++            DeviceReqData::Out(buffer) => (Some(self.bulk_out.transfer_write(buffer)?), false),
++            DeviceReqData::NoData => (None, false),
++        };
++        let early_residue = match status {
++            None => None,
++            Some(PortTransferStatus {
++                kind: PortTransferStatusKind::Success,
++                ..
++            }) => None,
++            Some(PortTransferStatus {
++                kind: PortTransferStatusKind::ShortPacket,
++                bytes_transferred,
++            }) => NonZeroU32::new(data_len.saturating_sub(bytes_transferred)),
++            Some(PortTransferStatus {
++                kind: PortTransferStatusKind::Stalled,
++                bytes_transferred,
++            }) => {
++                self.clear_stall(input)?;
++                NonZeroU32::new(data_len.saturating_sub(bytes_transferred))
++            }
++            Some(PortTransferStatus {
++                kind: PortTransferStatusKind::Unknown,
++                ..
++            }) => {
++                self.reset_recovery()?;
++                return Err(ProtocolError::XhciError(
++                    XhciClientHandleError::InvalidResponse(Invalid("unknown transfer status")),
++                ));
++            }
+         };
+ 
+         let mut csw_buffer = [0u8; 13];
+         self.read_csw(&mut csw_buffer)?;
+-        let csw = plain::from_bytes::<CommandStatusWrapper>(&csw_buffer).unwrap();
+-
+-        let residue = early_residue.or(NonZeroU32::new(csw.data_residue));
+-
+-        if csw.status == CswStatus::Failed as u8 {
+-            println!("CSW indicated failure (CSW {:?}, CBW {:?})", csw, cbw);
+-        }
++        let csw = *plain::from_bytes::<CommandStatusWrapper>(&csw_buffer).unwrap();
+ 
+         if !csw.is_valid() || csw.tag != cbw.tag {
+-            println!("Invald CSW {:?} (for CBW {:?})", csw, cbw);
+             self.reset_recovery()?;
+-            if self.bulk_in.status()? == EndpointStatus::Halted
+-                || self.bulk_out.status()? == EndpointStatus::Halted
+-            {
+-                return Err(ProtocolError::ProtocolError(
+-                    "Reset Recovery didn't reset endpoints",
+-                ));
+-            }
+-            return Err(ProtocolError::ProtocolError(
+-                "CSW invalid, but a recover was successful",
+-            ));
++            return Err(ProtocolError::ProtocolError("the status was of another command"));
+         }
+ 
+-        /*if self.bulk_in.status()? == EndpointStatus::Halted
+-            || self.bulk_out.status()? == EndpointStatus::Halted
+-        {
+-            println!("Trying to recover from stall");
+-            dbg!(self.bulk_in.status()?, self.bulk_out.status()?);
+-        }*/
++        let residue = early_residue.or(NonZeroU32::new(csw.data_residue));
+ 
+         Ok(SendCommandStatus {
+             kind: if csw.status == CswStatus::Passed as u8 {
+@@ -326,6 +247,7 @@ impl<'a> Protocol for BulkOnlyTransport<'a> {
+             } else if csw.status == CswStatus::Failed as u8 {
+                 SendCommandStatusKind::Failed
+             } else {
++                self.reset_recovery()?;
+                 return Err(ProtocolError::ProtocolError(
+                     "bulk-only transport phase error, or other",
+                 ));
+diff --git a/drivers/storage/usbscsid/src/scsi/mod.rs b/drivers/storage/usbscsid/src/scsi/mod.rs
+index 1095e49..9bcb6fa 100644
+--- a/drivers/storage/usbscsid/src/scsi/mod.rs
++++ b/drivers/storage/usbscsid/src/scsi/mod.rs
+@@ -21,6 +21,11 @@ const INQUIRY_CMD_LEN: u8 = 6;
+ const REPORT_SUPP_OPCODES_CMD_LEN: u8 = 12;
+ const REQUEST_SENSE_CMD_LEN: u8 = 6;
+ const MIN_INQUIRY_ALLOC_LEN: u16 = 5;
++const STANDARD_INQUIRY_LEN: u16 = 36;
++const SENSE_LEN: u8 = 18;
++/// The most bytes one command moves. One page: the controller's driver hands the data over as a
++/// single piece, and a piece must not cross a 64 KiB line of the machine's memory.
++const MAX_TRANSFER: usize = 4096;
+ const MIN_REPORT_SUPP_OPCODES_ALLOC_LEN: u32 = 4;
+ 
+ type Result<T, E = ScsiError> = std::result::Result<T, E>;
+@@ -34,6 +39,9 @@ pub enum ScsiError {
+ 
+     #[error("overflow")]
+     Overflow(&'static str),
++
++    #[error("{0}")]
++    Unsupported(&'static str),
+ }
+ 
+ impl Scsi {
+@@ -50,37 +58,89 @@ impl Scsi {
+             block_count: 0,
+         };
+ 
+-        // Get the max length that the device supports, of the Standard Inquiry Data.
+-        let max_inquiry_len = this.get_inquiry_alloc_len(protocol)?;
+-        // Get the Standard Inquiry Data.
+-        this.get_standard_inquiry_data(protocol, max_inquiry_len)?;
++        // What every USB disk answers, in the lengths every one of them takes: who it is, whether
++        // it is ready, how large it is. Sticks often lack the rest (the mode pages, the 16-byte
++        // commands), and some stop answering when asked for it.
++        this.get_standard_inquiry_data(protocol, STANDARD_INQUIRY_LEN)?;
++        this.wait_until_ready(protocol)?;
+ 
+-        let version = this.res_standard_inquiry_data().version();
+-        println!("Inquiry version: {}", version);
++        let capacity = this.read_capacity(protocol)?;
++        let (last_block, block_size) = (capacity.block_count(), capacity.logical_block_len());
++        if block_size == 0 || last_block == u32::MAX {
++            return Err(ScsiError::Unsupported(
++                "a disk without blocks, or with more than fit in 32 bits",
++            ));
++        }
+ 
+-        let (block_size, block_count) = {
+-            let (_, blkdescs, mode_page_iter) = this.get_mode_sense10(protocol)?;
++        this.block_size = block_size;
++        this.block_count = u64::from(last_block) + 1;
+ 
+-            for page in mode_page_iter {
+-                println!("PAGE: {:?}", page);
++        Ok(this)
++    }
++    /// Asks whether the disk is ready until it is. A disk that was just plugged in says no once
++    /// or twice, with the reason in its sense data, which has to be fetched for it to go on.
++    fn wait_until_ready(&mut self, protocol: &mut dyn Protocol) -> Result<()> {
++        for _ in 0..40 {
++            self.command_buffer = [0; 16];
++            let status = protocol.send_command(&self.command_buffer[..6], DeviceReqData::NoData)?;
++            if status.kind == SendCommandStatusKind::Success {
++                return Ok(());
+             }
+-
+-            // TODO: Can there be multiple disks at all?
+-            if let Some(only_blkdesc) = blkdescs.get(0) {
+-                println!("Found block desc: {:?}", only_blkdesc);
+-                (only_blkdesc.block_size(), only_blkdesc.block_count())
+-            } else {
+-                println!("read_capacity10");
+-                let r = this.read_capacity(protocol)?;
+-                println!("read_capacity10 result: {:?}", r);
+-                (r.logical_block_len(), r.block_count().into())
++            self.get_ff_sense(protocol, SENSE_LEN)?;
++            std::thread::sleep(std::time::Duration::from_millis(250));
++        }
++        Err(ScsiError::Unsupported("the disk did not become ready"))
++    }
++    /// One read or write command of at most `MAX_TRANSFER` bytes, tried again when the disk
++    /// refuses it (its reason fetched, as it requires).
++    fn transfer(
++        &mut self,
++        protocol: &mut dyn Protocol,
++        write: bool,
++        lba: u32,
++        blocks: u16,
++        buffer: &mut [u8],
++    ) -> Result<()> {
++        for _ in 0..3 {
++            self.command_buffer = [0; 16];
++            self.command_buffer[0] = if write { 0x2A } else { 0x28 };
++            self.command_buffer[2..6].copy_from_slice(&lba.to_be_bytes());
++            self.command_buffer[7..9].copy_from_slice(&blocks.to_be_bytes());
++            let status = protocol.send_command(
++                &self.command_buffer[..10],
++                if write {
++                    DeviceReqData::Out(&*buffer)
++                } else {
++                    DeviceReqData::In(&mut *buffer)
++                },
++            )?;
++            if status.kind == SendCommandStatusKind::Success && status.residue.is_none() {
++                return Ok(());
+             }
+-        };
+-
+-        this.block_size = block_size;
+-        this.block_count = block_count;
++            self.get_ff_sense(protocol, SENSE_LEN)?;
++        }
++        Err(ScsiError::Unsupported("the disk refused the command"))
++    }
++    fn transfer_all(
++        &mut self,
++        protocol: &mut dyn Protocol,
++        write: bool,
++        lba: u64,
++        buffer: &mut [u8],
++    ) -> Result<u32> {
++        let block_size = self.block_size as usize;
++        let per_command = core::cmp::max(MAX_TRANSFER / block_size, 1) * block_size;
++        let whole = buffer.len() / block_size * block_size;
+ 
+-        Ok(this)
++        let mut lba = u32::try_from(lba).or(Err(ScsiError::Overflow("block number")))?;
++        for chunk in buffer[..whole].chunks_mut(per_command) {
++            let blocks = (chunk.len() / block_size) as u16;
++            self.transfer(protocol, write, lba, blocks, chunk)?;
++            lba = lba
++                .checked_add(u32::from(blocks))
++                .ok_or(ScsiError::Overflow("block number"))?;
++        }
++        Ok(whole as u32)
+     }
+     pub fn get_inquiry_alloc_len(&mut self, protocol: &mut dyn Protocol) -> Result<u16> {
+         self.get_standard_inquiry_data(protocol, MIN_INQUIRY_ALLOC_LEN)?;
+@@ -257,44 +317,15 @@ impl Scsi {
+         lba: u64,
+         buffer: &mut [u8],
+     ) -> Result<u32> {
+-        let blocks_to_read = buffer.len() as u64 / u64::from(self.block_size);
+-        let bytes_to_read = blocks_to_read as usize * self.block_size as usize;
+-        let transfer_len = u32::try_from(blocks_to_read).or(Err(ScsiError::Overflow(
+-            "number of blocks to read couldn't fit inside a u32",
+-        )))?;
+-        {
+-            let read = self.cmd_read16();
+-            *read = cmds::Read16::new(lba, transfer_len, 0);
+-        }
+-        // TODO: Use the to-be-written TransferReadStream instead of relying on everything being
+-        // able to fit within a single buffer.
+-        self.data_buffer.resize(bytes_to_read, 0u8);
+-        let status = protocol.send_command(
+-            &self.command_buffer[..16],
+-            DeviceReqData::In(&mut self.data_buffer[..bytes_to_read]),
+-        )?;
+-        buffer[..bytes_to_read].copy_from_slice(&self.data_buffer[..bytes_to_read]);
+-        Ok(status.bytes_transferred(bytes_to_read as u32))
++        self.transfer_all(protocol, false, lba, buffer)
+     }
+     pub fn write(&mut self, protocol: &mut dyn Protocol, lba: u64, buffer: &[u8]) -> Result<u32> {
+-        let blocks_to_write = buffer.len() as u64 / u64::from(self.block_size);
+-        let bytes_to_write = blocks_to_write as usize * self.block_size as usize;
+-        let transfer_len = u32::try_from(blocks_to_write).or(Err(ScsiError::Overflow(
+-            "number of blocks to write couldn't fit inside a u32",
+-        )))?;
+-        {
+-            let read = self.cmd_write16();
+-            *read = cmds::Write16::new(lba, transfer_len, 0);
+-        }
+-        // TODO: Use the to-be-written TransferReadStream instead of relying on everything being
+-        // able to fit within a single buffer.
+-        self.data_buffer.resize(bytes_to_write, 0u8);
+-        self.data_buffer[..bytes_to_write].copy_from_slice(&buffer[..bytes_to_write]);
+-        let status = protocol.send_command(
+-            &self.command_buffer[..16],
+-            DeviceReqData::Out(&buffer[..bytes_to_write]),
+-        )?;
+-        Ok(status.bytes_transferred(bytes_to_write as u32))
++        self.data_buffer.clear();
++        self.data_buffer.extend_from_slice(buffer);
++        let mut data = core::mem::take(&mut self.data_buffer);
++        let written = self.transfer_all(protocol, true, lba, &mut data);
++        self.data_buffer = data;
++        written
+     }
+ }
+ #[derive(Debug)]
+diff --git a/drivers/usb/xhcid/drivers.toml b/drivers/usb/xhcid/drivers.toml
+index 837db82..1047732 100644
+--- a/drivers/usb/xhcid/drivers.toml
++++ b/drivers/usb/xhcid/drivers.toml
+@@ -1,9 +1,9 @@
+-#TODO: causes XHCI errors
+-#[[drivers]]
+-#name = "SCSI over USB"
+-#class = 8 # Mass Storage class
+-#subclass = 6 # SCSI transparent command set
+-#command = ["usbscsid", "$SCHEME", "$PORT", "$IF_PROTO"]
++[[drivers]]
++name = "SCSI over USB"
++class = 8 # Mass Storage class
++subclass = 6 # SCSI transparent command set
++protocol = 80 # Bulk-only transport
++command = ["usbscsid", "$SCHEME", "$PORT", "$IF_PROTO"]
+ 
+ [[drivers]]
+ name = "USB HUB"

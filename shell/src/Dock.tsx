@@ -1,13 +1,14 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { App } from "./apps";
 import { draw, HORIZON, RIPPLE_LIFE, type Ripple } from "./fabric";
 import { t } from "./messages";
+import { useVeil } from "./veil";
 
 type Props = { apps: readonly App[]; running: ReadonlySet<App["id"]>; onLaunch: (app: App) => void };
 
 /** How far the pointer's pull on an icon reaches, in pixels. */
-const PULL = 70;
+const PULL = 60;
 
 /**
  * The dock: the apps as discs of light that hover, still, over a digital fabric that moves under them, and
@@ -21,6 +22,22 @@ export function Dock({ apps, running, onLaunch }: Props) {
   const pointer = useRef<number | null>(null);
   const ripples = useRef<Ripple[]>([]);
   const clock = useRef(0);
+  // A window made as large as it goes lies over the dock. The pointer taken down to the bottom edge of
+  // the screen calls the dock up over it (Orbital gives the desktop the pointer on the last rows of the
+  // screen, and draws over the windows what the desktop marks, see App.tsx); it goes back under when the
+  // pointer has left it for a moment, or when something was started from it.
+  const [called, setCalled] = useState(false);
+  const leaving = useRef(0);
+  useVeil(called, () => setCalled(false));
+  useEffect(() => {
+    const onMove = (event: PointerEvent) => {
+      if (event.clientY < innerHeight - 4) return;
+      clearTimeout(leaving.current);
+      setCalled(true);
+    };
+    addEventListener("pointermove", onMove);
+    return () => removeEventListener("pointermove", onMove);
+  }, []);
 
   useEffect(() => {
     const ctx = canvas.current?.getContext("2d");
@@ -35,9 +52,9 @@ export function Dock({ apps, running, onLaunch }: Props) {
     const paint = (now: number) => {
       frame = requestAnimationFrame(paint);
       // The engine on Redox paints without a graphics card, and every frame costs it: the cloth is drawn
-      // twenty-five times a second while something on it is changing, and twelve when it only breathes,
+      // thirty times a second while something on it is changing, and twelve when it only breathes,
       // a pointer at rest on the dock included.
-      if (now - painted < (busy ? 40 : 80) || document.hidden || !footer.current || !canvas.current) return;
+      if (now - painted < (busy ? 33 : 80) || document.hidden || !footer.current || !canvas.current) return;
       painted = now;
       const width = footer.current.clientWidth;
       const height = footer.current.clientHeight;
@@ -56,11 +73,12 @@ export function Dock({ apps, running, onLaunch }: Props) {
         const x = icon.offsetLeft + icon.offsetWidth / 2;
         const near = pointer.current === null ? 0 : Math.exp(-(((pointer.current - x) / PULL) ** 2));
         const wanted = Math.max(near, icon === document.activeElement && icon.matches(":focus-visible") ? 1 : 0);
-        const weight = (weights[i] ?? 0) + (wanted - (weights[i] ?? 0)) * 0.2;
+        // Nearly there in a tenth of a second: slower, it felt late under the pointer.
+        const weight = (weights[i] ?? 0) + (wanted - (weights[i] ?? 0)) * 0.45;
         if (Math.abs(wanted - weight) > 0.01) settling = true;
         weights[i] = weight;
         // It stands still over the moving cloth, and comes up and forward as it is reached for.
-        const rise = 10 * weight;
+        const rise = 8 * weight;
         // What moves is the disc inside: the button itself stays put, so that what is under the pointer never changes by itself.
         (icon.firstElementChild as HTMLElement).style.transform = `translateY(${(-rise).toFixed(2)}px) scale(${(1 + 0.24 * weight).toFixed(3)})`;
         return { x, weight };
@@ -78,12 +96,18 @@ export function Dock({ apps, running, onLaunch }: Props) {
     <footer
       ref={footer}
       id="dock"
-      className="relative h-31 flex-none"
+      className="relative h-27 flex-none animate-in duration-700 fade-in"
+      data-over-windows={called || undefined}
       onPointerMove={(event) => (pointer.current = event.clientX - event.currentTarget.getBoundingClientRect().left)}
-      onPointerLeave={() => (pointer.current = null)}
+      onPointerEnter={() => clearTimeout(leaving.current)}
+      onPointerLeave={() => {
+        pointer.current = null;
+        clearTimeout(leaving.current);
+        leaving.current = window.setTimeout(() => setCalled(false), 400);
+      }}
     >
       <canvas ref={canvas} aria-hidden className="absolute inset-0 size-full" />
-      <nav aria-label={t.launcher} className="absolute inset-x-0 flex justify-center gap-6" style={{ top: HORIZON + 22 }}>
+      <nav aria-label={t.launcher} className="absolute inset-x-0 flex justify-center gap-5" style={{ top: HORIZON + 22 }}>
         {apps.map((app, i) => (
           <button
             key={app.id}
@@ -96,8 +120,9 @@ export function Dock({ apps, running, onLaunch }: Props) {
               const icon = event.currentTarget;
               ripples.current.push({ x: icon.offsetLeft + icon.offsetWidth / 2, born: clock.current });
               onLaunch(app);
+              setCalled(false);
             }}
-            className="group relative size-14 origin-bottom rounded-full outline-none"
+            className="group relative size-12 origin-bottom rounded-full outline-none"
           >
             <span className="pointer-events-none absolute inset-0 grid origin-bottom place-items-center text-primary">
             <svg aria-hidden viewBox="0 0 60 60" className="absolute inset-0 size-full overflow-visible">
@@ -105,11 +130,11 @@ export function Dock({ apps, running, onLaunch }: Props) {
               <circle cx="30" cy="30" r="24.5" fill="none" stroke="currentColor" strokeWidth="3" strokeDasharray="34 8 6 8" className="hud-turn opacity-70 group-hover:opacity-100 group-focus-visible:opacity-100" />
               <circle cx="30" cy="30" r="19.5" fill="url(#dock-disc)" stroke="currentColor" strokeWidth="0.75" className="opacity-95" />
             </svg>
-            <app.Icon aria-hidden className="relative size-6 drop-shadow-[0_0_6px_var(--primary)]" />
-            <span className="pointer-events-none absolute -top-7 border border-primary/60 bg-background/90 px-2 py-0.5 font-mono text-[11px] tracking-[0.18em] whitespace-nowrap text-foreground uppercase opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+            <app.Icon aria-hidden className="relative size-5 drop-shadow-[0_0_3px_var(--primary)]" />
+            <span className="pointer-events-none absolute -top-6 border border-primary/60 bg-background/90 px-2 py-0.5 font-mono text-[11px] tracking-[0.18em] whitespace-nowrap text-foreground uppercase opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
               {app.title}
             </span>
-            {running.has(app.id) && <span aria-hidden className="absolute -bottom-2.5 h-0.5 w-5 bg-primary shadow-[0_0_8px_var(--primary)]" />}
+            {running.has(app.id) && <span aria-hidden className="absolute -bottom-2.5 h-0.5 w-5 bg-primary shadow-[0_0_4px_var(--primary)]" />}
             </span>
           </button>
         ))}

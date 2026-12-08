@@ -83,6 +83,13 @@ body {
   overflow: hidden;
 }
 
+/* The pages that have the wall (the desktop, the sign-in screen) paint no ground of their own under it:
+   until their picture is read, the window kept behind them shows through, and it has the same picture in
+   the same place (webdesk-splash). A ground here covered it for that moment, and the screen blinked dark. */
+html.walled body {
+  background: transparent;
+}
+
 /* Thin scroll bars in the colour of the light. */
 ::-webkit-scrollbar {
   width: 8px;
@@ -95,13 +102,16 @@ body {
   background: transparent;
 }
 
-/* The wall behind everything: a faint grid, lit from the middle and dark at the edges. */
+/* The wall behind everything: the night picture (static/wall.jpg) as wide as the screen, its top a little
+   under the top of the screen whatever the size of the strip (the window behind the pages, webdesk-splash,
+   draws it by the same rule, so that going from one page to another the picture stands still), dimmed by
+   the ground's colour, and a faint grid over it. */
 .hud-wall {
   background:
-    radial-gradient(ellipse at 50% 42%, rgb(34 227 255 / 10%), transparent 55%),
-    radial-gradient(ellipse at 50% 50%, transparent 55%, rgb(0 0 0 / 55%)),
-    linear-gradient(rgb(34 227 255 / 5%) 1px, transparent 1px) 0 0 / 48px 48px,
-    linear-gradient(90deg, rgb(34 227 255 / 5%) 1px, transparent 1px) 0 0 / 48px 48px,
+    linear-gradient(rgb(34 227 255 / 3%) 1px, transparent 1px) 0 0 / 48px 48px,
+    linear-gradient(90deg, rgb(34 227 255 / 3%) 1px, transparent 1px) 0 0 / 48px 48px,
+    linear-gradient(rgb(1 6 11 / 30%), rgb(1 6 11 / 30%)),
+    url(wall.jpg) center 2.6vh / 100% auto no-repeat,
     #01060b;
 }
 
@@ -130,7 +140,7 @@ body {
 }
 
 .hud-glow {
-  text-shadow: 0 0 12px rgb(34 227 255 / 65%);
+  text-shadow: 0 0 8px rgb(34 227 255 / 35%);
 }
 
 /* The rings turn in small steps, a few times a second: the engine on Redox paints without a graphics card,

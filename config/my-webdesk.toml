@@ -81,6 +81,10 @@ data = """
 set input-meta on
 set output-meta on
 set convert-meta off
+# What is typed in COSMIC Term reaches the shell as a paste of one letter (Orbital hands text to the
+# program as text put in, which the terminal takes for a paste), and the shell showed what was pasted
+# last in reverse: the last letter typed looked as if the cursor sat on it.
+set enable-active-region off
 """
 
 # GSettings schemas must be compiled, or WebKit's CSS layout breaks (as in upstream's demo.toml).
@@ -99,10 +103,30 @@ requires_weak 10_net.target
 nowait helox-net
 """
 
+# For looking into a start on a real machine afterwards: what the system says is kept on the USB stick it
+# was started from, in the file the image for a stick has for it (helox-logs; it ends at once on a system
+# with no such stick), and the state of the network and of the system is said on the console twice
+# (helox-report). Both in the webdesk package.
+[[files]]
+path = "/usr/lib/init.d/05_helox-logs"
+data = """
+requires_weak 00_base.target
+nowait helox-logs
+"""
+
+[[files]]
+path = "/usr/lib/init.d/16_helox-report"
+data = """
+requires_weak 10_net.target
+nowait helox-report
+"""
+
 # Orbital's settings: what orbdata brings, with the buttons of its title bars drawn in Helox's colours
 # (theme/orbital), and what our changes to Orbital read: the rows of the screen that windows are kept out
-# of when they open or are maximized (the desktop's strip at the top, 36 px, and its dock at the bottom,
-# 124 px), and that the desktop's key combinations go to the desktop.
+# of when they open or are maximized (the desktop's strip at the top: 28 of the page's units, which
+# are 33 dots on a screen of 1920 by 1080, where the engine makes a unit 1.175 dots; none at the bottom, where a
+# window as large as it goes lies over the dock, which the pointer at the bottom edge calls up over it),
+# and that the desktop's key combinations go to the desktop.
 [[files]]
 path = "/usr/share/ui/orbital.toml"
 data = """
@@ -116,15 +140,26 @@ window_max = "/usr/share/ui/helox/window_max.png"
 window_max_unfocused = "/usr/share/ui/helox/window_max_unfocused.png"
 window_close = "/usr/share/ui/helox/window_close.png"
 window_close_unfocused = "/usr/share/ui/helox/window_close_unfocused.png"
-work_area_top = 36
-work_area_bottom = 124
+work_area_top = 33
+work_area_bottom = 0
 desktop_keys = true
+maximized_without_title = true
 # The title bars Orbital draws (those of the desktop's own apps), in Helox's colours: the bar of a window
 # behind and of the one in front, and their titles. Each is alpha, red, green, blue in one number.
 bar_color = { data = 0xFF051620 }
 bar_highlight_color = { data = 0xFF0B2733 }
 text_color = { data = 0xFF6FB3C4 }
 text_highlight_color = { data = 0xFFD7F9FF }
+"""
+
+# The text console is started, as in Redox's own configurations, but not brought to the front: theirs do
+# that once the consoles are up (`inputd -A 2` in this file), and since Orbital takes the screen a moment
+# later, the start showed "redox login:" on black for half a second between the boot's picture and the
+# desktop's. It is still there, on its own screen.
+[[files]]
+path = "/usr/lib/init.d/30_console_switch"
+data = """
+requires_weak 30_console.target
 """
 
 # The graphical session: Orbital owns the screen and the input, and runs the web session in the place of its login and launcher.

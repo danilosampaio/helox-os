@@ -18,13 +18,19 @@ export const program = {
   title: (id: number, title: string) => tell("title", id, title.replace(/\s+/g, " ")),
   say: (id: number, body: string) => tell("say", id, body),
   shut: (id: number) => tell("shut", id),
-  /** One of the windows Orbital lists, of any program: given the keyboard, put out of sight, or closed. */
-  window: (id: number, deed: "focus" | "hide" | "close") => tell("win", id, deed),
+  /** One of the windows Orbital lists, of any program: given the keyboard, put out of sight, closed, or
+   *  made as large as it goes (and back). */
+  window: (id: number, deed: "focus" | "hide" | "close" | "max") => tell("win", id, deed),
   /** The desktop in front of the windows of the apps that are programs of their own, or back behind them. */
   front: (is: boolean) => tell("front", 0, is ? 1 : 0),
-  /** Where the desktop is drawn over those windows though it is behind them: a menu of its strip. Each
-   *  place is four numbers (left, top, width, height) of the screen; none ends it. */
+  /** Where the desktop is drawn over those windows though it is behind them: a menu of its strip. The
+   *  page's width, then four numbers for each place (left, top, width, height), all in the page's own
+   *  measure; nothing at all ends it. */
   over: (places: string) => tell("over", 0, places),
-  /** A picture of the desktop, kept under this name in the Pictures folder; `__webdeskShot` is told where. */
-  shot: (name: string) => tell("shot", 0, name),
+  /** A screenshot of the whole screen, or a recording of it started or ended. Counted by Orbital, done by
+   *  helox-logs, which keeps it in the Pictures or Videos folder; `__heloxCaptured` is told where. */
+  capture: (what: "shot" | "record") => tell("capture", 0, what),
+  /** A person's words about one of those, by its number ("E012") and its file: they go into a text file
+   *  beside that file, and to the log under that number. */
+  note: (event: string, path: string, words: string) => tell("note", 0, event, path || "-", words.replace(/\s+/g, " ")),
 };

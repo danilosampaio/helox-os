@@ -1,0 +1,22 @@
+--- a/src/scheme/user.rs
++++ b/src/scheme/user.rs
+@@ -1927,10 +1927,16 @@
+         let allow_direct_switch =
+             flags.contains(CallFlags::ALLOW_DIRECT_SWITCH) || DEF_ALLOW_DIRECT_SWITCH;
+ 
++        // A scheme that asks to be told when this file is closed (it holds a lock for the caller) is
++        // told from then on, whatever its later answers say: any other call on the file, an fstat
++        // for one, used to take the request back, and the locks of a program that ended without
++        // unlocking were then held for ever.
+         let on_response = |notify_on_detach: bool, token: &mut CleanLockToken| {
+-            desc.write(token.token())
+-                .internal_flags
+-                .set(InternalFlags::NOTIFY_ON_NEXT_DETACH, notify_on_detach);
++            if notify_on_detach {
++                desc.write(token.token())
++                    .internal_flags
++                    .insert(InternalFlags::NOTIFY_ON_NEXT_DETACH);
++            }
+         };
+ 
+         if flags.contains(CallFlags::READ) {

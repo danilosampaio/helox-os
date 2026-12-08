@@ -1,0 +1,48 @@
+--- a/src/devices/graphical_debug/mod.rs
++++ b/src/devices/graphical_debug/mod.rs
+@@ -9,6 +9,10 @@
+ 
+ pub static FRAMEBUFFER: Mutex<(usize, usize, usize)> = Mutex::new((0, 0, 0));
+ 
++/// The boot loader left a picture on the screen (it says so, `BOOT_PICTURE=1`): the log is not
++/// written over it. The screen is still known here, and a panic is written on it all the same.
++pub static QUIET: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++
+ #[allow(unused)]
+ pub fn init(env: &[u8]) {
+     println!("Starting graphical debug");
+@@ -44,6 +48,10 @@
+         if name == "FRAMEBUFFER_STRIDE" {
+             stride = usize::from_str_radix(value, 16).unwrap_or(0);
+         }
++
++        if name == "BOOT_PICTURE" && value == "1" {
++            QUIET.store(true, core::sync::atomic::Ordering::Relaxed);
++        }
+     }
+ 
+     *FRAMEBUFFER.lock() = (phys, virt, stride * height * 4);
+--- a/src/log.rs
++++ b/src/log.rs
+@@ -57,7 +57,9 @@
+             log.write(buf);
+         }
+ 
+-        if let Some(display) = &mut *self.display {
++        if let Some(display) = &mut *self.display
++            && !crate::devices::graphical_debug::QUIET.load(core::sync::atomic::Ordering::Relaxed)
++        {
+             display.write(buf);
+         }
+ 
+--- a/src/panic.rs
++++ b/src/panic.rs
+@@ -34,6 +34,8 @@
+ 
+ #[cfg_attr(test, expect(dead_code))]
+ fn panic_handler_inner(info: &PanicInfo) -> ! {
++    // Said on the screen too, picture or not.
++    crate::devices::graphical_debug::QUIET.store(false, core::sync::atomic::Ordering::Relaxed);
+     println!("KERNEL PANIC: {}", info);
+ 
+     unsafe {

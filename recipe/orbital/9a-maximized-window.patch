@@ -1,0 +1,105 @@
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -43,6 +43,10 @@
+     /// Ctrl+Alt+L, Ctrl+Alt+S) go to it, whichever window has the keyboard.
+     #[serde(default)]
+     pub desktop_keys: bool,
++    /// A window as large as it goes has no title bar: the desktop shows its name and its buttons in
++    /// its own panel (it reads which window that is from the list of windows, and asks with `max`).
++    #[serde(default)]
++    pub maximized_without_title: bool,
+ 
+     #[serde(default = "background_color_default")]
+     pub background_color: ConfigColor,
+@@ -92,6 +96,7 @@
+             work_area_top: None,
+             work_area_bottom: None,
+             desktop_keys: false,
++            maximized_without_title: false,
+ 
+             // These are the default colors for Orbital that have been defined
+             background_color: background_color_default(),
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -135,6 +135,10 @@
+                 config.work_area_bottom.unwrap_or(0),
+             );
+         }
++        crate::window::MAXIMIZED_WITHOUT_TITLE.store(
++            config.maximized_without_title,
++            core::sync::atomic::Ordering::Relaxed,
++        );
+         let scale = NonZero::new(compositor.scale()).unwrap_or(NonZero::new(1).unwrap());
+         let load_image = |path| {
+             Image::from_path(path)
+@@ -230,8 +234,9 @@
+ 
+     /// The windows a person would call windows (not a desktop kept behind them, nor the menus and the
+     /// like kept in front): the one with the keyboard first, the others in the order they last had
+-    /// it. A line each: its number, 1 if it has the keyboard, 1 if it is hidden, and its title, with
+-    /// tabs between. Read from `/scheme/orbital/windows` by a desktop that shows them in a panel.
++    /// it. A line each: its number, 1 if it has the keyboard, how it stands (0 in sight, 1 hidden, 2 in
++    /// sight and as large as it goes), and its title, with tabs between. Read from
++    /// `/scheme/orbital/windows` by a desktop that shows them in a panel.
+     pub fn window_list(&self) -> String {
+         let focused = self.order.focused();
+         let mut list = String::new();
+@@ -246,7 +251,13 @@
+                 "{}\t{}\t{}\t{}\n",
+                 id.0,
+                 u8::from(focused == Some(id)),
+-                u8::from(window.hidden),
++                if window.hidden {
++                    1
++                } else if window.maximized() {
++                    2
++                } else {
++                    0
++                },
+                 window.title.replace(['\t', '\n'], " ")
+             ));
+         }
+@@ -351,6 +362,11 @@
+                     window.event(QuitEvent.to_event());
+                 }
+             }
++            // As large as it goes, or back to what it was before.
++            "max" => {
++                let maximized = self.windows.get(&id).is_some_and(|window| window.maximized());
++                self.handle_window_set_flag(id, WindowFlag::Maximized, !maximized)?;
++            }
+             _ => return Err(Error::new(EINVAL)),
+         }
+         Ok(())
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -54,6 +54,9 @@
+ }
+ 
+ const TITLE_HEIGHT: u32 = 28;
++/// Set from the configuration (`maximized_without_title`): a window as large as it goes has no title bar.
++pub static MAXIMIZED_WITHOUT_TITLE: core::sync::atomic::AtomicBool =
++    core::sync::atomic::AtomicBool::new(false);
+ const TITLE_TEXT_HEIGHT: u32 = 16;
+ const BORDER_WIDTH: u32 = 8;
+ const CORNER_RESIZE_SIZE: u32 = 20;
+@@ -134,8 +137,18 @@
+         }
+     }
+ 
++    /// Whether the window is as large as it goes (not a half of the screen, nor the whole of it).
++    pub fn maximized(&self) -> bool {
++        matches!(
++            self.restore,
++            Some((_, crate::scheme::TilePosition::Maximized))
++        )
++    }
++
+     pub fn title_rect(&self) -> Rect {
+-        if self.borderless || self.hidden {
++        let bare = MAXIMIZED_WITHOUT_TITLE.load(core::sync::atomic::Ordering::Relaxed)
++            && self.maximized();
++        if self.borderless || self.hidden || bare {
+             Rect::new(self.x, self.y, 0, 0)
+         } else {
+             self.rect()

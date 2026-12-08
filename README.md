@@ -233,14 +233,17 @@ kill <pid of /usr/bin/webdesk-view>      # the session starts it again with the 
 ## Put Helox on a USB stick and start a real machine from it
 
 Starting a machine from the stick changes nothing on it: the whole system is read into memory and runs
-from there, the stick itself is never written, and no disk of the machine is touched unless the Install
-app is used (next section). Nothing done in such a session is kept.
+from there, and no disk of the machine is touched unless the Install app is used (next section). Nothing
+done in such a session is kept, except its record: what the system says while it runs, and screenshots and
+recordings of its screen, are written to the stick itself, into files of a partition made for that ("The
+record of a session", below).
 
 What the machine needs: UEFI firmware with Secure Boot off (`mokutil --sb-state` on Linux tells), about
-4 GB of memory or more (2 GB for the image, 1.5 GB for a session), and a stick of 2 GB or more, **whose
+4 GB of memory or more (2.5 GB for the image, 1.5 GB for a session), and a stick of 8 GB or more, **whose
 contents are lost**.
 
-1. **Build the image.** It is `redox/build/x86_64/my-webdesk/redox-live.iso`, 2 GB.
+1. **Build the image.** It is `redox/build/x86_64/my-webdesk/redox-live.iso`, 3.9 GB, of which 1.1 GB is
+   the partition for the session's record.
 
    ```bash
    ./build-image.sh live
@@ -262,10 +265,13 @@ contents are lost**.
    ```
 
 3. **Write the image to it**, with the stick's name in the place of `sdX` (the whole disk, `sdX`, not a
-   partition like `sdX1`). It takes a few minutes and ends by itself.
+   partition like `sdX1`). It takes several minutes (4 GB at the stick's own pace, about 10 MB/s on a
+   USB 2 stick) and ends by itself. `oflag=direct` makes the count it shows the bytes that are on the
+   stick: without it the count runs to the end in seconds, and the command then stands still for all
+   those minutes while the writing really happens, which looks like a hang and is not one.
 
    ```bash
-   sudo dd if=redox/build/x86_64/my-webdesk/redox-live.iso of=/dev/sdX bs=4M conv=fsync status=progress
+   sudo dd if=redox/build/x86_64/my-webdesk/redox-live.iso of=/dev/sdX bs=4M oflag=direct conv=fsync status=progress
    ```
 
 4. **Check what was written.** This reads the stick back and compares it with the image; it prints
@@ -277,7 +283,8 @@ contents are lost**.
    ```
 
    To see the stick start before restarting anything, a VM can be started from it. The first line lets
-   your user read the stick (until it is unplugged); the VM is given it read-only.
+   your user read the stick (until it is unplugged); the VM is given it read-only, so this start leaves
+   no log on it.
 
    ```bash
    sudo setfacl -m "u:${USER}:r" /dev/sdX
@@ -299,6 +306,107 @@ contents are lost**.
    dark ground while the system loads, with a thin line under them that fills as the stick is read (2 GB:
    from half a minute to a few minutes), then the sign-in screen with a clock. Sign in as `user` with no password. The desktop has a strip at the top and a dock at the
    bottom; the session menu at the top right shuts the machine down.
+
+### The record of a session
+
+A machine started from the stick has no serial line to read, so the system keeps its own account of the
+start on the stick: text, pictures of the screen and recordings of it, tied together by numbers so that a
+moment of the text leads to its picture and a picture to its moment of the text.
+
+**Where.** The image has a fourth partition, FAT32, named `Helox logs` (`HELOX LOGS` as a volume), written block by block by
+`build-image.sh` with three files of a fixed size: `helox.map` (where the other two lie), `helox.log`
+(96 MB, made full of empty lines) and `media.tar` (1000 MB, an archive with only a note in it). Helox has
+no FAT: `helox-logs` (root, from start-up; `recipe/webdesk/helox-logs.c`) finds the blocks of those files
+through the map and writes over them. On any other system they are an ordinary text file and an ordinary
+archive.
+
+**The text**, `helox.log`, gets once a second what is new in
+
+- the console, as the kernel keeps it (`/scheme/sys/log`): the kernel's own lines and those of every
+  driver and service, which is what a serial line would show, crashes of programs with their registers
+  and stack included;
+- the log files of the session: `/tmp/webdesk-session.log` (the session script, the sign-in screen,
+  Firefox, the apps), `/tmp/webdesk-NAME/session.log` and `bridge.log` (a person's desktop, with what its
+  page says on its console and each load of the page), and any other `/tmp/*.log`;
+- which programs started and which ended (`programs`), and the list of the windows on the screen whenever
+  it changes (`windows`);
+- a line for every picture and recording (`capture`).
+
+Each piece is headed by the time (UTC) and where it is from. On top of that:
+
+- `helox-report` (root, from start-up) says on the console, 20 seconds and 3 minutes after the start and
+  then every 5 minutes, how the network stands (addresses, routes, name servers, the router and 1.1.1.1
+  pinged, a name looked up and two files fetched from Redox's package server, with the times each step
+  took), which interrupts came, the disks and schemes there are, and what is running; `helox-report now`
+  says it on demand;
+- the RTL8125 driver says every ten seconds in which anything changed how many interrupts it got and for
+  what causes, how many packets it received (and how many of them damaged) and sent (and gave up), and the
+  state of the link with its speed; `helox-net` says what the DHCP client answered, in full;
+- before the kernel is told to shut down or restart, the session script says so in its log and has the log
+  written out (`helox-logs flush`): a machine that then stays on shows in its log that it got that far.
+
+**The pictures.** Screenshots and recordings of the screen are a thing of every Helox system, with or
+without such a stick: `helox-logs` takes them, of the whole screen, every program's windows and the pointer
+included, and keeps each as a file of whoever is signed in.
+
+| Asked for with | What is kept |
+|---|---|
+| Ctrl+Alt+S, Print Screen, or the camera in the strip | A screenshot: `Captura de tela DATE TIME UTC.png` in the person's Pictures folder |
+| Ctrl+Alt+R, or the button beside the camera | Starts a recording of the screen, and ends it: `Gravação de tela DATE TIME UTC.avi` in the Videos folder, an AVI file of JPEG frames, about three a second, any player's fare. While it runs the button is red and a red bar lies along the top of the screen. It ends by itself after ten minutes, or when the system is shut down |
+
+A notice on the desktop says where the file is, and a small panel at the top of the screen ("E012: captura
+guardada", "O que aconteceu? (opcional)") takes a few words about what went wrong: Enter or "Guardar"
+keeps them in a text file beside the picture or the recording, under the same name ending in `.txt`;
+"Pular", Escape, or leaving the panel alone for 45 seconds adds nothing. The panel is drawn over whatever
+window is in use, which keeps the keyboard until the panel is clicked. The keys work wherever the keyboard is, with the desktop's
+page dead as well: Orbital counts them (`recipe/orbital/7-screen-capture.patch`) and gives the screen to
+`helox-logs`. The session tells it who is signed in (`/tmp/helox-session-user`); it tells the desktop
+whether a recording runs (`/tmp/helox-logs.status`) and what it kept (`/tmp/helox-logs.event`).
+
+On a system that keeps its record on the stick, each of them also goes to `media.tar`, in a folder named
+after the start of the system (`20261207-132431/`), as an event with a number: `E012` when a person asked
+for it, `A012` when nobody did. The number is in the file's name (`E012-screenshot-132459.png`), drawn
+with the time in the picture's bottom left corner (in every frame of a recording too), and in the line the
+log has at that moment (`[13:24:59 capture]` / `E012 screenshot ...: kept as
+20261207-132431/E012-screenshot-132459.png`). There, besides:
+
+- the keys work on the sign-in screen too, where nobody's folders are to be had;
+- nobody asking, a screenshot is kept when the console reports a crash (a program's exception, a panic),
+  and one a minute while the screen changes;
+- with each screenshot a person asked for, at both ends of a recording and with the screenshot of a crash,
+  `helox-report`'s account of the system goes to the log by itself, and the log says every 5 seconds how
+  far a recording is;
+- what a person writes about a screenshot or a recording (below) reaches the log as
+  `E012 description: ...`. (The window program writes the words to `/tmp/webdesk-NAME/notes.log`, one of
+  the files the log follows.)
+
+A bar flashes blue along the top when a screenshot was kept. Each start adds to the ones before; a log
+three quarters full, or an archive seven eighths full, is started over at the next start.
+
+**To read it**, back on Linux with the stick in (no root needed):
+
+```bash
+./read-stick-logs.py
+```
+
+It mounts the partition read-only through udisks, and writes under `stick-logs/<now>/` (beside the script)
+a folder for each start of the system: `log.txt` (the log of that start), the pictures and recordings, for each recording a
+folder with one frame of it every two seconds (when `ffmpeg` is installed), and `events.md`, the list of
+the events with the time, the file, the line of `log.txt` each one happened at and what the person wrote
+about it, followed by the lines of the log that look like trouble (crashes, panics, errors, things that
+failed), each with its line number. By hand:
+`udisksctl mount -b /dev/sdX4`, then `cat -s "/run/media/$USER/HELOX LOGS/helox.log"` and
+`tar -xf "/run/media/$USER/HELOX LOGS/media.tar"`.
+
+The stick then holds what the session printed and showed: names of the networks around, the machine's
+addresses, titles of windows, what programs wrote to their error output, whatever was on the screen when a
+picture was taken. Passwords typed are not in the text, and the wireless passphrase is not either; a
+recording shows what the screen showed. Writing the image to the stick again empties it. On a system
+installed to a disk, or started from an image without that partition, `helox-logs` finds no such files and
+keeps no record, only the person's own screenshots and recordings; it only ever looks at USB disks, never
+at a disk inside the machine. For Helox to reach the stick it runs from, Redox's USB storage driver had to be
+switched on and mended (`usbscsid-real-sticks.patch` under "Changes we keep to Redox's own code"); as a
+side effect any USB stick now shows up as a disk scheme (`/scheme/disk.usb-...`), though nothing mounts it.
 
 In a VM this works with the image as a read-only USB stick and no other disk (sign-in screen about 20 s
 after power-on). On a real PC (AMD, 24 processors) it has been started five times so far (2026-12-03 and 04).
@@ -457,7 +565,8 @@ the top of the file.
 | System monitor | Processor, memory and disk in use, how the first two went over the last two minutes, and the processes |
 | Meters | At the right of the top strip: processor, memory, disk and network, each a small drawing that opens into its figures; made of the same parts as the System monitor (`shell/src/meters.tsx`) |
 | Notices | Short messages at the top right, from the desktop or from an app (`shell.notify`), gone after a few seconds |
-| Screenshot | Print Screen or Ctrl+Alt+S: a picture of the desktop in the Pictures folder (the windows of the other programs, which are over it, are not in the picture) |
+| Screenshot and recording | Print Screen, Ctrl+Alt+S or the camera in the strip: a picture of the whole screen, the windows of every program included, in the Pictures folder. Ctrl+Alt+R or the button beside the camera: a recording of the screen, started and ended, in the Videos folder ("The record of a session") |
+| Volume | A button in the strip, on machines whose sound the system can play: a slider from 0 to 100 and a mute button; a short note is played at the loudness chosen. The bridge reads and writes Redox's mixer (`/scheme/audio/volume`; `sound.status`, `sound.volume`) |
 | App list | Alt+Space or the mark at the left of the top strip: type part of a name, Enter opens it |
 | Shortcuts | Alt+Tab goes round the windows, Alt+F4 closes the one in front, Ctrl+Alt+T opens a terminal, Ctrl+Alt+L locks the screen, Ctrl+Alt+S takes a screenshot |
 | Locked screen | Everything stays open behind it; the password of the person signed in opens it |
@@ -492,7 +601,9 @@ and Firefox, which has a section of its own below.
   (`recipe/orbital/1-back-window-focus.patch`). For what the desktop shows over everything (the app list,
   the locked screen) the page asks to be in front (`program.front` in `shell/src/program.ts`), and goes
   back behind when an app is opened. A menu or a meter's panel of the strip does not bring the desktop in
-  front, which would hide the window in use: the page says where the menu is (`program.over`), and Orbital,
+  front, which would hide the window in use: the page says where the menu is (`program.over`; in its own measure, which `webdesk-view` turns
+  into the screen's dots: GTK's Orbital back end enlarges a page on a dense screen, 1920 by 1080 being
+  1634 of the page's units wide), and Orbital,
   changed, draws the desktop over the other windows at that place only and hands it the pointer there
   (`recipe/orbital/6-desktop-over-windows.patch`). A click on another window closes the menu (the page
   sees its window lose the keyboard); when the menu or the app list closes otherwise, the window that had
@@ -545,17 +656,32 @@ first line, tried 2026-12-04 with every package up to date). What it took to mak
   the window asks the program to close (so it can ask about what is unsaved); a second press does not
   wait. Keys go by the layout chosen in Settings (the session passes its name on, `XKB_DEFAULT_LAYOUT`).
   `WEBDESK_WAYLAND_LOG=1` makes it print what Orbital tells it.
-- **The C library.** Seven patches to Redox's (`recipe/relibc/`, the table below): one is Redox's own fix,
+- **The C library.** Ten patches to Redox's (`recipe/relibc/`, the table below): one is Redox's own fix,
   newer than the library the packages are built with; the others are ours. Without the first four
   Firefox does not get to a window. Without the fifth and sixth it does, slowly and at a price: four to
   eight of its threads span for ever at full speed, and the page took 70 to 90 seconds to show in a VM
   with four processors, where it now takes about ten.
-- **The kernel**, one patch (`recipe/kernel/event-poll-leftovers.patch`): `poll` came back at once for
+  Without the ninth, and the second as it is since 2026-12-07, Firefox fell in its first half minute about
+  every other time it opened a page that starts OpenGL (YouTube): its heap was written over, in two ways,
+  both from Mesa being loaded (the table tells them).
+- **The kernel**, two patches. `recipe/kernel/event-poll-leftovers.patch`: `poll` came back at once for
   ever in any program built on GLib's main loop, Firefox's page process among them, and the kernel ran
-  out of memory after some fifteen minutes of that.
-- **The file system**, one patch (`recipe/redoxfs/mapped-pages.patch`). Not Firefox's fault, but Firefox
+  out of memory after some fifteen minutes of that. `recipe/kernel/lock-notice-kept.patch` is one of
+  the three under "Its databases" below.
+- **The file system**, two patches. `recipe/redoxfs/mapped-pages.patch`: not Firefox's fault, but Firefox
   is what makes it bite: it creates, maps into memory and deletes files all the time, and after that a
-  new file could be read as the bytes of a deleted one.
+  new file could be read as the bytes of a deleted one. `recipe/redoxfs/sync-directory.patch` is the
+  second of the three below.
+- **Its databases.** Firefox keeps nearly everything in SQLite databases (history, cookies, what pages
+  store), and three defects, each small, made them fail: pages got errors from `localStorage` and
+  IndexedDB (YouTube gave up on a video after half a minute), and from its second start on Firefox said
+  its bookmarks and history would not work. `fsync` on a directory was refused, which SQLite takes for
+  a failed transaction when it is asked to make the removal of its journal last
+  (`redoxfs/sync-directory.patch`). The locks of a program that ended without unlocking were kept for
+  ever, so the next Firefox found its own databases locked (`kernel/lock-notice-kept.patch`). And a
+  refused lock was reported with a number SQLite does not know as "locked", so it said the disk had
+  failed (`relibc/9a-lock-refused-errno.patch`). `vmtest/fslocks.c` shows the three, and says "ok" on
+  Linux.
 - **Two things its package leaves out**, which the desktop's package adds: `/usr/lib/firefox/dummy`, the
   name under which the port starts its own helper processes (a link to `firefox`), and Helox's settings
   (`recipe/webdesk/firefox-helox.js`, installed where Firefox reads its packager's): few processes, no
@@ -615,7 +741,10 @@ the place of its login screen and launcher. That script is the only part that ru
    user is ended and the loop starts over, reading the settings again.
 
 The window is `/usr/bin/webdesk-view` (`recipe/webdesk/webdesk-view.c`), with nothing but a WebKit view,
-kept on screen by `websession-window`, which starts it again if it exits. Orbital only owns the screen
+kept on screen by `websession-window`, which starts it again if it exits; and it exits by itself when its
+page has not loaded twenty seconds after it started (now and then, once in six starts of the system on
+24 processors, the engine's helper for the page stops for good before the page is there, and the
+picture behind the window, the rings, stayed on screen for ever). Orbital only owns the screen
 and the input; everything visible is a web page. Logs are in `/tmp/webdesk-session.log` (root's part) and
 `/tmp/webdesk-NAME/` (a session's).
 
@@ -627,16 +756,19 @@ screen keeps the place it had.
 ## From power-on to the sign-in screen
 
 Nothing is asked, and the only text is the boot loader's first lines, there for the moment it takes to
-find the system. One picture (the backdrop's rings on its dark ground) is drawn in three places, each
-taking over from the one before:
+find the system. The screen is drawn in three places, each taking over from the one before, and tells
+how far the start has come by the backdrop's moon, which sits where the backdrop has it:
 
 - the boot loader, which also no longer stops at its list of resolutions when the screen says its own. It
-  draws the picture before it reads anything long, and from a stick, where it copies the whole system to
-  memory, a thin line under the rings fills as the copy goes (`recipe/bootloader/quiet-boot.patch`);
-- Redox's boot log program, `fbbootlogd`, in the place of the log, which still goes to the serial console
-  (`recipe/base/fbbootlogd-splash.patch`);
+  draws the dark ground, the dock's mesh of light along the bottom and the moon as a thin crescent before
+  it reads anything long; from a stick, where it copies the whole system to memory, the mesh moves and
+  the moon grows as the copy goes, to nearly full (`recipe/bootloader/quiet-boot.patch`);
+- the kernel, which draws nothing and no longer writes its log across the picture
+  (`recipe/kernel/quiet-screen.patch`);
+- Redox's boot log program, `fbbootlogd`, in the place of the log, which still goes to the serial console:
+  the same mesh, moving, and the moon filled the rest of the way (`recipe/base/fbbootlogd-splash.patch`);
 - `webdesk-splash`, a window that stays at the back for as long as the system is up, so that the moments
-  with no page on screen show it. The desktop's window is see-through until its page has painted.
+  with no page on screen show the backdrop's picture, whose moon is the full one. The desktop's window is see-through until its page has painted.
 
 In the VM the sign-in screen is there about five and a half seconds after power-on
 (`stage3-boot-frames-on-redox.png`, one frame every half second).
@@ -705,13 +837,16 @@ patches are applied in the order of their names, which is why some begin with a 
 | `rev` in each folder | The revision of Redox's repository the patches are made for: the one the prebuilt package came from |
 | `bootloader/boot-entry.patch` | The boot loader, when it finds a Helox installed on a disk of the machine with no boot entry for it, adds one to the firmware (see "Install Helox beside another system") |
 | `pkgutils/hold-and-retry.patch` | `pkg` leaves alone the packages named in `/etc/pkg/hold`, and asks again when a name is not resolved at the first try |
-| `bootloader/quiet-boot.patch` | The boot loader takes the screen's own resolution without showing its list, and paints the boot picture |
-| `fbbootlogd-splash.patch` | The boot log program shows a still picture instead of the log |
+| `bootloader/quiet-boot.patch` | The boot loader takes the screen's own resolution without showing its list, and paints the boot picture: the dark ground, the dock's mesh of light along the bottom, and the backdrop's moon where the backdrop has it, a thin crescent that grows as a live image is copied to memory |
+| `fbbootlogd-splash.patch` | The boot log program shows a picture instead of the log: the desktop's dark ground and, along the bottom where the dock will be, the dock's mesh of light, moving (the drawing of `shell/src/fabric.ts` again, in Rust, fifteen frames a second for the first minute and a half), and the backdrop's moon, which it fills from where the boot loader left it to the full one in six seconds; the desktop's picture, which comes next, has the same moon in the same place |
 | `procmgr-eintr.patch` | The process manager waits again when a signal interrupts it, instead of dying |
 | `netstack-tcp-timing.patch` | The network stack's clock runs, and TCP sends small pieces at once (see above) |
 | `netstack-two-adapters.patch` | The network stack takes every adapter (cable ones as `eth0`..., wireless ones as `wlan0`...) instead of the first only, with its files for `eth0` and `wlan0`, and starts with none at all, for the machine's own addresses (see above) |
-| `rtl8125.patch` | A driver for the Realtek RTL8125 (2.5 Gb/s) network adapter, as a second chip inside Redox's `rtl8168d` |
+| `netstack-wake-in-time.patch` | The network stack asks for its next look at the clock after every packet and every request, when what they made due is sooner than the look already asked for; it did so only at each look, so an acknowledgement held back for 10 ms went out up to half a second late, and the other side waits for it before sending the rest of an answer. And a connection may hold 1 MiB of what came in (64 KiB before, the most TCP can offer without scaling: 25 Mb/s at best over 20 ms) and 512 KiB of what goes out |
+| `netstack-wire-traffic.patch` | The network stack counts the bytes it takes from the network's cards and gives to them, and `/scheme/netcfg/traffic` reads as the two numbers, "RECEIVED SENT". The desktop's bridge passes them on (`net.status`), and the side panel's network instrument shows what comes in and goes out each second |
+| `rtl8125.patch` | A driver for the Realtek RTL8125 (2.5 Gb/s) network adapter, as a second chip inside Redox's `rtl8168d`. It says in its log, every ten seconds in which anything changed, how many interrupts came and for what causes, how many packets it received (and how many damaged) and sent (and gave up), and the state and speed of the link. The chip is kept from interrupting while its causes are read, cleared and acted on, and let interrupt again after that, and it is looked at every 100 ms whether it interrupted or not: on the real PC (interrupts by message) a cause that arrived while the others were being cleared was never told of, no interrupt came after it, and nothing was received from the first busy seconds on (2026-12-07; the change is not yet seen on the card) |
 | `dhcpd-interfaces.patch` | The DHCP client takes the interface and how many times to ask (`dhcpd [-v] [INTERFACE [TRIES]]`), and asks again every three seconds instead of once: at start-up the link is often not up yet |
+| `dhcpd-name-server-file.patch` | The DHCP client also writes the name server it was given to `/etc/net/dns`. It left it only with the network stack (`/scheme/netcfg`), which programs of an ordinary user cannot open: the terminal and Firefox went on asking the server the image is made with |
 | `wifi-crates.patch` | Names our wireless driver and its two libraries (`wifi/`) among base's crates and drivers |
 | `inputd-keymap-br.patch` | A Brazilian ABNT2 layout for the input daemon, with dead keys, and the PS/2 driver passes on the key that layout has beside the right Shift |
 | `gtk3/desktop-window.patch` | A window marked as a desktop (`GDK_WINDOW_TYPE_HINT_DESKTOP`) is one Orbital keeps behind every other, with no title bar; `gtk_window_set_keep_above` puts a window in front of all others while it is on, and a desktop goes back behind them when it is off (both did nothing on Orbital) |
@@ -720,6 +855,11 @@ patches are applied in the order of their names, which is why some begin with a 
 | `orbital/3-window-list.patch` | Orbital tells which windows there are and takes orders about them: `/scheme/orbital/windows` reads as a line for each window (its number, whether it has the keyboard, whether it is hidden, its title) and takes `focus N`, `hide N` and `close N`. The desktop's strip of tabs is made of this |
 | `orbital/4-desktop-keys.patch` | With `desktop_keys = true` in `orbital.toml`, the desktop's key combinations (Alt+Tab, Alt+F4, Alt+Space, Ctrl+Alt+T, Ctrl+Alt+L, Ctrl+Alt+S) go to the window kept at the back, whichever window has the keyboard, and the window in use does not see them; and a window put in front of all others is given the keyboard |
 | `orbital/5-wheel-under-pointer.patch` | The mouse wheel turns what the pointer is over (and, with the pointer over no window, what has the keyboard). Orbital handed the wheel to the first window in its drawing order, which is the window in use only while no window is marked to stay in front of the others; GTK keeps such a window, never seen, for what is copied, so on Helox no wheel turned anything in any window |
+| `orbital/7-screen-capture.patch` | For the record of a session kept on the stick. `/scheme/orbital/screen` reads as the first display as it stands when opened (width, height, then its pixels), the pointer on it. With `capture on` written to the list of windows by a program that keeps such things, Ctrl+Alt+S and Ctrl+Alt+R are counted (and go to no window; `capture shot` and `capture record` written there count the same), `/scheme/orbital/capture` reads as the two counts, and `capture bar RRGGBB` / `capture bar off` draws or removes a bar four dots high along the top of the screen, over everything |
+| `orbital/8-key-letter-with-ctrl.patch` | A key pressed with Ctrl or Alt keeps its letter in the key event. Orbital now sends text apart from keys and every key event without a letter, and the programs built on winit (the COSMIC ones) know which key it was by the letter only: Ctrl+X, Ctrl+C, Ctrl+U were no key at all in the terminal |
+| `orbital/9-desktop-bottom-edge.patch` | A pointer that moves on the last two rows of the screen is the desktop's, whatever window is there: that is how the dock is called up over a window that lies on it (the desktop then names the dock's place with `over`) |
+| `orbital/9a-maximized-window.patch` | With `maximized_without_title` in the configuration, a window as large as it goes has no title bar: the desktop's strip shows its name and its buttons. The list of windows tells which windows are so (its third field: 0 in sight, 1 hidden, 2 in sight and as large as it goes), and `max N` written to it makes a window so, or as it was before. Named 9a, not 10: the patches are applied in the order of their names as text |
+| `orbital/9b-screen-when-drawn.patch` | Orbital takes the screen when it has a window drawn to show, not at its start with nothing on it: the moment in between was a blink of black between the boot's picture and the desktop's. If no window comes it takes the screen after eight seconds all the same |
 | `orbital/6-desktop-over-windows.patch` | `over X Y WIDTH HEIGHT ...`, written to the list of windows, names places where the window kept at the back is drawn over every other window and gets the pointer; `over` alone ends it. The desktop uses it for the menus and panels of its strip, so that opening one does not hide the window in use |
 | `gtk3/keyboard-layout.patch` | GTK takes the keyboard layout from `XKB_DEFAULT_LAYOUT` instead of always the American one |
 | `gtk3/pointer-leave.patch` | When the pointer leaves a window for another, the page in it is told a place outside the window. Orbital says only that the pointer left; GTK's back end passed on the last place it had seen, inside the window, and WebKit went on taking the pointer to be there: an icon of the dock stayed lit and raised after the pointer had gone up into a program's window |
@@ -729,23 +869,32 @@ patches are applied in the order of their names, which is why some begin with a 
 | `kernel/oom-other-processor.patch` | Out of memory, the kernel does not take apart a process that is running on another processor: it marks it and waits for it to end itself |
 | `kernel/irq-vector-reservation.patch` | An interrupt vector handed to a driver is recorded as taken (a mask was shifted twice), so each driver gets its own instead of all sharing one and being woken for each other's interrupts |
 | `kernel/hpet-counter-rollover.patch` | The clock of a real machine no longer jumps. Outside a VM the kernel tells the time from the HPET, and took the time since the last tick as counter minus comparator without minding that both start again from zero: on a 32-bit HPET (AMD's, every five minutes) the clock leapt five minutes ahead for a few milliseconds and back, and whatever went to sleep in that moment, and every processor that switched tasks in it, stood still until the next leap, so the screen froze for minutes. It also went back 4 ms at almost every tick, when read between the timer firing and the tick being counted. The count at the last tick that was counted is now kept beside the time and both are taken modulo 2^32; a late or lost tick is made up for. To see it in a VM the KVM clock must be off (`-cpu host,kvmclock=off,kvmclock-stable-bit=off`), or the kernel never uses this path, and since QEMU's HPET has 64 bits the unpatched code must be made to read its two values as 32 (`& 0xFFFF_FFFF`): the screen then freezes every 43 s |
-| `kernel/reset-without-8042.patch` | Restarting works on a machine without a PS/2 controller. The kernel waited, with no limit, for that controller to be ready before asking it for the reset; where there is none the wait never ended. It now gives up after a while and asks the chipset through port 0xCF9, before the triple fault that was already the last resort. To see it in a VM: `-machine q35,i8042=off` and `shutdown -r` |
+| `kernel/reset-without-8042.patch` | Restarting works on a machine without a PS/2 controller. The kernel asked that controller for the reset first, waiting with no limit for it to be ready; where there is none the wait never ended, and where the firmware plays one the request may hang. It now writes first to the reset register the firmware names in its ACPI tables (the FADT's, when that is a port), then to the chipset's port 0xCF9 (a warm reset, then a cold one), then asks the keyboard controller, with a limit to the wait, before the triple fault that was already the last resort. The kernel's log says which way was taken (`Reset with ACPI: 0xF to port 0xCF9` in QEMU) |
+| `acpid-aml-of-ours.patch`, `acpi/aml-string-not-utf8.patch` | acpid no longer ends at start on a machine whose ACPI tables hold a string that is not UTF-8 (the Beelink with a Ryzen AI 9 HX 370 has one): the interpreter of those tables, Redox's copy of the `acpi` crate, unwrapped the conversion, and without acpid the machine cannot be switched off. The crate is not part of base's source: `build-image.sh` puts a copy of it, at the commit base's lock file names and with the second patch, beside the source as `helox-acpi`, and the first patch has base build with that copy. Tried with a table made for it (`-acpitable` in QEMU): the panic before, none after |
 | `acpid-shutdown-sleep-type.patch` | Shutting down turns a real machine off. The ACPI driver put the sleep type of `\_S5` into the lowest bits of the PM1 control register instead of bits 10 to 12, and wrote over the rest of the register. QEMU's type for power-off is 0, so there it made no difference; on a real machine the type is not 0, the write asked for nothing, and the system stood on the boot picture for ever. The type now goes where it belongs, to both control blocks when the machine has two, first alone and then with the enable bit, and the other bits are kept as the firmware left them. A VM cannot show the difference (its type is 0): only a real machine does |
+| `ihdad-output-pin.patch` | The sound driver (HD Audio) picks an output that exists. It took the first pin whose configuration names a speaker, headphones or a line out; codecs mark every pin the board does not use as a speaker that is not connected (Realtek's `0x411111f0`), and on the Beelink (ALC897) that was pin `0x12`, which leads nowhere: "failed to find path to DAC 0:12", no driver, and with it no sound service. Now a pin counts only when the board connects it and it can drive a signal; headphones win when plugged in, then the machine's own speaker (which has no jack to ask), then a line out; the way from the pin to a converter is searched through every connection, not only the one selected at power-on; the audio function group is switched on first, and the external amplifier control (EAPD) is set on every pin that has one, as the speaker's amplifier is often wired to another pin's. The pin and path chosen are said in the log |
 | `ptyd-foreground-signal.patch` | Ctrl+C, Ctrl+\\ and Ctrl+Z in a terminal reach the command in the foreground. When a session leader makes a pseudo-terminal its controlling terminal (COSMIC Term's shell does), the daemon keeps a handle that stands for the leader's own group and sent those signals there, ahead of the group a shell names with `tcsetpgrp`; a shell with job control runs each command in a group of its own, so the command never got them. The named group now comes first. The desktop's own terminal never met this because it left that call out |
+| `usbscsid-real-sticks.patch` | USB sticks work as disks. Redox ships its USB storage driver switched off ("causes XHCI errors"): started by the controller's driver it died at once, waiting for init to hear that it was ready; at start-up it asked the stick for mode pages and read with 16-byte commands, which many sticks lack; it aborted on any stall. Now it is an ordinary program, asks only what every stick answers (INQUIRY of 36 bytes, TEST UNIT READY until ready, READ CAPACITY), reads and writes with the 10-byte commands, at most one page per command (the controller's driver hands data over as one piece, which must not cross a 64 KiB line), fetches the sense data after a refusal and tries again, and recovers from a stall instead of aborting. What `helox-logs` writes the session's log through. Seen on QEMU's stick and, with `xhcid-usb-transfer-size.patch`, on a real stick on a real AMD controller handed to a VM |
 | `xhcid-usb-input.patch` | The USB controller driver no longer loses an event that arrives before its reader is ready, nor trusts a wake-up that a fork can lose: USB keyboards and pointers keep working |
 | `xhcid-usb-quiet-devices.patch` | The USB controller driver answered one request at a time, to its end, so the read of a device with nothing to say (a mouse standing still, a receiver's extra interface) held back every other device of the controller; drivers hid that by asking each device to repeat itself every 4 ms, which real devices often refuse. Such reads are now set aside and answered when the device speaks (`xhci/scheme/serve.rs`), and devices are asked to speak only on a change. A refused request (a stall) no longer leaves the device's control endpoint halted, which also stopped everything. And a key held on a USB keyboard repeats (`usbhidd`), which nothing did |
+| `xhcid-usb-transfer-size.patch` | A transfer out to a USB device ends on a real controller. Each piece of a transfer says how many packets of it are still to come; the controller's driver said 16 after the only piece, whatever its length. QEMU's controller does not look at that; a real one (AMD, 1022:151B) waited for the rest and never reported the transfer done, so a USB disk never answered its first command and the stick the system was started from could not be written (found with the PC's own controller and stick handed to a VM). Now the count is what it is: none after the last piece |
 | `xhcid-usb-starter.patch` | The USB controller driver starts the drivers of the devices (keyboard, mouse) from a process of its own with a single thread, split off before the driver has other threads (`xhcid/src/spawner.rs`). It used to fork where it stood, and a process made by a fork keeps for ever the locks that the parent's other threads held at that instant: when one of them was inside the C library's allocator, the new process stood still before it became the device's driver, the thread that enumerates the ports waited for it, and no USB device worked until a restart. To see it at will, give the driver a thread that does nothing but allocate: no device comes up; with the patch all do |
 | `procmgr-open-files-limit.patch` | The number of files a program may have open has a limit, 1024 until the program asks for more and 65 536 at most (the size of the C library's table), where Redox said "no limit". A program that closes every descriptor it might have inherited, up to the limit, as many do between `fork` and `exec` (Firefox's helpers among them), set out to close four thousand million and never got to its work |
 | `kernel/event-poll-leftovers.patch` | `poll` no longer comes back at once for ever, and no longer eats the kernel's memory. The kernel serves `poll` as one call that registers the files, waits and unregisters them, on a queue kept for the thread. When nothing was ready and the caller would not wait, and when a signal ended the wait, the call left without unregistering. Two things followed. The zero timeout of a poll that would not wait stayed in the queue for the next poll, which then came back at once with nothing, however long it meant to wait: a program that asks first without waiting and then with, which is GLib's main loop and so every GTK program, never slept again (3.7 million polls in 40 seconds in one of Firefox's processes). And the files went on sending their events to a queue that nobody read: after some fifteen minutes the kernel had no memory left (`failed to allocate kernel heap`, in `WaitQueue::send_locked`) and everything stopped. Now what a call registered goes when the call ends, whatever its end, and a call starts by throwing away what an earlier one left in the queue |
+| `kernel/lock-notice-kept.patch` | A program's locks on a file (`fcntl` `F_SETLK`) end with the program. The file system keeps the locks and has to be told when the file is closed; it asks the kernel for that notice in its answer to the lock, and the kernel kept the request in a flag of the open file that every later answer on that file rewrote: one `fstat` after the lock and the notice was never sent, so a program that ended without unlocking (Firefox always does) left its locks for good, until the next start of the system |
+| `kernel/quiet-screen.patch` | The kernel does not write its log over the boot picture. It writes it on the screen the boot loader tells it of, from its first line until the display driver takes over, which showed as a second of text across the picture; when the boot loader says the screen holds a picture (`BOOT_PICTURE=1` in what it hands the kernel) the log goes to the serial line and the kernel's own record only. A panic is still written on the screen |
 | `redoxfs/mapped-pages.patch` | A file is what was last written to it, also when it was mapped into memory before. The file system keeps the pages of a mapped file to answer later reads and mappings from them, under the file's number, and kept them after the last program had closed the file. Four things were wrong, all shown by `mmapstale.c` (beside `forktest.c` in the notes of the Firefox work): a file written to and mapped again showed its old bytes; unmapping a private mapping that could be written (every library a program had loaded, when the program ended) wrote those old pages back over the file on the disk; a new file that was given the number of a deleted one, which is the place of its node on the disk and is given again at once, was read and mapped as the deleted file; and a read of a mapped file went on past its end to the end of the page, in zeros. Now the pages go when nobody has the file open or mapped; pages from before a write are read again at the next mapping; only a shared mapping is written back; a read stops at the file's end; and truncating counts as a write. With it the daemon also stops growing by the size of every file ever mapped |
+| `redoxfs/sync-directory.patch` | `fsync` on a directory succeeds, where it was refused ("bad file number"). Every change to a directory is on disk when the call that made it returns, so there is nothing to do, but programs call it to make the creation or removal of a file last, and SQLite reports a transaction as failed when it cannot |
 | `relibc/1-nested-dlopen.patch` | Redox's own fix (its commit `ec9b4e52`, of 2026-12-04, newer than the library the packages are built with): `dlopen` held the linker's lock while it ran the start-up code of what it loaded, and start-up code that calls `dlopen` or `dlsym` itself waited for that lock for ever. Firefox does, in the first line of its start |
-| `relibc/2-dlopen-tls-other-threads.patch` | The thread-local variables of a library loaded with `dlopen` work in every thread. In a thread started after the `dlopen` the blocks of all such libraries lay on top of each other; in a thread that existed before it they were not there at all (a null pointer) |
+| `relibc/2-dlopen-tls-other-threads.patch` | The thread-local variables of a library loaded with `dlopen` work in every thread. In a thread started after the `dlopen` the blocks of all such libraries lay on top of each other; in a thread that existed before it they were not there at all (a null pointer). And the list of such libraries, where a library's place is its number, is one for the whole process: a thread that had not looked since another thread's `dlopen` used to add its libraries to its own old copy of the list, and that copy became everybody's. Mesa's `libEGL` then got the place of a library with 16 bytes of thread-local variables for its 64, and wrote over the next block of the heap (the pointer to the text `eglInitialize` was found in the heap's list of free blocks). A `dlopen` that fails also gives back the numbers it took |
 | `relibc/3-condvar-monotonic-clock.patch` | A wait with a time limit counted from the start of the system waits that long. `pthread_condattr_setclock` stored the clock in a copy of the attributes, so the limit was always read as a date: a limit counted from the start of the system was "long ago" and the wait came back at once (or, taken the other way, never). The clock is now kept, in a bit of the condition variable itself, which had no room for a field |
 | `relibc/4-small-thread-stack.patch` | Asking for a thread stack smaller than the library's minimum gives the minimum, not an error. Rust's standard library believes the minimum on Redox is 4 KiB and asks for what the program wants; Firefox asks for 32 KiB and gave up at the refusal |
 | `relibc/5-fd-table-lock-order.patch` | The C library keeps the process's table of file descriptors behind two locks that only spin, and `dup2` (and `fcntl` to duplicate) took them in the opposite order of `open`, `close` and `dup`. A thread in each then held the lock the other wanted, for ever, and every thread that touched a file descriptor afterwards span with them: this was Firefox's threads at full speed and its slow start. One order now, and both held to the end |
 | `relibc/6-fork-held-locks.patch` | The process a `fork` makes has one thread, and used to keep for ever whatever lock another thread of its parent held at that instant: the table of file descriptors (the child then span at its first `close`) or the allocator (it then slept at its first allocation; this is the defect the USB driver's patch above works around). `fork` now holds those locks itself while the address space is copied, and the child gives them back first thing. `forktest.c`, threads that open, duplicate and allocate while the main thread forks, never ended before; with this and the patch above, 450 forks in ten seconds and no child lost |
 | `relibc/7-poll-count.patch` | `poll` answers the number of descriptors with something to say, not the number of events (one descriptor can have two), and leaves out an event that names another descriptor than the one asked about in its place |
-| `relibc/8-name-lookup.patch` | Names are looked up at the name server the network gave. The DHCP client leaves that server with the network stack (`/scheme/netcfg/resolv/nameserver`), and the C library read `/etc/net/dns` instead, a file nothing writes: every lookup went to the public server the image is made with. The question is now also asked up to three times in the seven seconds it used to wait for one answer, only an answer to that question is taken, and the socket is closed (each lookup left one open, in the program and in the network stack, for as long as the program ran). `dnstest.c`: 48 names from one thread, 15 to 30 unanswered before on this network; none after |
+| `relibc/8-name-lookup.patch` | Names are looked up at the name server the network gave. The DHCP client leaves that server with the network stack (`/scheme/netcfg/resolv/nameserver`), and the C library read `/etc/net/dns` instead, a file nothing writes: every lookup went to the public server the image is made with. The question is now also asked up to three times in the seven seconds it used to wait for one answer, only an answer to that question is taken, and the socket is closed (each lookup left one open, in the program and in the network stack, for as long as the program ran). `dnstest.c`: 48 names from one thread, 15 to 30 unanswered before on this network; none after. Only root reads that scheme: for everyone else the server comes from `/etc/net/dns`, which `base/dhcpd-name-server-file.patch` has the DHCP client write |
+| `relibc/9-first-weak-definition.patch` | Of several weak definitions of a symbol the dynamic linker takes the first, as it does of global ones; it took the last. The prebuilt `nspr` package's three libraries each carry a whole copy of the C library (5.5 MB each), and `regcomp`, `regexec` and `regfree`, weak in the C library, were theirs for every program that loads them: Mesa reads its configuration with them when OpenGL starts, and the copy's `regfree` gave to its own, never used, heap what the real one had allocated. Firefox opening YouTube in a VM with one processor: 8 falls in 8 before, 4 in 8 with this alone, none in 16 with the second patch's correction too |
+| `relibc/9a-lock-refused-errno.patch` | A lock that another program holds is refused with `EAGAIN`, as POSIX has it; the file system's `EWOULDBLOCK` is another number on Redox, and SQLite, which knows the two POSIX names, took it for an input/output error |
 
 `build-image.sh` pins each package to its `rev`, applies every `*.patch` of its folder in the order of
 their names, and throws the fetched source away when either changes. A new folder with a `rev` file is
@@ -831,7 +980,8 @@ curl -O https://static.redox-os.org/pkg/x86_64-unknown-redox/firefox.toml && mv 
   Not Found"), about one in eight in a VM and one in two on the network Helox was first tried on. The C
   library asked the public name server the image is made with (9.9.9.9), whatever server the network
   gave by DHCP, once, and waited seven seconds; from that network 9.9.9.9 leaves half the questions
-  unanswered, also when asked from Linux. See `relibc/8-name-lookup.patch` in the table.
+  unanswered, also when asked from Linux. See `relibc/8-name-lookup.patch` and
+  `base/dhcpd-name-server-file.patch` in the table: the first alone mended it for root only.
 - A keyboard or pointer plugged into a USB hub does not work: Redox's hub driver ends at its start
   (`usbhubd`: "Failed to open XhciClientHandle"). Plug them into the machine itself.
 - No Bluetooth: Redox has neither a stack nor a driver for it, so a Bluetooth keyboard or mouse does
@@ -893,10 +1043,21 @@ curl -O https://static.redox-os.org/pkg/x86_64-unknown-redox/firefox.toml && mv 
   nothing could start a process. `recipe/base/procmgr-eintr.patch` makes it wait again. The panic could not
   be provoked on purpose afterwards, with or without the patch, so the patch is backed by reading the code
   and not by a test; it does not cure the hangs above.
-- No sound. With a sound card in the VM (`-device ich9-intel-hda -device hda-output`) Redox's sound service
-  comes up and pages say they are playing, but the recorded output of the VM is silence, also when a tone
-  is written straight to `/scheme/audio`; and the engine has no output plug-in for Redox's sound service.
-  Without a sound card the service aborts at start, which is the `audiod` fault in the boot log.
+- No sound in Firefox: its engine was built without an output for sound (`--disable-audio-backends`), and
+  has no plug-in for Redox's sound service; a page's video plays silent. The system itself plays sound:
+  in a VM with a sound card (`-device ich9-intel-hda -device hda-output`) the note the strip's volume
+  control plays is in the VM's recorded output, at the loudness chosen. On the Beelink the sound driver
+  did not start until `recipe/base/ihdad-output-pin.patch`; whether its speaker is heard with it is not
+  yet known. Without a sound card the sound service aborts at start, which is the `audiod` fault in the
+  boot log, and the strip has no volume button.
+- YouTube stops a video after about half a minute ("Something went wrong", the player's error
+  `ump.spsrejectfailure`): its server refuses to go on because the check it makes of the browser
+  (BotGuard, which yields the "proof of origin" token sent with each request for video) does not pass
+  in this Firefox. The check runs, and tokens are made; the server does not take them. Shown not to be
+  the cause, each by a run of Fedora's Firefox without it or by a probe here: WebAssembly (missing here),
+  the JavaScript compilers (missing here), a sound output, WebRTC, the list of media devices, Helox's
+  settings, reaching Google's servers, and what the server sees of the connection (TLS, HTTP/2 and the
+  request's headers are a Firefox's). What the check measures is not public; not found.
 - The memory the System monitor shows for each process is what Redox says it has set aside, which for the
   engine's processes is more than the machine has.
 - Installing has only been done in a VM (see "Install Helox beside another system"): not on a real

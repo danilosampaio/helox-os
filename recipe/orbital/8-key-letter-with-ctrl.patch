@@ -1,0 +1,30 @@
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -1354,20 +1354,22 @@
+             if let Some(id) = self.order.focused() {
+                 if let Some(window) = self.windows.get_mut(&id) {
+                     // TODO: ALT GR mapping is not handled
+-                    if event.pressed
+-                        && event.character != '\0'
+-                        && self.modifier_state & (CONTROL_MODIFIER | ALT_MODIFIER) == 0
+-                    {
++                    let combination =
++                        self.modifier_state & (CONTROL_MODIFIER | ALT_MODIFIER) != 0;
++                    if event.pressed && event.character != '\0' && !combination {
+                         let text_input_event = TextInputEvent {
+                             character: event.character,
+                         }
+                         .to_event();
+                         window.event(text_input_event);
+                     }
++                    // A key held with Ctrl or Alt is no text, so it keeps its letter here: the
++                    // programs built on winit (the COSMIC ones) know which key it is by the letter
++                    // only, and without it Ctrl+X, Ctrl+C or Ctrl+S were no key at all to them.
+                     // TODO: Remove event.character or repurpose it to send all modifiers
+                     window.event(
+                         KeyEvent {
+-                            character: '\0',
++                            character: if combination { event.character } else { '\0' },
+                             pressed: event.pressed,
+                             scancode: event.scancode,
+                         }

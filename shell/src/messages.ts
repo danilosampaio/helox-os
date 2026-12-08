@@ -65,6 +65,7 @@ const pt = {
       "O sistema que já existia continua iniciando sozinho. Para entrar no Helox, abra o menu de boot ao ligar (costuma ser F12, F10 ou Esc) e escolha \"Helox\".",
     ],
   },
+  side: { cpu: "CPU", memory: "MEM", storage: "Disco", network: "Rede", on: "on", off: "off" },
   tray: { title: "Medidores do sistema", before: "2 min atrás", now: "agora", free: "Livre", network: "Rede", address: "Endereço", router: "Roteador", names: "Servidor de nomes" },
   settings: {
     keyboard: "Teclado",
@@ -100,6 +101,22 @@ const pt = {
     wifiNothing: "Nenhuma rede encontrada.",
     wifiSignal: (bars: number) => `Sinal: ${bars} de 4`,
   },
+  capture: {
+    shot: "Capturar a tela (Ctrl+Alt+S)",
+    record: "Gravar a tela (Ctrl+Alt+R)",
+    stop: "Parar a gravação (Ctrl+Alt+R)",
+    recorded: (path: string) => `Gravação da tela guardada em ${path}`,
+    kept: (event: string, recording: boolean) => `${event}: ${recording ? "gravação guardada" : "captura guardada"}`,
+    describe: "O que aconteceu? (opcional)",
+    keep: "Guardar",
+    skip: "Pular",
+  },
+  sound: {
+    name: "Volume",
+    level: (volume: number) => (volume === 0 ? "Som: mudo" : `Som: ${volume}%`),
+    mute: "Silenciar",
+    unmute: "Voltar o som",
+  },
   session: {
     menu: "Sessão",
     lock: "Bloquear",
@@ -110,6 +127,8 @@ const pt = {
   },
   login: {
     title: "Entrar",
+    next: "Enter para continuar",
+    back: "Trocar de usuário",
     user: "Usuário",
     password: "Senha",
     enter: "Entrar",
@@ -193,6 +212,7 @@ const en: typeof pt = {
       "The system that was there goes on starting by itself. To enter Helox, open the boot menu at power-on (usually F12, F10 or Esc) and choose \"Helox\".",
     ],
   },
+  side: { cpu: "CPU", memory: "MEM", storage: "Disk", network: "Net", on: "on", off: "off" },
   tray: { title: "System meters", before: "2 min ago", now: "now", free: "Free", network: "Network", address: "Address", router: "Router", names: "Name server" },
   settings: {
     keyboard: "Keyboard",
@@ -228,6 +248,22 @@ const en: typeof pt = {
     wifiNothing: "No network found.",
     wifiSignal: (bars) => `Signal: ${bars} of 4`,
   },
+  capture: {
+    shot: "Screenshot (Ctrl+Alt+S)",
+    record: "Record the screen (Ctrl+Alt+R)",
+    stop: "Stop recording (Ctrl+Alt+R)",
+    recorded: (path) => `Screen recording kept in ${path}`,
+    kept: (event, recording) => `${event}: ${recording ? "recording kept" : "screenshot kept"}`,
+    describe: "What happened? (optional)",
+    keep: "Keep",
+    skip: "Skip",
+  },
+  sound: {
+    name: "Volume",
+    level: (volume) => (volume === 0 ? "Sound: muted" : `Sound: ${volume}%`),
+    mute: "Mute",
+    unmute: "Unmute",
+  },
   session: {
     menu: "Session",
     lock: "Lock",
@@ -238,6 +274,8 @@ const en: typeof pt = {
   },
   login: {
     title: "Sign in",
+    next: "Enter to go on",
+    back: "Another user",
     user: "User",
     password: "Password",
     enter: "Sign in",

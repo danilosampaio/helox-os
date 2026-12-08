@@ -1,0 +1,303 @@
+diff --git a/src/compositor/display.rs b/src/compositor/display.rs
+index 7d17ba4..315a0b3 100644
+--- a/src/compositor/display.rs
++++ b/src/compositor/display.rs
+@@ -364,6 +364,14 @@ impl Display {
+         Rect::new(self.x, self.y, size.0, size.1)
+     }
+ 
++    /// What is on this display now: its width, its height and its pixels, four bytes each (blue,
++    /// green, red, and one that means nothing here).
++    pub fn picture(&mut self) -> (u32, u32, &[u8]) {
++        let (width, height) = self.map.buffer.buffer().size();
++        let bytes = &self.map.buffer.shadow_buf()[..(width * height * 4) as usize];
++        (width, height, bytes)
++    }
++
+     pub(super) fn move_cursor(
+         &mut self,
+         display_handle: &DrmHandle,
+diff --git a/src/compositor/mod.rs b/src/compositor/mod.rs
+index 320af13..0e6330e 100644
+--- a/src/compositor/mod.rs
++++ b/src/compositor/mod.rs
+@@ -6,7 +6,7 @@ use std::{cmp, io};
+ use graphics_ipc::DrmHandle;
+ use log::{error, info};
+ use orbclient::rect::Rect;
+-use orbclient::{Color, image::Image};
++use orbclient::{Color, Renderer, image::Image};
+ 
+ mod display;
+ 
+@@ -270,6 +270,42 @@ impl Compositor {
+         }
+     }
+ 
++    /// The first display as it stands, for a screenshot: its width and its height (four bytes each,
++    /// the low one first), then its pixels (see `Display::picture`). The pointer is on it, also
++    /// when the display's own hardware draws the pointer.
++    pub fn snapshot(&mut self) -> Vec<u8> {
++        let cursor_rect = self.cursor_rect();
++        let Some(display) = self.displays.displays.first_mut() else {
++            return Vec::new();
++        };
++        let (width, height, pixels) = display.picture();
++        let mut snapshot = Vec::with_capacity(8 + pixels.len());
++        snapshot.extend_from_slice(&width.to_le_bytes());
++        snapshot.extend_from_slice(&height.to_le_bytes());
++        snapshot.extend_from_slice(pixels);
++
++        if self.hw_cursor {
++            let cursor = self.cursor.data();
++            for row in 0..self.cursor.height() as i32 {
++                for column in 0..self.cursor.width() as i32 {
++                    let (x, y) = (cursor_rect.left() + column, cursor_rect.top() + row);
++                    if x < 0 || y < 0 || x >= width as i32 || y >= height as i32 {
++                        continue;
++                    }
++                    let color = cursor[(row * self.cursor.width() as i32 + column) as usize].data;
++                    let alpha = color >> 24;
++                    let at = 8 + (y as usize * width as usize + x as usize) * 4;
++                    for (byte, shift) in [(0, 0), (1, 8), (2, 16)] {
++                        let over = (color >> shift) & 0xFF;
++                        let under = u32::from(snapshot[at + byte]);
++                        snapshot[at + byte] = ((over * alpha + under * (255 - alpha)) / 255) as u8;
++                    }
++                }
++            }
++        }
++        snapshot
++    }
++
+     pub fn redraw(&mut self, draw_windows: impl Fn(&mut Display, Rect)) {
+         let total_redraw_opt = self.redraw_windows(draw_windows);
+         self.redraw_cursor(total_redraw_opt);
+diff --git a/src/core.rs b/src/core.rs
+index 5163807..e790689 100644
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -59,6 +59,10 @@ enum Handle {
+     Clipboard(WindowId),
+     /// The list of the windows, read and acted on by a desktop (see `OrbitalScheme::window_list`).
+     Windows,
++    /// The counts of what was asked to be captured (see `OrbitalScheme::capture_status`).
++    Capture,
++    /// The screen as it was when this was opened (see `Compositor::snapshot`).
++    Screen(Vec<u8>),
+ }
+ 
+ pub struct Orbital {
+@@ -358,6 +362,21 @@ impl SchemeSync for Orbital {
+             });
+         }
+ 
++        if path == "capture" || path == "screen" {
++            let handle = if path == "capture" {
++                Handle::Capture
++            } else {
++                Handle::Screen(self.handler.screen_snapshot())
++            };
++            let new_id = self.next_id;
++            self.handles.insert(new_id, handle);
++            self.next_id += 1;
++            return Ok(OpenResult::ThisScheme {
++                number: new_id,
++                flags: NewFdFlags::POSITIONED,
++            });
++        }
++
+         if path == "windows" {
+             let new_id = self.next_id;
+             self.handles.insert(new_id, Handle::Windows);
+@@ -432,13 +451,23 @@ impl SchemeSync for Orbital {
+         let id = match *handle {
+             Handle::Clipboard(id) => return self.handler.handle_clipboard_read(id, offset, buf),
+             Handle::Window(id) => id,
+-            Handle::Windows => {
+-                let list = self.handler.window_list();
++            Handle::Windows | Handle::Capture => {
++                let list = if matches!(handle, Handle::Windows) {
++                    self.handler.window_list()
++                } else {
++                    self.handler.capture_status()
++                };
+                 let from = (offset as usize).min(list.len());
+                 let count = buf.len().min(list.len() - from);
+                 buf[..count].copy_from_slice(&list.as_bytes()[from..from + count]);
+                 return Ok(count);
+             }
++            Handle::Screen(ref snapshot) => {
++                let from = (offset as usize).min(snapshot.len());
++                let count = buf.len().min(snapshot.len() - from);
++                buf[..count].copy_from_slice(&snapshot[from..from + count]);
++                return Ok(count);
++            }
+             Handle::SchemeRoot | Handle::DisplaySize(_) => return Err(syscall::Error::new(EBADF)),
+         };
+ 
+@@ -471,7 +500,9 @@ impl SchemeSync for Orbital {
+                 self.handler.window_command(command.trim())?;
+                 return Ok(buf.len());
+             }
+-            Handle::SchemeRoot | Handle::DisplaySize(_) => return Err(syscall::Error::new(EBADF)),
++            Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::Capture | Handle::Screen(_) => {
++                return Err(syscall::Error::new(EBADF));
++            }
+         };
+ 
+         if let Ok(msg) = str::from_utf8(buf) {
+@@ -701,7 +732,11 @@ impl Orbital {
+         if let Some(handle) = self.handles.get(&id) {
+             match *handle {
+                 Handle::Clipboard(id) | Handle::Window(id) => self.handler.should_delay(id),
+-                Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::Windows => false,
++                Handle::SchemeRoot
++                | Handle::DisplaySize(_)
++                | Handle::Windows
++                | Handle::Capture
++                | Handle::Screen(_) => false,
+             }
+         } else {
+             false
+@@ -716,7 +751,11 @@ impl Orbital {
+         match handle {
+             Handle::Clipboard(_id) => {}
+             Handle::Window(id) => self.handler.handle_window_close(id),
+-            Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::Windows => {}
++            Handle::SchemeRoot
++            | Handle::DisplaySize(_)
++            | Handle::Windows
++            | Handle::Capture
++            | Handle::Screen(_) => {}
+         };
+     }
+ 
+diff --git a/src/scheme.rs b/src/scheme.rs
+index ed61604..2e51a41 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -98,6 +98,17 @@ pub struct OrbitalScheme {
+     /// the pointer, though it is kept at the back: a menu or a panel the desktop has open. Set by
+     /// the desktop (`over`, written to the list of windows).
+     over: Vec<Rect>,
++    /// Whether some program keeps what is asked for here (`capture on`, written to the list of
++    /// windows): screenshots and recordings of the screen. Orbital only counts the requests, made
++    /// with Ctrl+Alt+S and Ctrl+Alt+R or written to the list of windows (`capture shot`,
++    /// `capture record`); that program reads the counts from `/scheme/orbital/capture` and the
++    /// screen from `/scheme/orbital/screen`.
++    capture: bool,
++    capture_shots: u32,
++    capture_records: u32,
++    /// A thin bar along the top of the screen, over everything, in the colour that program asks
++    /// for (`capture bar RRGGBB`, `capture bar off`): how a person sees that a recording runs.
++    capture_bar: Option<Color>,
+     order: WindowOrder,
+     windows: BTreeMap<WindowId, Window>,
+     font: orbfont::Font,
+@@ -172,6 +183,10 @@ impl OrbitalScheme {
+             next_id: 1,
+             hover: None,
+             desktop: None,
++            capture: false,
++            capture_shots: 0,
++            capture_records: 0,
++            capture_bar: None,
+             over: Vec::new(),
+             order: WindowOrder::new(),
+             windows: BTreeMap::new(),
+@@ -238,10 +253,52 @@ impl OrbitalScheme {
+         list
+     }
+ 
++    fn capture_bar_rect(&self) -> Rect {
++        Rect::new(0, 0, self.compositor.screen_rect().width(), 4)
++    }
++
++    fn capture_command(&mut self, what: &str) -> Result<()> {
++        match what {
++            "on" => self.capture = true,
++            "off" => self.capture = false,
++            "shot" if self.capture => self.capture_shots += 1,
++            "record" if self.capture => self.capture_records += 1,
++            "shot" | "record" => {}
++            _ => {
++                let colour = what.strip_prefix("bar ").ok_or(Error::new(EINVAL))?;
++                self.capture_bar = if colour == "off" {
++                    None
++                } else {
++                    let colour = u32::from_str_radix(colour, 16).map_err(|_| Error::new(EINVAL))?;
++                    Some(Color::rgb((colour >> 16) as u8, (colour >> 8) as u8, colour as u8))
++                };
++                self.compositor.schedule(self.capture_bar_rect());
++            }
++        }
++        Ok(())
++    }
++
++    /// What `/scheme/orbital/capture` reads as: how many of each were asked for since Orbital
++    /// started.
++    pub fn capture_status(&self) -> String {
++        format!(
++            "shots {} records {}\n",
++            self.capture_shots, self.capture_records
++        )
++    }
++
++    /// What `/scheme/orbital/screen` reads as (see `Compositor::snapshot`).
++    pub fn screen_snapshot(&mut self) -> Vec<u8> {
++        self.compositor.snapshot()
++    }
++
+     /// What a desktop asks for one of those windows, written to `/scheme/orbital/windows`:
+     /// `focus N` (shown again if it was hidden, and given the keyboard), `hide N`, or `close N`
+     /// (asked of its program, as its close button does).
+     pub fn window_command(&mut self, command: &str) -> Result<()> {
++        if let Some(what) = command.strip_prefix("capture ") {
++            return self.capture_command(what.trim());
++        }
+         // `over X Y WIDTH HEIGHT ...`: the places where the desktop is over the other windows, for as
+         // long as it says so; `over` alone ends it.
+         if let Some(places) = command.strip_prefix("over") {
+@@ -805,6 +862,13 @@ impl OrbitalScheme {
+                     image.height(),
+                 )));
+             }
++
++            if let Some(colour) = self.capture_bar {
++                let bar = Rect::new(0, 0, display.screen_rect().width(), 4).intersection(&rect);
++                if !bar.is_empty() {
++                    display.rect(&bar, colour);
++                }
++            }
+         });
+ 
+         self.fps_widget.end_measure();
+@@ -1223,6 +1287,27 @@ impl OrbitalScheme {
+             return;
+         }
+ 
++        // Ctrl+Alt+S and Ctrl+Alt+R ask for a screenshot and a recording, when some program does
++        // those: then the keys are its, and go to no window.
++        if self.capture
++            && self.modifier_state & (CONTROL_MODIFIER | ALT_MODIFIER | SUPER_MODIFIER)
++                == CONTROL_MODIFIER | ALT_MODIFIER
++        {
++            match event.scancode {
++                orbclient::K_S | orbclient::K_R => {
++                    if event.pressed {
++                        if event.scancode == orbclient::K_S {
++                            self.capture_shots += 1;
++                        } else {
++                            self.capture_records += 1;
++                        }
++                    }
++                    return;
++                }
++                _ => {}
++            }
++        }
++
+         // The desktop's own key combinations go to the desktop, not to the window with the keyboard; and
+         // the keys held for them go to both, so that the desktop knows they are held when the rest comes.
+         if self.config.desktop_keys && self.modifier_state & SUPER_MODIFIER == 0 {

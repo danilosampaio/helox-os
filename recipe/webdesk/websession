@@ -29,6 +29,10 @@ end_user() {
 
 # Shuts the system down, or restarts it when told "reboot"; either way there is nothing left to do here.
 power() {
+    # Said in the log and, when the log is kept on a stick, written there before the system goes: if the
+    # machine then stays on, the log shows that this point was reached.
+    echo "websession: $1 asked for; telling the kernel now" >> "$log"
+    helox-logs flush
     if [ "$1" = reboot ]; then shutdown -r; else shutdown; fi
     sleep 60
 }
@@ -90,12 +94,16 @@ while true; do
     # The sign-in screen. The bridge, as root and in a mode that reaches nothing but the check of a name and
     # a password, says on its output what was settled: "login NAME", "shutdown" or "reboot".
     settings
+    echo "websession: sign-in screen" >> "$log"
     greeter_uid="$(uid_of "$greeter")"
     end_user "$greeter_uid"
     token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     (umask 077 && printf '%s' "$token" > /tmp/webdesk-greeter-token)
     webdesk-as "$greeter" /usr/bin/websession-window "file:///usr/share/webdesk/login.html#token=$token&bridge=ws://127.0.0.1:7879${zone:+&tz=$zone}${lang:+&lang=$lang}" >> "$log" 2>&1 &
     settled="$(webdesk-bridge --greeter --token-file /tmp/webdesk-greeter-token --listen 127.0.0.1:7879 2>> "$log")"
+    # Signed in: the sign-in screen takes its fields away softly before it is taken away itself, and
+    # what is left on screen is the picture the desktop comes up on.
+    [[ "$settled" == "login "* ]] && sleep 0.6
     end_user "$greeter_uid"
     case "$settled" in
         "login "*) user="${settled#login }" ;;
@@ -103,6 +111,9 @@ while true; do
         *) sleep 2; continue ;;
     esac
     user_uid="$(uid_of "$user")" || continue
+    echo "websession: $user signed in" >> "$log"
+    # Who is signed in, for helox-logs: screenshots and recordings go to that person's folders.
+    echo "$user" > /tmp/helox-session-user
 
     # The desktop, as that person. What it asks of this script (it cannot sign itself out, shut the system
     # down, check a password or change a setting of the machine) comes a line at a time on its output, and
@@ -207,5 +218,7 @@ while true; do
         esac
         [ -n "$answer" ] && echo "$answer" >&"${SESSION[1]}"
     done
+    echo "websession: the session of $user ended" >> "$log"
+    rm -f /tmp/helox-session-user
     end_user "$user_uid"
 done

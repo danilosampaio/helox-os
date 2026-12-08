@@ -1,7 +1,7 @@
 [package]
 description = "The web desktop: its window (a full-screen WebKit view), its session scripts, the program that runs them as another user, and the shell's files"
 
-# The source is this folder: webdesk-view.c, webdesk-as.c, webdesk-shell.c, webdesk-splash.c, the websession scripts, helox-net, firefox-helox.js (Firefox's settings), shell/ (the built shell), firmware/, cosmic/ (the COSMIC apps' theme, from theme/cosmic) and orbital/ (the buttons of Orbital's title bars, from theme/orbital), all copied in by build-image.sh.
+# The source is this folder: webdesk-view.c, webdesk-as.c, webdesk-shell.c, webdesk-splash.c, helox-logs.c, the websession scripts, helox-net, helox-report, firefox-helox.js (Firefox's settings), shell/ (the built shell), firmware/, cosmic/ (the COSMIC apps' theme, from theme/cosmic) and orbital/ (the buttons of Orbital's title bars, from theme/orbital), all copied in by build-image.sh.
 
 [build]
 dependencies = [
@@ -19,11 +19,13 @@ ${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} \
 
 ${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} "${COOKBOOK_RECIPE}/webdesk-as.c" -o webdesk-as
 ${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} "${COOKBOOK_RECIPE}/webdesk-shell.c" -o webdesk-shell
-${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} $("${PKG_CONFIG}" --cflags orbital) "${COOKBOOK_RECIPE}/webdesk-splash.c" -o webdesk-splash $("${PKG_CONFIG}" --libs orbital)
+${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} $("${PKG_CONFIG}" --cflags libjpeg libpng16) \
+    "${COOKBOOK_RECIPE}/helox-logs.c" -o helox-logs $("${PKG_CONFIG}" --libs libjpeg libpng16)
+${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} $("${PKG_CONFIG}" --cflags orbital libjpeg) "${COOKBOOK_RECIPE}/webdesk-splash.c" -o webdesk-splash $("${PKG_CONFIG}" --libs orbital libjpeg)
 
 mkdir -pv "${COOKBOOK_STAGE}/usr/bin" "${COOKBOOK_STAGE}/usr/share/webdesk"
-cp -v webdesk-view webdesk-as webdesk-shell webdesk-splash "${COOKBOOK_STAGE}/usr/bin/"
-install -m 755 "${COOKBOOK_RECIPE}/websession" "${COOKBOOK_RECIPE}/websession-user" "${COOKBOOK_RECIPE}/websession-window" "${COOKBOOK_RECIPE}/helox-net" "${COOKBOOK_STAGE}/usr/bin/"
+cp -v webdesk-view webdesk-as webdesk-shell webdesk-splash helox-logs "${COOKBOOK_STAGE}/usr/bin/"
+install -m 755 "${COOKBOOK_RECIPE}/websession" "${COOKBOOK_RECIPE}/websession-user" "${COOKBOOK_RECIPE}/websession-window" "${COOKBOOK_RECIPE}/helox-net" "${COOKBOOK_RECIPE}/helox-report" "${COOKBOOK_STAGE}/usr/bin/"
 cp -rv "${COOKBOOK_RECIPE}/shell/." "${COOKBOOK_STAGE}/usr/share/webdesk/"
 # The theme of the COSMIC apps (the file manager, the terminal, the text editor) in Helox's colours.
 mkdir -pv "${COOKBOOK_STAGE}/usr/share/cosmic"

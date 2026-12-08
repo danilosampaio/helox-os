@@ -67,7 +67,7 @@ export const Window = memo(function Window({ win, zIndex, active, desktop, dispa
       style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex }}
       className={cn(
         "window hud-corners absolute flex flex-col bg-card text-card-foreground ring-1 ring-primary/30 shadow-[0_0_0_1px_#000,0_10px_30px_#000a]",
-        active && "active ring-primary/80 shadow-[0_0_0_1px_#000,0_0_26px_-4px_var(--primary)]",
+        active && "active ring-primary/80 shadow-[0_0_0_1px_#000,0_0_14px_-6px_var(--primary)]",
         win.maximized && "left-0! top-0! h-full! w-full!",
         win.minimized && "hidden",
       )}

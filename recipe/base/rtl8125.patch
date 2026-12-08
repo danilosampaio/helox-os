@@ -1,3 +1,5 @@
+diff --git a/drivers/net/rtl8168d/config.toml b/drivers/net/rtl8168d/config.toml
+index ee98e34..1673366 100644
 --- a/drivers/net/rtl8168d/config.toml
 +++ b/drivers/net/rtl8168d/config.toml
 @@ -1,5 +1,5 @@
@@ -7,90 +9,12 @@
 -ids = { 0x10ec = [0x8168, 0x8169] }
 +ids = { 0x10ec = [0x8125, 0x8168, 0x8169] }
  command = ["rtl8168d"]
---- a/drivers/net/rtl8168d/src/main.rs
-+++ b/drivers/net/rtl8168d/src/main.rs
-@@ -8,6 +8,55 @@
- use pcid_interface::PciFunctionHandle;
- 
- pub mod device;
-+pub mod device8125;
-+
-+use driver_network::NetworkAdapter;
-+use syscall::error::Result;
-+
-+/// Helox: the chips this driver knows. The RTL8125 is another chip behind the same kind of rings.
-+enum Device {
-+    Rtl8168(device::Rtl8168),
-+    Rtl8125(device8125::Rtl8125),
-+}
-+
-+impl Device {
-+    unsafe fn irq(&mut self) -> bool {
-+        match self {
-+            Device::Rtl8168(device) => device.irq(),
-+            Device::Rtl8125(device) => device.irq(),
-+        }
-+    }
-+}
-+
-+impl NetworkAdapter for Device {
-+    fn mac_address(&mut self) -> [u8; 6] {
-+        match self {
-+            Device::Rtl8168(device) => device.mac_address(),
-+            Device::Rtl8125(device) => device.mac_address(),
-+        }
-+    }
-+
-+    fn available_for_read(&mut self) -> usize {
-+        match self {
-+            Device::Rtl8168(device) => device.available_for_read(),
-+            Device::Rtl8125(device) => device.available_for_read(),
-+        }
-+    }
-+
-+    fn read_packet(&mut self, buf: &mut [u8]) -> Result<Option<usize>> {
-+        match self {
-+            Device::Rtl8168(device) => device.read_packet(buf),
-+            Device::Rtl8125(device) => device.read_packet(buf),
-+        }
-+    }
-+
-+    fn write_packet(&mut self, buf: &[u8]) -> Result<usize> {
-+        match self {
-+            Device::Rtl8168(device) => device.write_packet(buf),
-+            Device::Rtl8125(device) => device.write_packet(buf),
-+        }
-+    }
-+}
- 
- use std::ops::{Add, Div, Rem};
- pub fn div_round_up<T>(a: T, b: T) -> T
-@@ -63,9 +112,21 @@
- 
-     let irq_file = pci_allocate_interrupt_vector(&mut pcid_handle, "rtl8168d");
- 
-+    let is_8125 = pci_config.func.full_device_id.device_id == 0x8125;
-+
-     let mut scheme = NetworkScheme::new(
-         move || unsafe {
--            device::Rtl8168::new(bar as usize).expect("rtl8168d: failed to allocate device")
-+            if is_8125 {
-+                Device::Rtl8125(
-+                    device8125::Rtl8125::new(bar as usize)
-+                        .expect("rtl8168d: failed to start the RTL8125"),
-+                )
-+            } else {
-+                Device::Rtl8168(
-+                    device::Rtl8168::new(bar as usize)
-+                        .expect("rtl8168d: failed to allocate device"),
-+                )
-+            }
-         },
-         daemon,
-         format!("network.{name}"),
+diff --git a/drivers/net/rtl8168d/src/device8125.rs b/drivers/net/rtl8168d/src/device8125.rs
+new file mode 100644
+index 0000000..ee758b0
 --- /dev/null
 +++ b/drivers/net/rtl8168d/src/device8125.rs
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,545 @@
 +//! Realtek RTL8125 (2.5 Gb/s). Helox: Redox had no driver for it.
 +//!
 +//! The descriptor rings are those of the RTL8168; what differs is where the interrupt and transmit
@@ -173,6 +97,26 @@
 +    transmit_ring: Dma<[Desc; 16]>,
 +    transmit_i: usize,
 +    mac_address: [u8; 6],
++    counts: Counts,
++}
++
++/// What the driver did since it started, said in the log every ten seconds in which any of it
++/// changed: on a machine with no way to look into the driver, the log is all there is.
++#[derive(Clone, Copy, Default, PartialEq)]
++struct Counts {
++    interrupts: u64,
++    /// Times the clock found the chip with a cause that no interrupt had told of.
++    found_by_clock: u64,
++    /// Every cause the chip gave for an interrupt, each a bit of its status register.
++    causes: u32,
++    received: u64,
++    received_bytes: u64,
++    /// Packets the chip marked as damaged.
++    received_bad: u64,
++    sent: u64,
++    sent_bytes: u64,
++    /// Packets given up because the chip's ring stayed full.
++    not_sent: u64,
 +}
 +
 +impl NetworkAdapter for Rtl8125 {
@@ -194,6 +138,11 @@
 +            return Ok(None);
 +        }
 +        let rd_len = (rd.ctrl.read() & 0x3FFF) as usize;
++        if rd.ctrl.read() & 1 << 21 != 0 {
++            self.counts.received_bad += 1;
++        }
++        self.counts.received += 1;
++        self.counts.received_bytes += rd_len as u64;
 +        let data = &self.receive_buffer[self.receive_i];
 +
 +        let mut i = 0;
@@ -205,6 +154,7 @@
 +        let eor = rd.ctrl.read() & EOR;
 +        rd.ctrl.write(OWN | eor | data.len() as u32);
 +        self.receive_i += 1;
++        self.report();
 +
 +        Ok(Some(i))
 +    }
@@ -222,6 +172,8 @@
 +        let wait = Instant::now();
 +        while self.transmit_ring[self.transmit_i].ctrl.readf(OWN) {
 +            if wait.elapsed() > Duration::from_millis(20) {
++                self.counts.not_sent += 1;
++                self.report();
 +                return Ok(buf.len());
 +            }
 +            std::hint::spin_loop();
@@ -244,6 +196,9 @@
 +        td.ctrl.write(OWN | eor | FS | LS | i as u32);
 +        self.w16(TX_POLL, 1);
 +        self.transmit_i += 1;
++        self.counts.sent += 1;
++        self.counts.sent_bytes += buf.len() as u64;
++        self.report();
 +
 +        Ok(buf.len())
 +    }
@@ -268,6 +223,7 @@
 +            transmit_ring: Dma::zeroed()?.assume_init(),
 +            transmit_i: 0,
 +            mac_address: [0; 6],
++            counts: Counts::default(),
 +        };
 +
 +        module.init()?;
@@ -357,17 +313,78 @@
 +        self.wait(42, |s| s.r16(INTR_MITIGATE) & 0x0103 == 0x0103);
 +    }
 +
-+    pub unsafe fn irq(&mut self) -> bool {
++    /// Takes what the chip has to say: its causes for an interrupt, which are cleared. Says whether
++    /// there were any. `by_interrupt` is false when it was the clock that came to look.
++    ///
++    /// The chip is told to keep quiet meanwhile, until `listen` is called after its rings were
++    /// looked at. It tells of a cause by a message (MSI) at the moment it goes from having none to
++    /// having one. A cause that arrived between the reading of the causes and their clearing was
++    /// left standing, with nobody told and no such moment ever to come again: after the first
++    /// busy seconds the chip never interrupted again, and nothing was received from then on. With
++    /// the chip kept quiet and then let speak, a cause that is standing is told of at that moment.
++    pub unsafe fn irq(&mut self, by_interrupt: bool) -> bool {
++        self.w32(INTR_MASK, 0);
 +        let isr = self.r32(INTR_STATUS);
 +        self.w32(INTR_STATUS, isr);
-+        if isr & 1 << 5 != 0 {
-+            log::info!("link {}", if self.link_up() { "up" } else { "down" });
++        if by_interrupt {
++            self.counts.interrupts += 1;
++        } else if isr & INTERRUPTS != 0 {
++            self.counts.found_by_clock += 1;
 +        }
-+        isr & self.r32(INTR_MASK) != 0
++        self.counts.causes |= isr;
++        if isr & 1 << 5 != 0 {
++            log::info!("link {}", self.link());
++        }
++        self.report();
++        isr & INTERRUPTS != 0
 +    }
 +
-+    pub fn link_up(&self) -> bool {
-+        self.r8(PHY_STATUS) & LINK_UP != 0
++    /// Lets the chip interrupt again (see `irq`).
++    pub fn listen(&mut self) {
++        self.w32(INTR_MASK, INTERRUPTS);
++    }
++
++    /// The state of the cable side, in words, with the register it is read from.
++    fn link(&self) -> String {
++        let status = self.r16(PHY_STATUS);
++        let speed = if status & 1 << 10 != 0 {
++            "2500 Mb/s"
++        } else if status & 1 << 4 != 0 {
++            "1000 Mb/s"
++        } else if status & 1 << 3 != 0 {
++            "100 Mb/s"
++        } else if status & 1 << 2 != 0 {
++            "10 Mb/s"
++        } else {
++            "no speed"
++        };
++        format!(
++            "{}, {}, {} duplex (status {:#06X})",
++            if status & u16::from(LINK_UP) != 0 { "up" } else { "down" },
++            speed,
++            if status & 1 != 0 { "full" } else { "half" },
++            status
++        )
++    }
++
++    /// Says the counts in the log, when they changed and the last time was ten seconds ago or more.
++    fn report(&mut self) {
++        use std::sync::Mutex;
++        static SAID: Mutex<Option<(Instant, Counts)>> = Mutex::new(None);
++        let mut said = SAID.lock().unwrap();
++        let due = match *said {
++            Some((when, counts)) => when.elapsed() >= Duration::from_secs(10) && counts != self.counts,
++            None => true,
++        };
++        if due {
++            let c = self.counts;
++            log::info!(
++                "RTL8125: {} interrupts and {} causes found by the clock (causes {:#X}), received {} packets ({} bytes, {} damaged), sent {} ({} bytes, {} given up), link {}",
++                c.interrupts, c.found_by_clock, c.causes, c.received, c.received_bytes, c.received_bad, c.sent, c.sent_bytes, c.not_sent,
++                self.link()
++            );
++            *said = Some((Instant::now(), c));
++        }
 +    }
 +
 +    pub fn next_read(&self) -> usize {
@@ -539,7 +556,185 @@
 +        self.w32(INTR_STATUS, 0xFFFF_FFFF);
 +        self.w32(INTR_MASK, INTERRUPTS);
 +
-+        log::info!("RTL8125 started, link {}", if self.link_up() { "up" } else { "down" });
++        log::info!("RTL8125 started, link {}", self.link());
 +        Ok(())
 +    }
 +}
+diff --git a/drivers/net/rtl8168d/src/main.rs b/drivers/net/rtl8168d/src/main.rs
+index c660bef..7df1478 100644
+--- a/drivers/net/rtl8168d/src/main.rs
++++ b/drivers/net/rtl8168d/src/main.rs
+@@ -1,5 +1,7 @@
++use std::fs::{File, OpenOptions};
+ use std::io::{Read, Write};
+ use std::os::unix::io::AsRawFd;
++use std::time::Duration;
+ 
+ use common::MemoryType;
+ use driver_network::NetworkScheme;
+@@ -8,6 +10,80 @@ use pcid_interface::irq_helpers::pci_allocate_interrupt_vector;
+ use pcid_interface::PciFunctionHandle;
+ 
+ pub mod device;
++pub mod device8125;
++
++use driver_network::NetworkAdapter;
++use syscall::error::Result;
++
++/// Helox: the chips this driver knows. The RTL8125 is another chip behind the same kind of rings.
++enum Device {
++    Rtl8168(device::Rtl8168),
++    Rtl8125(device8125::Rtl8125),
++}
++
++impl Device {
++    unsafe fn irq(&mut self, by_interrupt: bool) -> bool {
++        match self {
++            Device::Rtl8168(device) => device.irq(),
++            Device::Rtl8125(device) => device.irq(by_interrupt),
++        }
++    }
++
++    /// After the rings were looked at: the chip may interrupt again (see `Rtl8125::irq`).
++    fn listen(&mut self) {
++        if let Device::Rtl8125(device) = self {
++            device.listen();
++        }
++    }
++}
++
++/// How often the chip is looked at whether or not it interrupted: an interrupt that is lost then
++/// costs this long, and not the network for good.
++const LOOK: Duration = Duration::from_millis(100);
++
++/// Has the clock wake this driver after a while.
++fn arm_timer(time_file: &mut File, after: Duration) {
++    let mut time = syscall::TimeSpec::default();
++    time_file
++        .read_exact(&mut time)
++        .expect("rtl8168d: failed to read the time");
++    let nanos = i64::from(time.tv_nsec) + i64::from(after.subsec_nanos());
++    time.tv_sec += after.as_secs() as i64 + nanos / 1_000_000_000;
++    time.tv_nsec = (nanos % 1_000_000_000) as i32;
++    time_file
++        .write_all(&time)
++        .expect("rtl8168d: failed to set the timer");
++}
++
++impl NetworkAdapter for Device {
++    fn mac_address(&mut self) -> [u8; 6] {
++        match self {
++            Device::Rtl8168(device) => device.mac_address(),
++            Device::Rtl8125(device) => device.mac_address(),
++        }
++    }
++
++    fn available_for_read(&mut self) -> usize {
++        match self {
++            Device::Rtl8168(device) => device.available_for_read(),
++            Device::Rtl8125(device) => device.available_for_read(),
++        }
++    }
++
++    fn read_packet(&mut self, buf: &mut [u8]) -> Result<Option<usize>> {
++        match self {
++            Device::Rtl8168(device) => device.read_packet(buf),
++            Device::Rtl8125(device) => device.read_packet(buf),
++        }
++    }
++
++    fn write_packet(&mut self, buf: &[u8]) -> Result<usize> {
++        match self {
++            Device::Rtl8168(device) => device.write_packet(buf),
++            Device::Rtl8125(device) => device.write_packet(buf),
++        }
++    }
++}
+ 
+ use std::ops::{Add, Div, Rem};
+ pub fn div_round_up<T>(a: T, b: T) -> T
+@@ -63,9 +139,21 @@ fn daemon(daemon: daemon::Daemon, mut pcid_handle: PciFunctionHandle) -> ! {
+ 
+     let irq_file = pci_allocate_interrupt_vector(&mut pcid_handle, "rtl8168d");
+ 
++    let is_8125 = pci_config.func.full_device_id.device_id == 0x8125;
++
+     let mut scheme = NetworkScheme::new(
+         move || unsafe {
+-            device::Rtl8168::new(bar as usize).expect("rtl8168d: failed to allocate device")
++            if is_8125 {
++                Device::Rtl8125(
++                    device8125::Rtl8125::new(bar as usize)
++                        .expect("rtl8168d: failed to start the RTL8125"),
++                )
++            } else {
++                Device::Rtl8168(
++                    device::Rtl8168::new(bar as usize)
++                        .expect("rtl8168d: failed to allocate device"),
++                )
++            }
+         },
+         daemon,
+         format!("network.{name}"),
+@@ -75,9 +163,16 @@ fn daemon(daemon: daemon::Daemon, mut pcid_handle: PciFunctionHandle) -> ! {
+         enum Source {
+             Irq,
+             Scheme,
++            Time,
+         }
+     }
+ 
++    let mut time_file = OpenOptions::new()
++        .read(true)
++        .write(true)
++        .open(format!("/scheme/time/{}", syscall::CLOCK_MONOTONIC))
++        .expect("rtl8168d: failed to open the clock");
++
+     let event_queue = EventQueue::<Source>::new().expect("rtl8168d: Could not create event queue.");
+     event_queue
+         .subscribe(
+@@ -94,21 +189,38 @@ fn daemon(daemon: daemon::Daemon, mut pcid_handle: PciFunctionHandle) -> ! {
+         )
+         .unwrap();
+ 
++    event_queue
++        .subscribe(
++            time_file.as_raw_fd() as usize,
++            Source::Time,
++            event::EventFlags::READ,
++        )
++        .unwrap();
++
+     libredox::call::setrens(0, 0).expect("rtl8168d: failed to enter null namespace");
+ 
+     scheme.tick().unwrap();
++    arm_timer(&mut time_file, LOOK);
+ 
+     for event in event_queue.map(|e| e.expect("rtl8168d: failed to get next event")) {
+         match event.user_data {
+             Source::Irq => {
+                 let mut irq = [0; 8];
+                 irq_file.irq_handle().read(&mut irq).unwrap();
+-                //TODO: This may be causing spurious interrupts
+-                if unsafe { scheme.adapter_mut().irq() } {
+-                    irq_file.irq_handle().write(&mut irq).unwrap();
+-
+-                    scheme.tick().unwrap();
+-                }
++                // Taken note of whatever the chip then says: an interrupt that is left without
++                // this answer may be the last one the kernel passes on.
++                unsafe { scheme.adapter_mut().irq(true) };
++                irq_file.irq_handle().write(&mut irq).unwrap();
++                scheme.tick().unwrap();
++                scheme.adapter_mut().listen();
++            }
++            Source::Time => {
++                let mut time = [0; 16];
++                let _ = time_file.read(&mut time);
++                unsafe { scheme.adapter_mut().irq(false) };
++                scheme.tick().unwrap();
++                scheme.adapter_mut().listen();
++                arm_timer(&mut time_file, LOOK);
+             }
+             Source::Scheme => {
+                 scheme.tick().unwrap();

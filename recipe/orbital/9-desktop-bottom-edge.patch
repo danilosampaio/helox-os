@@ -1,0 +1,38 @@
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -1429,11 +1429,14 @@
+     }
+ 
+     /// The windows from the one in front to the one at the back, as the pointer at this place meets
+-    /// them: the desktop first where it is over the others.
+-    fn windows_under(&self, x: i32, y: i32) -> Vec<WindowId> {
++    /// them: the desktop first where it is over the others. A pointer that only moves (`moving`)
++    /// also meets the desktop first on the last rows of the screen: going down to the edge is how a
++    /// person calls the desktop's dock when a window lies over it.
++    fn windows_under(&self, x: i32, y: i32, moving: bool) -> Vec<WindowId> {
++        let edge = moving && y >= self.compositor.screen_rect().iheight() - 2;
+         let over = self
+             .desktop
+-            .filter(|_| self.over.iter().any(|place| place.contains(x, y)));
++            .filter(|_| edge || self.over.iter().any(|place| place.contains(x, y)));
+         over.into_iter()
+             .chain(self.order.iter_front_to_back().filter(|&id| Some(id) != over))
+             .collect()
+@@ -1446,7 +1449,7 @@
+         // Check for focus switch, dragging, and forward mouse events to applications
+         match self.dragging {
+             DragMode::None => {
+-                for id in self.windows_under(event.x, event.y) {
++                for id in self.windows_under(event.x, event.y, true) {
+                     if let Some(window) = self.windows.get_mut(&id) {
+                         if window.rect().contains(event.x, event.y) {
+                             if !window.mouse_cursor {
+@@ -1787,7 +1790,7 @@
+     /// Handles first button events from user, returns WindowId that we think it should focus on.
+     /// May mutate self.dragging
+     fn button_event_initiate(&mut self, event: ButtonEvent) -> Option<WindowId> {
+-        for id in self.windows_under(self.cursor_x, self.cursor_y) {
++        for id in self.windows_under(self.cursor_x, self.cursor_y, false) {
+             let Some(window) = self.windows.get_mut(&id) else {
+                 continue;
+             };

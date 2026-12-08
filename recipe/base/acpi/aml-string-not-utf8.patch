@@ -1,0 +1,45 @@
+diff --color -ru a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,7 +1,3 @@
+-[workspace]
+-members = ["tools/aml_tester", "tools/acpi_dumper", "tools/aml_test_tools", "tools/uacpi_test_adapter"]
+-resolver = "2"
+-
+ [package]
+ name = "acpi"
+ version = "6.1.1"
+@@ -20,10 +16,6 @@
+ pci_types = { version = "0.10.0", public = true }
+ byteorder = { version = "1.5.0", default-features = false }
+ 
+-[dev-dependencies]
+-aml_test_tools = { path = "tools/aml_test_tools" }
+-pretty_env_logger = "0.5.0"
+-
+ [features]
+ default = ["alloc", "aml"]
+ alloc = []
+diff --color -ru a/src/aml/mod.rs b/src/aml/mod.rs
+--- a/src/aml/mod.rs
++++ b/src/aml/mod.rs
+@@ -1208,11 +1208,14 @@
+                 Opcode::StringPrefix => {
+                     let str_start = context.current_block.pc;
+                     while context.next()? != b'\0' {}
+-                    // TODO: handle err
+-                    let str = String::from(
+-                        str::from_utf8(&context.current_block.stream()[str_start..(context.current_block.pc - 1)])
+-                            .unwrap(),
+-                    );
++                    // A string in a machine's tables is whatever bytes its maker put there, and not
++                    // always UTF-8 (a Beelink with a Ryzen AI 9 HX 370 has one that is not): what is
++                    // not is shown as the mark for that, where it used to end the interpreter and with
++                    // it acpid, which left the machine without a way to be switched off.
++                    let str = String::from_utf8_lossy(
++                        &context.current_block.stream()[str_start..(context.current_block.pc - 1)],
++                    )
++                    .into_owned();
+                     context.last_op()?.arguments.push(Argument::Object(Object::String(str).wrap()));
+                 }
+                 Opcode::QWordPrefix => {
