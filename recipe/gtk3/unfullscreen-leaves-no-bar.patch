@@ -1,0 +1,46 @@
+--- a/gdk/orbital/gdkwindow-orbital.c
++++ b/gdk/orbital/gdkwindow-orbital.c
+@@ -83,6 +83,7 @@
+   GdkWMDecoration decorations;
+ 
+   guint frame_clock_idle_id;
++  gboolean is_fullscreen; /* Orbital was told to make it full screen, and not yet to end that */
+ 
+   EGLSurface  egl_surface;
+   EGLSurface  dummy_egl_surface;
+@@ -671,6 +672,8 @@
+     orb_window_set_title (impl->orb_window, impl->title);
+ }
+ 
++static void gdk_orbital_window_set_decorations (GdkWindow *window, GdkWMDecoration decorations);
++
+ static void gdk_orbital_window_maximize (GdkWindow *window) {
+   GdkWindowImplOrbital *impl;
+ 
+@@ -702,6 +705,7 @@
+   impl = GDK_WINDOW_IMPL_ORBITAL (window->impl);
+   if (impl->orb_window) {
+     orb_window_set_flag(impl->orb_window, ORB_WINDOW_FULLSCREEN, TRUE);
++    impl->is_fullscreen = TRUE;
+   }
+ }
+ static void gdk_orbital_window_fullscreen_on_monitor (GdkWindow *window, gint monitor) {
+@@ -714,8 +718,17 @@
+     return;
+ 
+   impl = GDK_WINDOW_IMPL_ORBITAL (window->impl);
+-  if (impl->orb_window) {
++  /* GTK says "not full screen" to every window it shows that did not ask to be, and Orbital, told so,
++   * gives the window a title bar whatever it had before: a window without one (a desktop) then wore a
++   * bar until something took it off again. Orbital is told only of a full screen that ends, and the
++   * window is then given the title bar it wants, or none. */
++  if (impl->orb_window && impl->is_fullscreen) {
++    impl->is_fullscreen = FALSE;
+     orb_window_set_flag(impl->orb_window, ORB_WINDOW_FULLSCREEN, FALSE);
++    if (impl->hint == GDK_WINDOW_TYPE_HINT_DESKTOP)
++      orb_window_set_flag(impl->orb_window, ORB_WINDOW_BORDERLESS, TRUE);
++    else
++      gdk_orbital_window_set_decorations (window, impl->decorations);
+   }
+ }
+ 

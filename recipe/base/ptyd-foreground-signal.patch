@@ -1,5 +1,5 @@
 diff --git a/ptyd/src/pty.rs b/ptyd/src/pty.rs
-index 638419d..8409fe8 100644
+index 638419d..9d64eda 100644
 --- a/ptyd/src/pty.rs
 +++ b/ptyd/src/pty.rs
 @@ -157,55 +157,19 @@ impl Pty {
@@ -61,16 +61,17 @@ index 638419d..8409fe8 100644
  
                      b = 0;
                  }
-@@ -342,6 +306,19 @@ impl Pty {
+@@ -342,6 +306,20 @@ impl Pty {
          }
      }
  
-+    /// Sends a signal of the keyboard (Ctrl+C, Ctrl+\, Ctrl+Z) to what runs in the foreground: the
++    /// Sends a signal of the keyboard (Ctrl+C, Ctrl+\, Ctrl+Z), or the one that says the terminal's
++    /// window changed size, to what runs in the foreground: the
 +    /// group a shell last named with tcsetpgrp. The handle a session leader leaves when it makes this
 +    /// its controlling terminal stands for the leader's own group, the shell's, and a shell with job
 +    /// control runs each command in a group of its own: sent there first, as it was, the signal never
 +    /// reached the command. That handle is for a terminal on which no group was ever named.
-+    fn signal(&self, sig: usize) {
++    pub(crate) fn signal(&self, sig: usize) {
 +        if self.pgrp != 0 {
 +            let _ = libredox::call::kill(-(self.pgrp as isize) as usize, sig as _);
 +        } else if let Some(fd) = &self.pgrp_handle {
@@ -81,3 +82,26 @@ index 638419d..8409fe8 100644
      fn kill(fd: &libredox::Fd, target: ProcKillTarget, sig: usize) -> Result<()> {
          Ok(fd
              .call_wo(
+diff --git a/ptyd/src/winsize.rs b/ptyd/src/winsize.rs
+index c71cfd7..473f381 100644
+--- a/ptyd/src/winsize.rs
++++ b/ptyd/src/winsize.rs
+@@ -58,10 +58,18 @@ impl Resource for PtyWinsize {
+             let winsize: &mut [u8] = &mut pty.winsize;
+ 
+             let mut i = 0;
++            let mut changed = false;
+             while i < buf.len() && i < winsize.len() {
++                changed |= winsize[i] != buf[i];
+                 winsize[i] = buf[i];
+                 i += 1;
+             }
++            // What runs in the terminal is told that its window changed size (SIGWINCH): a program
++            // that fills the screen (htop, an editor) draws itself again for the new size only then.
++            // One that does not care is not disturbed: the signal is ignored unless asked for.
++            if changed {
++                pty.signal(libredox::flag::SIGWINCH as usize);
++            }
+             Ok(i)
+         } else {
+             Err(Error::new(EPIPE))

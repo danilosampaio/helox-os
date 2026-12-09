@@ -1,0 +1,89 @@
+# Helox OS: The desktop and its apps
+
+What is on the desktop, and how the apps that are programs of their own (COSMIC Files, Term and Edit) live beside it.
+
+Part of the documentation of [Helox OS](../../README.md); the other pages are listed [there](../../README.md#documentation). A section named in quotes that is not on this page is on one of them.
+
+## What is on the desktop
+
+| | |
+|---|---|
+| Files | COSMIC Files, Redox's port of the file manager of the COSMIC desktop: a program of its own, in a window of its own over the desktop (see "Apps that are programs of their own") |
+| Terminal | COSMIC Term, likewise, with bash as its shell (started through `webdesk-shell`, see below) |
+| Text editor | COSMIC Edit, likewise |
+| Web browser | Firefox, Redox's port of it: a program of its own, in a window of its own (see "Firefox") |
+| Settings | Keyboard layout, language (Portuguese or English), time zone, and the password of the person signed in |
+| System monitor | Processor, memory and disk in use, how the first two went over the last two minutes, and the processes |
+| Meters | At the right of the top strip: processor, memory, disk and network, each a small drawing that opens into its figures; made of the same parts as the System monitor (`shell/src/meters.tsx`) |
+| Notices | Short messages at the top right, from the desktop or from an app (`shell.notify`), gone after a few seconds |
+| Screenshot and recording | Print Screen, Ctrl+Alt+S or the camera in the strip: a picture of the whole screen, the windows of every program included, in the Pictures folder. Ctrl+Alt+R or the button beside the camera: a recording of the screen, started and ended, in the Videos folder ("The record of a session") |
+| Volume | A button in the strip, on machines whose sound the system can play: a slider from 0 to 100 and a mute button; a short note is played at the loudness chosen. The bridge reads and writes Redox's mixer (`/scheme/audio/volume`; `sound.status`, `sound.volume`) |
+| App list | Alt+Space or the mark at the left of the top strip: type part of a name, Enter opens it |
+| Shortcuts | Alt+Tab goes round the windows, Alt+F4 closes the one in front, Ctrl+Alt+T opens a terminal, Ctrl+Alt+L locks the screen, Ctrl+Alt+S takes a screenshot |
+| Locked screen | Everything stays open behind it; the password of the person signed in opens it |
+
+What is copied can be pasted inside the same program, and among the desktop's own pages; not yet from
+one program into another (Orbital has a clipboard, but neither GTK nor the COSMIC apps use it on Redox:
+the terminal says "error writing to clipboard: unimplemented").
+
+## Apps that are programs of their own
+
+Since 2026-12-04 the desktop no longer tries to be every app. What belongs to the desktop itself stays a
+web page (the strip, the dock, the app list, the meters, the System monitor, Settings, the locked screen);
+an app that already exists for Redox is used as it is, in a window of its own that Orbital manages, and
+only its colours are ours. Today those are the file manager, the terminal and the text editor of the
+COSMIC desktop (`cosmic-files`, `cosmic-term`, `cosmic-edit`), which Redox's desktop image already has,
+and Firefox, which has a section of its own below.
+
+- **Starting one.** The dock and the app list know these apps by a name (`native` in `shell/src/apps.ts`).
+  The desktop asks the bridge (`app.start`), the bridge asks the session's root script on its line
+  (`start files|terminal|editor|browser`), and the script, which knows the four names and no others, runs
+  the program as the person signed in, in the desktop's language. The script starts it, not the bridge,
+  because the script has one thread (see the fork defect under "Known problems").
+- **The terminal's shell.** COSMIC Term starts the shell named by `SHELL`, which the session sets to
+  `webdesk-shell`: it names the shell's group as the terminal's foreground group and becomes bash. On
+  Redox a new pseudo-terminal has no foreground group, and bash, finding itself in the background, gave up
+  job control. Ctrl+C needed a change to Redox as well (`recipe/base/ptyd-foreground-signal.patch`). It
+  also names the terminal in `TTY`, where Redox's `sudo`, `su` and `passwd` look for the terminal to ask
+  the password on; without it `sudo` said "a terminal is required to authenticate".
+- **The desktop stays behind.** Its window is marked as a desktop (`GDK_WINDOW_TYPE_HINT_DESKTOP`), which
+  our change to GTK's Orbital back end turns into a window Orbital keeps at the back
+  (`recipe/gtk3/desktop-window.patch`); Orbital, changed, still gives it the keyboard when it is clicked
+  (`recipe/orbital/1-back-window-focus.patch`). For what the desktop shows over everything (the app list,
+  the locked screen) the page asks to be in front (`program.front` in `shell/src/program.ts`), and goes
+  back behind when an app is opened. A menu or a meter's panel of the strip does not bring the desktop in
+  front, which would hide the window in use: the page says where the menu is (`program.over`; in its own measure, which `webdesk-view` turns
+  into the screen's dots: GTK's Orbital back end enlarges a page on a dense screen, 1920 by 1080 being
+  1634 of the page's units wide), and Orbital,
+  changed, draws the desktop over the other windows at that place only and hands it the pointer there
+  (`recipe/orbital/6-desktop-over-windows.patch`). A click on another window closes the menu (the page
+  sees its window lose the keyboard); when the menu or the app list closes otherwise, the window that had
+  the keyboard gets it back.
+- **The strip and the dock stay free.** Orbital, changed, keeps new and maximized windows out of the rows
+  named in `/usr/share/ui/orbital.toml` (`work_area_top`, `work_area_bottom`: 36 and 124 pixels;
+  `recipe/orbital/2-work-area.patch`).
+- **Colours.** COSMIC apps read their theme from files, one to a setting. `theme/cosmic-theme-gen` (a
+  program for the host, built against the revision of libcosmic the apps were built with) writes them
+  from Helox's colours into `theme/cosmic/`, which the image has as `/usr/share/cosmic`. To change a
+  colour: edit `theme/cosmic-theme-gen/src/main.rs`, then
+  `cargo +nightly build --release && ./target/release/cosmic-theme-gen ..` in that folder.
+  The same folder holds one setting of the terminal that is not a colour, written by hand: its ground is
+  see-through (`com.system76.CosmicTerm/v1/opacity`, 75 of 100), so the backdrop shows behind what is
+  typed; its header stays solid.
+
+- **Tabs and key combinations.** Orbital, changed, lists the windows (`/scheme/orbital/windows`: a line
+  for each, and it takes `focus N`, `hide N`, `close N`; `recipe/orbital/3-window-list.patch`). The window
+  program reads the list a few times a second and tells the desktop's page of each change; the strip
+  shows a tab for each window, of either kind (`shell/src/outside.ts`, `Taskbar.tsx`): a press brings the
+  window up, a press on the tab of the one in use puts it out of sight. The desktop's key combinations
+  (Alt+Tab, Alt+F4, Alt+Space, Ctrl+Alt+T, Ctrl+Alt+L, Ctrl+Alt+S) go to the desktop's window whichever
+  window has the keyboard (`desktop_keys` in `orbital.toml`; `recipe/orbital/4-desktop-keys.patch`), and
+  the desktop acts on the window in use: Alt+Tab brings up the one left alone the longest.
+- **The desktop's own apps** (Settings, the System monitor, the installer, About) are pages, each in a
+  window the window program opens for it (`webdesk-view.c`, "Windows outside the desktop's page"), with
+  the title bar Orbital draws, in Helox's colours (`orbital.toml` and the buttons in `theme/orbital/`).
+  So one of them and a program's window can be seen side by side.
+
+Not there yet: the dock does not mark the COSMIC programs as running. Nothing opens a picture: the
+desktop's picture viewer went with its file manager, and COSMIC Files has no app to hand one to. The window
+list is read by asking again and again (every 300 ms), since Orbital has no way yet to tell of a change.

@@ -176,7 +176,7 @@ cd "$here/redox"
 # Whatever still has to be compiled must not take all the memory of the machine.
 export COOKBOOK_MAKE_JOBS=8
 # PINNED=1 builds from the prebuilt packages that are already here (downloaded by an earlier build, or put
-# back from a kept copy: see the README), whatever Redox's server has by now. That is the cookbook's offline
+# back from a kept copy: see docs/redox/README.md), whatever Redox's server has by now. That is the cookbook's offline
 # mode, in which it fetches nothing at all; so the sources of the packages we patch, where they are not
 # here, are fetched first, by hand, the way the cookbook would have: that revision, its submodules, and
 # our patches on top.
@@ -384,7 +384,7 @@ fi
 
 # What came ready-made, written down: Redox's server only ever has the latest build of each package and
 # of the cross compiler, so this list is the one record of what this image was made of. A change in it
-# after a build means the server had newer packages. The files themselves are kept apart (see the README).
+# after a build means the server had newer packages. The files themselves are kept apart (see docs/redox/README.md).
 python3 - "$here" > "$here/config/prebuilt-packages.lock" <<'PY'
 import hashlib, pathlib, subprocess, sys, tomllib
 

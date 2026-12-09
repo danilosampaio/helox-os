@@ -34,7 +34,7 @@ for arg in "$@"; do
     esac
 done
 
-[ "$(uname -s)" = Linux ] || fail "this script is for Linux (see the README for writing the image elsewhere)"
+[ "$(uname -s)" = Linux ] || fail "this script is for Linux (docs/real-hardware/README.md says how to write the image by hand)"
 for tool in lsblk dd cmp stat; do
     command -v "$tool" > /dev/null || fail "'$tool' is needed and was not found"
 done

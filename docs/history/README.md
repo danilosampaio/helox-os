@@ -1,5 +1,10 @@
 # Stage 0 results: WebKit on Redox in QEMU
 
+Where Helox began: the first trial, before any code of its own, of whether Redox's WebKit could carry a
+desktop. Kept as it was written; part of the documentation of [Helox OS](../../README.md). The probe page,
+its server, the raw reports and the screenshot named below were in `stage0/` and were taken out of the
+repository on 2026-12-09: they are in its history.
+
 Measured on 2026-12-02 on a Fedora 44 host (24 cores, 26 GB RAM, KVM), with the official prebuilt
 image `redox_demo_x86_64_2026-11-30_605_harddrive.img` and QEMU 10.2.2. Nothing was compiled.
 

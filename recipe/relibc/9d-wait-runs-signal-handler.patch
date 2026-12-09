@@ -1,0 +1,53 @@
+--- a/redox-rt/src/sys.rs
++++ b/redox-rt/src/sys.rs
+@@ -50,6 +50,14 @@
+         return res;
+     }
+ }
++/// A call that waits (for an event, with or without a time limit) and that a signal ends with EINTR. The
++/// signal's handler is run before this returns, as after any other interrupted call: the kernel only
++/// ends the call, and the handler runs when the program enters it by itself. The call is not begun
++/// again, whatever SA_RESTART says: POSIX has poll and select end with EINTR always.
++#[inline]
++pub fn posix_wait<T>(f: impl FnMut() -> Result<T>) -> Result<T> {
++    wrapper(false, false, f)
++}
+ // TODO: uninitialized memory?
+ #[inline]
+ pub fn posix_read(fd: usize, buf: &mut [u8]) -> Result<usize> {
+--- a/src/platform/redox/epoll.rs
++++ b/src/platform/redox/epoll.rs
+@@ -111,7 +111,7 @@
+         if timeout != -1 {
+             register_timeout(epfd, timeout)?;
+         }
+-        let mut callback = || {
++        let callback = || {
+             syscall::read(
+                 epfd,
+                 // SAFETY: the const assert guarantees the same size
+@@ -129,7 +129,11 @@
+             let allowset = !sigmask;
+             redox_rt::signal::callback_or_signal_async(allowset, callback)
+         } else {
+-            callback()
++            // Without a mask too, the handler of the signal that ended the wait has to be run. A bare
++            // read came back with EINTR and left the signal waiting, its handler never called, and
++            // then every wait after it ended at once with EINTR again: a program that waits for keys
++            // with poll or select (anything made with ncurses) span and never saw the signal.
++            redox_rt::sys::posix_wait(callback)
+         }?;
+ 
+         let read = bytes_read as usize / mem::size_of::<syscall::Event>();
+--- a/src/platform/redox/poll.rs
++++ b/src/platform/redox/poll.rs
+@@ -109,7 +109,8 @@
+             let allowset = !*sigmask;
+             redox_rt::signal::callback_or_signal_async(allowset, callback)
+         } else {
+-            callback()
++            // The handler of the signal that ended the wait is run here too (see redox_epoll_pwait).
++            redox_rt::sys::posix_wait(callback)
+         } {
+             Ok(b) => b,
+             Err(err) => {
