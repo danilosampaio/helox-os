@@ -14,8 +14,8 @@ webdesk = "source"
 webdesk-bridge = "source"
 webdesk-wayland = "source"
 helox-install = "source"
-# The web browser: Redox's port of Firefox, as its server has it.
-firefox = {}
+# The web browser: Redox's port of Firefox, built here so that it has sound (recipe/firefox-helox).
+firefox-helox = "source"
 # Redox's own, built here to carry our changes to them (the patches in recipe/base/, bootloader/, gtk3/, kernel/,
 # orbital/, pkgutils/, redoxfs/ and relibc/).
 base = "source"
@@ -72,6 +72,7 @@ orbdata
 # Built for the C library of the day they were built, which is the one above with our changes: a newer
 # Firefox may ask for what that library does not have yet. They move on when Helox's library does.
 firefox
+firefox-helox
 nspr
 """
 

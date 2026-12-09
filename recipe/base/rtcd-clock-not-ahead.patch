@@ -1,0 +1,39 @@
+diff --git a/drivers/rtcd/src/main.rs b/drivers/rtcd/src/main.rs
+index 30ef5cb..aee83f8 100644
+--- a/drivers/rtcd/src/main.rs
++++ b/drivers/rtcd/src/main.rs
+@@ -14,7 +14,11 @@ fn main() -> Result<()> {
+         common::acquire_port_io_rights().context("failed to set iopl")?;
+ 
+         let time_s = self::x86::get_time();
+-        let time_ns = u128::from(time_s) * 1_000_000_000;
++        // The kernel keeps the time of day as the time it started plus the time it has been
++        // running since, and by its own count it has been running for a while when this is read: a
++        // few seconds on a real machine, and in a virtual one since the machine was switched on,
++        // the boot loader's minute included. Without taking that off, the clock was ahead by it.
++        let time_ns = (u128::from(time_s) * 1_000_000_000).saturating_sub(running_ns());
+ 
+         std::fs::write("/scheme/sys/update_time_offset", &time_ns.to_ne_bytes())
+             .context("failed to write to time offset")?;
+@@ -23,3 +27,21 @@ fn main() -> Result<()> {
+ 
+     Ok(())
+ }
++
++/// How long the kernel says it has been running (its clock that only goes forward), in nanoseconds;
++/// nothing if it does not say.
++#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
++fn running_ns() -> u128 {
++    use std::convert::{TryFrom, TryInto};
++    use std::io::Read;
++    const CLOCK_MONOTONIC: usize = 4;
++    let mut told = [0u8; 16];
++    let read = std::fs::File::open(format!("/scheme/time/{CLOCK_MONOTONIC}"))
++        .and_then(|mut clock| clock.read_exact(&mut told));
++    if read.is_err() {
++        return 0;
++    }
++    let seconds = i64::from_ne_bytes(told[..8].try_into().unwrap());
++    let nanos = i32::from_ne_bytes(told[8..12].try_into().unwrap());
++    u128::try_from(seconds).unwrap_or(0) * 1_000_000_000 + u128::try_from(nanos).unwrap_or(0)
++}

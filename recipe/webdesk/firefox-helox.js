@@ -24,6 +24,9 @@ pref("layers.gpu-process.enabled", false);
 // it (off, above) when told it may, and without a decoder for sound it says it can play no video at all
 // (YouTube: "Your browser can't play this video").
 pref("media.allow-audio-non-utility", true);
+// Sound is played from the page's process too, straight into the library that takes it to Redox's mixer
+// (libpulse-helox.c): Firefox would otherwise hand it to its main process through a service of its own.
+pref("media.cubeb.sandbox", false);
 
 // Pages are drawn by the processor: there is no driver for a graphics card to hand the work to.
 pref("gfx.webrender.software", true);

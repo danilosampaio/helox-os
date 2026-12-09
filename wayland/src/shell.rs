@@ -193,18 +193,21 @@ impl Host {
         toplevel.send_configure();
     }
 
-    /// The Orbital window changed size: the screen the program sees did, and its main windows with it.
+    /// The Orbital window changed size: the program's main windows do with it. The screen the program
+    /// sees is the whole screen, which may have changed too.
     pub fn resized(&mut self, width: i32, height: i32) {
         if width <= 0 || height <= 0 || (width, height) == (self.size.w, self.size.h) {
             return;
         }
         self.size = (width, height).into();
-        let mode = smithay::output::Mode {
-            size: (width, height).into(),
-            refresh: 60_000,
-        };
-        self.output.change_current_state(Some(mode), None, None, None);
-        self.output.set_preferred(mode);
+        if let Ok((screen_width, screen_height)) = orbclient::get_display_size() {
+            let mode = smithay::output::Mode {
+                size: (screen_width as i32, screen_height as i32).into(),
+                refresh: 60_000,
+            };
+            self.output.change_current_state(Some(mode), None, None, None);
+            self.output.set_preferred(mode);
+        }
         let size = self.size;
         for mapped in &self.windows {
             let Some(toplevel) = mapped.window.toplevel() else {

@@ -38,8 +38,19 @@ power() {
 }
 
 # The machine's keyboard layout, time zone and language, as /etc/webdesk says: read before each sign-in
-# screen, since a desktop may have changed them. The zone and the language go to the pages in their address:
-# the engine dies when told a zone through TZ, and nothing else on Redox knows about either yet.
+# screen, since a desktop may have changed them. The zone and the language go to the pages in their address
+# (the engine died when told a zone through TZ, until the C library was mended: it ended any program whose
+# zone has numbers for a name, "-03", as all of Brazil's have).
+#
+# The programs that are not pages (Firefox, the file manager, the terminal, the text editor) are told the
+# zone through TZ, as it is when they are started. A browser that says its zone is "UTC" is taken for a
+# machine by YouTube, which stops sending a video after half a minute: with the zone the person chose, the
+# browser is where its network address says it is.
+zone_now() {
+    local zone=""
+    [ -r /etc/webdesk/timezone ] && zone="$(< /etc/webdesk/timezone)"
+    printf '%s' "${zone:-UTC}"
+}
 settings() {
     keymap=us
     [ -r /etc/webdesk/keymap ] && keymap="$(< /etc/webdesk/keymap)"
@@ -170,13 +181,13 @@ while true; do
                         bepo) layout=fr variant=bepo ;;
                         dvorak) variant=dvorak ;;
                     esac
-                    XDG_RUNTIME_DIR="$runtime" XKB_DEFAULT_LAYOUT="$layout" XKB_DEFAULT_VARIANT="$variant" GDK_BACKEND=wayland MOZ_DISABLE_WAYLAND_PROXY=1 LANG="$locale" \
+                    XDG_RUNTIME_DIR="$runtime" XKB_DEFAULT_LAYOUT="$layout" XKB_DEFAULT_VARIANT="$variant" GDK_BACKEND=wayland MOZ_DISABLE_WAYLAND_PROXY=1 LANG="$locale" TZ="$(zone_now)" \
                         webdesk-as "$user" /usr/bin/webdesk-wayland /usr/bin/firefox >> "$log" 2>&1 &
                     answer=ok
                 elif [ -n "$program" ] && [ -z "$value" ]; then
                     # For the terminal with bash as its shell, through webdesk-shell, which starts it the
                     # way bash needs here.
-                    SHELL=/usr/bin/webdesk-shell LANG="$locale" webdesk-as "$user" "/usr/bin/$program" >> "$log" 2>&1 &
+                    SHELL=/usr/bin/webdesk-shell LANG="$locale" TZ="$(zone_now)" webdesk-as "$user" "/usr/bin/$program" >> "$log" 2>&1 &
                     answer=ok
                 fi
                 ;;

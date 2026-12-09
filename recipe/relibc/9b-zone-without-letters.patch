@@ -1,0 +1,46 @@
+--- a/src/header/time/mod.rs
++++ b/src/header/time/mod.rs
+@@ -873,6 +873,26 @@
+     t
+ }
+ 
++/// The short name of a zone's time: its letters where it has them ("GMT", "CEST"), and where the
++/// time zone database has only numbers for it, those numbers as the database writes them ("-03",
++/// "+0530"). A zone of the second kind, which every zone of Brazil is, used to end the program:
++/// "Wrong timezone".
++fn zone_abbreviation(offset: &<Tz as TimeZone>::Offset) -> CString {
++    let name = match offset.abbreviation() {
++        Some(letters) => alloc::string::String::from(letters),
++        None => {
++            let minutes = offset.fix().local_minus_utc() / 60;
++            let (sign, minutes) = if minutes < 0 { ('-', -minutes) } else { ('+', minutes) };
++            if minutes % 60 == 0 {
++                alloc::format!("{sign}{:02}", minutes / 60)
++            } else {
++                alloc::format!("{sign}{:02}{:02}", minutes / 60, minutes % 60)
++            }
++        }
++    };
++    CString::new(name).unwrap()
++}
++
+ /// # Safety
+ /// The caller must ensure that `daylight`, `timezone` and `tzname` are not
+ /// accessed by user code for the duration of the call (relibc functions are
+@@ -887,14 +907,12 @@
+     unsafe {
+         let ut_offset = std.offset();
+ 
+-        guard.0 = Some(CString::new(ut_offset.abbreviation().expect("Wrong timezone")).unwrap());
++        guard.0 = Some(zone_abbreviation(ut_offset));
+         tzname.0[0] = guard.0.as_ref().unwrap().as_ptr().cast_mut();
+ 
+         match dst {
+             Some(dst) => {
+-                guard.1 = Some(
+-                    CString::new(dst.offset().abbreviation().expect("Wrong timezone")).unwrap(),
+-                );
++                guard.1 = Some(zone_abbreviation(dst.offset()));
+                 tzname.0[1] = guard.1.as_ref().unwrap().as_ptr().cast_mut();
+                 daylight = 1;
+             }

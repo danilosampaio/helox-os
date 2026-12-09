@@ -1,5 +1,5 @@
 diff --git a/src/main.rs b/src/main.rs
-index 28d1e24..99fd8ab 100644
+index 28d1e24..dda81ec 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -12,6 +12,7 @@ use core::{
@@ -42,7 +42,7 @@ index 28d1e24..99fd8ab 100644
              }
          }
      }
-@@ -292,6 +307,316 @@ fn select_mode(
+@@ -292,6 +307,551 @@ fn select_mode(
      mode_opt
  }
  
@@ -62,37 +62,44 @@ index 28d1e24..99fd8ab 100644
 +        row[..width].fill(fabric::GROUND);
 +    }
 +    fabric::draw(pixels, stride, width, height, 0.0, None);
-+    moon::draw(pixels, stride, width, height, moon::THIN);
++    moon::draw(pixels, stride, width, height, 0.0);
 +    PICTURED.store(true, Ordering::Relaxed);
 +    true
 +}
 +
 +/// On a screen `splash` has drawn on: the fabric as it is a moment later, and how much of something
 +/// long is done, said twice: as the part of the fabric's horizon, from the left, that is lit brighter,
-+/// and as the moon, a thin crescent at the start and nearly full at the end (the system's own boot
-+/// screen fills the rest). With nothing to tell, no such part, and the moon as it was. Called for
-+/// every piece of the copy, and it paints ten times a second or so: by the processor's own count of
-+/// time where there is one, else every eighth call.
++/// and as the moon, wholly in shadow at the start and nearly out of it at the end (the system's own
++/// boot screen uncovers the rest). With nothing to tell, no such part, and the moon as it was.
++///
++/// Called for every piece of the copy. It paints ten times a second at most, and never for more than
++/// a twentieth of the time: the screen's memory is slow to write on some machines (a mini PC took
++/// five minutes over a copy of one), and the picture is not worth the wait. Time is the processor's
++/// own count where there is one, else the number of calls.
 +#[cfg(target_os = "uefi")]
 +fn bar(mode: &OsVideoMode, done_of: Option<(u64, u64)>) {
-+    static CALLS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-+    static PAINTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
++    use core::sync::atomic::AtomicU64;
++    static CALLS: AtomicU64 = AtomicU64::new(0);
++    static NEXT: AtomicU64 = AtomicU64::new(0);
 +    /// About how many counts of the processor's clock a second holds, and a frame: the count's rate
 +    /// is not known here, and the fabric only moves a little faster or slower for it.
 +    const SECOND: u64 = 3_000_000_000;
 +    const FRAME: u64 = SECOND / 10;
 +
 +    let calls = CALLS.fetch_add(1, Ordering::Relaxed);
-+    #[cfg(target_arch = "x86_64")]
-+    // SAFETY: reading the time-stamp counter has no effect on anything.
-+    let now = unsafe { core::arch::x86_64::_rdtsc() };
-+    #[cfg(not(target_arch = "x86_64"))]
-+    let now = calls * (FRAME / 8 + 1);
-+    if done_of.is_some() && now.wrapping_sub(PAINTED.load(Ordering::Relaxed)) < FRAME {
++    let now = ticks(calls, FRAME / 8 + 1);
++    if calls == 0 {
++        cost::BEGAN.store(now, Ordering::Relaxed);
++        cost::BEGAN_CLOCK.store(clock_seconds(), Ordering::Relaxed);
++    }
++    if done_of.is_none() {
++        // The end of the copy: what it took, for the system's report (see `cost`).
++        cost::TOOK.store(now.wrapping_sub(cost::BEGAN.load(Ordering::Relaxed)), Ordering::Relaxed);
++        let seconds = (clock_seconds() + 86_400 - cost::BEGAN_CLOCK.load(Ordering::Relaxed)) % 86_400;
++        cost::SECONDS.store(seconds, Ordering::Relaxed);
++    } else if now < NEXT.load(Ordering::Relaxed) {
 +        return;
 +    }
-+    PAINTED.store(now, Ordering::Relaxed);
-+    let _ = calls;
 +
 +    let (stride, width, height) = (mode.stride as usize, mode.width as usize, mode.height as usize);
 +    // SAFETY: as in `splash`, which found this mode's memory usable.
@@ -102,25 +109,119 @@ index 28d1e24..99fd8ab 100644
 +        _ => None,
 +    };
 +    fabric::draw(pixels, stride, width, height, (now % (SECOND * 600)) as f32 / SECOND as f32, done);
-+    // The moon is painted again only when it has grown enough to be seen: it is a large piece of the
-+    // screen, and this runs in the middle of a copy.
++    // The moon is painted again only when its shadow has moved enough to be seen.
 +    static MOON: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 +    if let Some(done) = done {
-+        let phase = moon::THIN + (moon::HANDED_ON - moon::THIN) * done;
-+        if phase - f32::from_bits(MOON.load(Ordering::Relaxed)) >= 0.004 {
-+            MOON.store(phase.to_bits(), Ordering::Relaxed);
-+            moon::draw(pixels, stride, width, height, phase);
++        let uncovered = moon::HANDED_ON * done;
++        if uncovered - f32::from_bits(MOON.load(Ordering::Relaxed)) >= 0.004 {
++            MOON.store(uncovered.to_bits(), Ordering::Relaxed);
++            moon::draw(pixels, stride, width, height, uncovered);
++        }
++    }
++
++    let spent = ticks(calls, FRAME / 8 + 1).wrapping_sub(now);
++    NEXT.store(now.wrapping_add(cmp::max(FRAME, spent.saturating_mul(20))), Ordering::Relaxed);
++    cost::PAINTING.fetch_add(spent, Ordering::Relaxed);
++    cost::FRAMES.fetch_add(1, Ordering::Relaxed);
++}
++
++/// The processor's count of time; where it has none, a count that grows with the calls.
++#[cfg(target_os = "uefi")]
++fn ticks(calls: u64, a_call: u64) -> u64 {
++    #[cfg(target_arch = "x86_64")]
++    {
++        let _ = (calls, a_call);
++        // SAFETY: reading the time-stamp counter has no effect on anything.
++        unsafe { core::arch::x86_64::_rdtsc() }
++    }
++    #[cfg(not(target_arch = "x86_64"))]
++    {
++        calls * a_call
++    }
++}
++
++/// The second of the day by the firmware's clock; 0 if it does not tell.
++#[cfg(target_os = "uefi")]
++fn clock_seconds() -> u64 {
++    let mut time = uefi::time::Time::default();
++    let status = (std::system_table().RuntimeServices.GetTime)(&mut time, core::ptr::null_mut());
++    if status.0 != 0 {
++        return 0;
++    }
++    time.Hour as u64 * 3600 + time.Minute as u64 * 60 + time.Second as u64
++}
++
++/// What the long copy cost, for whoever wants to know why a start was slow: handed to the kernel with
++/// the rest of what it is told (`BOOT_COPY_SECONDS`, `BOOT_PAINT_FRAMES`, `BOOT_PAINT_PERCENT`), where
++/// the system's report reads it.
++#[cfg(target_os = "uefi")]
++mod cost {
++    use core::sync::atomic::AtomicU64;
++    pub static BEGAN: AtomicU64 = AtomicU64::new(0);
++    pub static BEGAN_CLOCK: AtomicU64 = AtomicU64::new(0);
++    pub static TOOK: AtomicU64 = AtomicU64::new(0);
++    pub static SECONDS: AtomicU64 = AtomicU64::new(0);
++    pub static PAINTING: AtomicU64 = AtomicU64::new(0);
++    pub static FRAMES: AtomicU64 = AtomicU64::new(0);
++}
++
++/// What a painter put on the screen last, so that the next time only what differs is written: most
++/// of a picture is the same from one frame to the next, and writing to the screen is the slow part.
++#[cfg(target_os = "uefi")]
++mod shown {
++    use alloc::vec::Vec;
++
++    pub struct Kept(spin::Mutex<Vec<u32>>);
++
++    impl Kept {
++        pub const fn new() -> Self {
++            Self(spin::Mutex::new(Vec::new()))
++        }
++
++        /// Puts `painted`, rows of `across` pixels, on the screen with its corner at (`left`, `top`).
++        pub fn put(&self, screen: &mut [u32], stride: usize, left: usize, top: usize, across: usize, painted: &[u32]) {
++            let mut kept = self.0.lock();
++            if kept.len() != painted.len() {
++                kept.clear();
++                // No pixel is painted this colour, so the first picture is written whole.
++                kept.resize(painted.len(), !0);
++            }
++            for (row, (new, old)) in painted.chunks(across).zip(kept.chunks_mut(across)).enumerate() {
++                let at = (top + row) * stride + left;
++                let Some(line) = screen.get_mut(at..at + across) else {
++                    continue;
++                };
++                let mut x = 0;
++                while x < new.len() {
++                    if new[x] == old[x] {
++                        x += 1;
++                        continue;
++                    }
++                    let from = x;
++                    while x < new.len() && new[x] != old[x] {
++                        x += 1;
++                    }
++                    line[from..x].copy_from_slice(&new[from..x]);
++                    old[from..x].copy_from_slice(&new[from..x]);
++                }
++            }
 +        }
 +    }
 +}
 +
 +/// The moon of the desktop's backdrop (shell/wall.py draws it), where the backdrop has it and as large,
-+/// lit from the left as far as `phase` says: 0 is no moon, 1 the full one. The start of the system is
-+/// told by it: thin when the screen first shows, full when the desktop's own picture takes over.
++/// coming out of an eclipse: `uncovered` 0 is the moon wholly in the Earth's shadow, dim and red as an
++/// eclipsed moon is, 1 the moon out of it. The start of the system is told by it: in shadow when the
++/// screen first shows, clear when the desktop's own picture takes over.
++///
++/// This program is built without the processor's arithmetic for fractions: every sum with one is a
++/// routine, some forty times slower. So what has fractions is worked out once and kept (the moon's
++/// face, the light around it by distance), and a frame is whole numbers only.
 +#[cfg(target_os = "uefi")]
 +mod moon {
-+    /// The phase the first picture shows, and the one this program leaves to the system's boot screen.
-+    pub const THIN: f32 = 0.08;
++    use alloc::vec::Vec;
++
++    /// How far out of the shadow this program leaves the moon to the system's boot screen.
 +    pub const HANDED_ON: f32 = 0.88;
 +    /// As the backdrop is drawn, in parts of a picture 1920 wide: the picture is laid across the
 +    /// screen's width, its top 2.6% of the screen's height down. The light around the moon reaches
@@ -130,6 +231,28 @@ index 28d1e24..99fd8ab 100644
 +    const HALO: f32 = 5.0;
 +    const MARKS: [(f32, f32, f32, f32); 4] = [(-22.0, -18.0, 14.0, 0.10), (20.0, 10.0, 20.0, 0.08), (-8.0, 30.0, 10.0, 0.09), (30.0, -30.0, 8.0, 0.08)];
 +    const GROUND: (f32, f32, f32) = (1.0, 6.0, 11.0);
++    /// The shadow: a disc this many times the moon's radius, its edge this soft, leaving toward the
++    /// lower right (as far across as down times these).
++    const SHADOW: f32 = 2.4;
++    const SOFT: f32 = 0.16;
++    const AWAY: (f32, f32) = (0.883, 0.469);
++
++    static SHOWN: super::shown::Kept = super::shown::Kept::new();
++
++    /// What is kept from one frame to the next: the last painting and the strength the light around
++    /// the moon had in it (in sixteenths, and one more, so that none is 0); for the square the moon is
++    /// in, each pixel's colour out of the shadow and in it, and how much of the pixel the disc covers
++    /// (of 256); and the light around the moon by whole pixels of distance from its centre.
++    struct Kept {
++        painted: Vec<u32>,
++        strength: u32,
++        clear: Vec<u32>,
++        eclipsed: Vec<u32>,
++        disc: Vec<u16>,
++        light: Vec<u32>,
++    }
++    static KEPT: spin::Mutex<Kept> =
++        spin::Mutex::new(Kept { painted: Vec::new(), strength: 0, clear: Vec::new(), eclipsed: Vec::new(), disc: Vec::new(), light: Vec::new() });
 +
 +    /// The square root, by two steps of Newton's from a guess made of the number's own bits.
 +    fn root(x: f32) -> f32 {
@@ -141,50 +264,69 @@ index 28d1e24..99fd8ab 100644
 +        0.5 * (r + x / r)
 +    }
 +
-+    /// The cosine of an angle between 0 and a half turn, near enough (as the fabric's sine is).
-+    fn cos(x: f32) -> f32 {
-+        const PI: f32 = core::f32::consts::PI;
-+        let x = PI / 2.0 - x;
-+        let y = 4.0 / PI * x - 4.0 / (PI * PI) * x * if x < 0.0 { -x } else { x };
-+        0.225 * (y * if y < 0.0 { -y } else { y } - y) + y
++    /// The whole part of the square root of a whole number.
++    fn whole_root(n: u32) -> u32 {
++        if n < 2 {
++            return n;
++        }
++        let mut x = 1u32 << ((32 - n.leading_zeros()) / 2 + 1);
++        loop {
++            let y = (x + n / x) / 2;
++            if y >= x {
++                return x;
++            }
++            x = y;
++        }
 +    }
 +
 +    fn between(a: (f32, f32, f32), b: (f32, f32, f32), part: f32) -> (f32, f32, f32) {
 +        (a.0 + (b.0 - a.0) * part, a.1 + (b.1 - a.1) * part, a.2 + (b.2 - a.2) * part)
 +    }
 +
-+    /// Painted aside and put on the screen whole, as the fabric is.
-+    pub fn draw(screen: &mut [u32], screen_stride: usize, width: usize, height: usize, phase: f32) {
++    /// A colour as the screen has it, a little darkened as the desktop shows its backdrop.
++    fn pixel(colour: (f32, f32, f32)) -> u32 {
++        let (red, green, blue) = between(GROUND, colour, 0.7);
++        (red as u32) << 16 | (green as u32) << 8 | blue as u32
++    }
++
++    /// `part` of 256 of the way from one colour to another.
++    fn mix(a: u32, b: u32, part: i32) -> u32 {
++        let one = |shift: u32| {
++            let (from, to) = ((a >> shift & 0xFF) as i32, (b >> shift & 0xFF) as i32);
++            ((from + ((to - from) * part >> 8)) as u32) << shift
++        };
++        one(16) | one(8) | one(0)
++    }
++
++    /// Painted aside and put on the screen where it differs from the last time.
++    pub fn draw(screen: &mut [u32], screen_stride: usize, width: usize, height: usize, uncovered: f32) {
++        let uncovered = uncovered.clamp(0.0, 1.0);
 +        let scale = width as f32 / 1920.0;
 +        let (cx, cy) = (AT.0 * scale, height as f32 * 0.026 + AT.1 * scale);
 +        let (radius, reach) = (RADIUS * scale, RADIUS * scale * HALO);
-+        let turn = cos(core::f32::consts::PI * phase.clamp(0.0, 1.0));
-+        let lit_of_all = (1.0 - turn) / 2.0;
 +        let (left, top) = ((cx - reach).max(0.0) as usize, (cy - reach).max(0.0) as usize);
 +        let (right, bottom) = (((cx + reach) as usize + 1).min(width), ((cy + reach) as usize + 1).min(height));
 +        if left >= right || top >= bottom {
 +            return;
 +        }
 +        let across = right - left;
-+        let mut aside = alloc::vec![0u32; across * (bottom - top)];
-+        for y in top..bottom {
-+            for x in left..right {
-+                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-+                let far = root(dx * dx + dy * dy);
-+                let mut colour = GROUND;
-+                // The light around it, as strong as the moon is lit.
-+                let out = far / reach;
-+                if out < 1.0 {
-+                    let (light, much) = if out < 0.25 {
-+                        (between((191.0, 239.0, 255.0), (89.0, 207.0, 238.0), out / 0.25), 0.45 - 0.31 * out / 0.25)
-+                    } else {
-+                        (between((89.0, 207.0, 238.0), (34.0, 227.0, 255.0), (out - 0.25) / 0.75), 0.14 * (1.0 - (out - 0.25) / 0.75))
-+                    };
-+                    colour = between(colour, light, much * lit_of_all);
-+                }
-+                let disc = (radius - far + 0.5).clamp(0.0, 1.0);
-+                if disc > 0.0 {
-+                    // Its face: white where the light falls, bluer toward the far edge, and the marks.
++        // The square the moon is in.
++        let (in_left, in_top) = (((cx - radius - 2.0).max(0.0) as usize).max(left), ((cy - radius - 2.0).max(0.0) as usize).max(top));
++        let (in_right, in_bottom) = (((cx + radius + 3.0) as usize).min(right), ((cy + radius + 3.0) as usize).min(bottom));
++        let in_across = in_right.saturating_sub(in_left);
++
++        let mut kept = KEPT.lock();
++        let kept = &mut *kept;
++        if kept.disc.len() != in_across * in_bottom.saturating_sub(in_top) {
++            // The moon's face, once: white where the light falls, bluer toward the far edge, and
++            // the marks; and the same in the shadow, the dim red of an eclipsed moon.
++            kept.clear.clear();
++            kept.eclipsed.clear();
++            kept.disc.clear();
++            for y in in_top..in_bottom {
++                for x in in_left..in_right {
++                    let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
++                    let disc = (radius - root(dx * dx + dy * dy) + 0.5).clamp(0.0, 1.0);
 +                    let (gx, gy) = (dx + 0.24 * radius, dy + 0.28 * radius);
 +                    let shade = root(gx * gx + gy * gy) / (1.5 * radius);
 +                    let mut face = if shade < 0.6 {
@@ -192,37 +334,86 @@ index 28d1e24..99fd8ab 100644
 +                    } else {
 +                        between((217.0, 243.0, 255.0), (159.0, 214.0, 238.0), ((shade - 0.6) / 0.4).min(1.0))
 +                    };
-+                    for (mx, my, mr, much) in MARKS {
-+                        let (ax, ay) = (dx - mx * scale, dy - my * scale);
-+                        face = between(face, (111.0, 169.0, 194.0), much * (mr * scale - root(ax * ax + ay * ay) + 0.5).clamp(0.0, 1.0));
++                    if disc > 0.0 {
++                        for (mx, my, mr, much) in MARKS {
++                            let (ax, ay) = (dx - mx * scale, dy - my * scale);
++                            face = between(face, (111.0, 169.0, 194.0), much * (mr * scale - root(ax * ax + ay * ay) + 0.5).clamp(0.0, 1.0));
++                        }
 +                    }
-+                    // Lit from the left edge to a line that crosses the face as the phase grows; the
-+                    // rest of the disc is barely told from the night.
-+                    let half = root(radius * radius - dy * dy);
-+                    let lit = (-half * turn - dx + 0.5).clamp(0.0, 1.0);
-+                    colour = between(colour, between(between(GROUND, face, 0.05), face, lit), disc);
++                    kept.clear.push(pixel(face));
++                    kept.eclipsed.push(pixel((face.0 * 0.26 + 6.0, face.1 * 0.11 + 4.0, face.2 * 0.09 + 6.0)));
++                    kept.disc.push((disc * 256.0) as u16);
 +                }
-+                // The desktop shows its backdrop a little darkened, and so is this.
-+                let (red, green, blue) = between(GROUND, colour, 0.7);
-+                aside[(y - top) * across + (x - left)] = (red as u32) << 16 | (green as u32) << 8 | blue as u32;
++            }
++            kept.strength = 0;
++        }
++        let strength = (uncovered * uncovered * 16.0) as u32 + 1;
++        let whole = kept.painted.len() != across * (bottom - top) || kept.strength != strength;
++        if whole {
++            // The light around it, as strong as the moon is out of the shadow, by distance.
++            kept.painted.clear();
++            kept.painted.resize(across * (bottom - top), 0);
++            kept.strength = strength;
++            kept.light.clear();
++            let glowing = (strength - 1) as f32 / 16.0;
++            for distance in 0..reach as usize + 1 {
++                let out = distance as f32 / reach;
++                let (light, much) = if out < 0.25 {
++                    (between((191.0, 239.0, 255.0), (89.0, 207.0, 238.0), out / 0.25), 0.45 - 0.31 * out / 0.25)
++                } else {
++                    (between((89.0, 207.0, 238.0), (34.0, 227.0, 255.0), (out - 0.25) / 0.75), 0.14 * (1.0 - (out - 0.25) / 0.75))
++                };
++                kept.light.push(pixel(between(GROUND, light, much * glowing)));
 +            }
 +        }
-+        for (row, painted) in aside.chunks(across).enumerate() {
-+            let at = (top + row) * screen_stride + left;
-+            if let Some(shown) = screen.get_mut(at..at + across) {
-+                shown.copy_from_slice(painted);
++
++        // From here on whole numbers, in halves of a pixel: the moon's centre, and the shadow's,
++        // which is on the moon's far edge when the moon is just wholly inside it and goes away
++        // from there until its soft edge has left the moon.
++        let (shadow, soft) = (SHADOW * radius, SOFT * radius);
++        let gone = (shadow - radius - soft / 2.0) + uncovered * (2.0 * radius + soft);
++        let (cx2, cy2) = ((cx * 2.0) as i64, (cy * 2.0) as i64);
++        let (ux2, uy2) = (((cx + AWAY.0 * gone) * 2.0) as i64, ((cy + AWAY.1 * gone) * 2.0) as i64);
++        let (shadow2, soft2) = ((shadow * 2.0) as i64, ((soft * 2.0) as i64).max(1));
++        let ground = pixel(GROUND);
++
++        let (from_x, to_x, from_y, to_y) = if whole { (left, right, top, bottom) } else { (in_left, in_right, in_top, in_bottom) };
++        for y in from_y..to_y {
++            for x in from_x..to_x {
++                let (dx, dy) = (2 * x as i64 + 1 - cx2, 2 * y as i64 + 1 - cy2);
++                let distance = (whole_root((dx * dx + dy * dy) as u32) / 2) as usize;
++                let mut colour = kept.light.get(distance).copied().unwrap_or(ground);
++                if x >= in_left && x < in_right && y >= in_top && y < in_bottom {
++                    let at = (y - in_top) * in_across + (x - in_left);
++                    let disc = kept.disc[at] as i32;
++                    if disc > 0 {
++                        // How deep in the shadow: all of it well inside, none well outside, and
++                        // across the soft edge by the distance from it.
++                        let (sx, sy) = (2 * x as i64 + 1 - ux2, 2 * y as i64 + 1 - uy2);
++                        let inside = shadow2 * shadow2 - (sx * sx + sy * sy);
++                        let dark = (inside * 256 / (2 * shadow2 * soft2) + 128).clamp(0, 256) as i32;
++                        colour = mix(colour, mix(kept.clear[at], kept.eclipsed[at], dark), disc);
++                    }
++                }
++                kept.painted[(y - top) * across + (x - left)] = colour;
 +            }
 +        }
++        SHOWN.put(screen, screen_stride, left, top, across, &kept.painted);
 +    }
 +}
 +
 +/// The dock's fabric as the desktop draws it (the shell's fabric.ts, without what hovers over it): a
 +/// grid of light seen from just above, running to a horizon and swelling like cloth, in the rows at
 +/// the bottom of the screen that the desktop's dock takes. The same drawing as the system's own boot
-+/// screen has (fbbootlogd), with the arithmetic a program without a library has to do itself.
++/// screen has (fbbootlogd), with the arithmetic a program without a library has to do itself, and
++/// with whole numbers wherever there are many sums to do (see `moon` for why).
 +#[cfg(target_os = "uefi")]
 +mod fabric {
++    use alloc::vec::Vec;
++
 +    pub const GROUND: u32 = 0x0001_060B;
++    static SHOWN: super::shown::Kept = super::shown::Kept::new();
++    static HAZE: spin::Mutex<Vec<u32>> = spin::Mutex::new(Vec::new());
 +    /// The dock's part of the screen's height, and in that band, as parts of 108: where the horizon
 +    /// is and how far apart the lines that run into the distance are at the near edge.
 +    const BAND: f32 = 0.1176;
@@ -234,6 +425,7 @@ index 28d1e24..99fd8ab 100644
 +    const DEEPER: f32 = 1.172_68;
 +    const STEP: f32 = 0.25;
 +    const FLOW: f32 = 0.12;
++    const CYAN: u32 = 0x0022_E3FF;
 +
 +    fn abs(x: f32) -> f32 {
 +        if x < 0.0 { -x } else { x }
@@ -253,87 +445,130 @@ index 28d1e24..99fd8ab 100644
 +        0.05 * sin(0.55 * x + 0.9 * t) + 0.04 * sin(1.3 * z - 1.3 * t) + 0.035 * sin(0.4 * (x + 2.0 * z) + 0.6 * t)
 +    }
 +
-+    /// Lays light of a colour over a pixel, as much of it as `part` says (0 to 1).
-+    fn light(pixel: &mut u32, (red, green, blue): (f32, f32, f32), part: f32) {
-+        let part = part.clamp(0.0, 1.0);
-+        let mix = |shift: u32, colour: f32| {
-+            let now = (*pixel >> shift & 0xFF) as f32;
-+            ((now + (colour - now) * part) as u32) << shift
++    /// Lays light of a colour over a pixel, `part` of 256 of it.
++    fn light(pixel: &mut u32, colour: u32, part: i32) {
++        let part = part.clamp(0, 256);
++        let mix = |shift: u32| {
++            let (now, to) = ((*pixel >> shift & 0xFF) as i32, (colour >> shift & 0xFF) as i32);
++            ((now + ((to - now) * part >> 8)) as u32) << shift
 +        };
-+        *pixel = mix(16, red) | mix(8, green) | mix(0, blue);
++        *pixel = mix(16) | mix(8) | mix(0);
 +    }
 +
-+    /// Paints the band, on the ground's colour. `done`: the part of the horizon, from the left, that is
-+    /// lit brighter (how far something long has come). It is painted aside and then put on the screen
-+    /// whole: painted on the screen itself it would be seen half done (and reading the screen's own
-+    /// memory back, which laying light over light does, is slow).
-+    pub fn draw(screen: &mut [u32], screen_stride: usize, width: usize, height: usize, t: f32, done: Option<f32>) {
-+        let band = ((height as f32 * BAND) as usize).clamp(1, height);
-+        let mut aside = alloc::vec![GROUND; width * band];
-+        let (pixels, stride, top) = (&mut aside[..], width, 0);
-+        let screen_top = height - band;
++    /// The band with only the light at the horizon on it: a wide cyan haze, a warmer core, and the
++    /// line itself.
++    fn haze(width: usize, band: usize) -> Vec<u32> {
++        let mut pixels = alloc::vec![GROUND; width * band];
 +        let unit = band as f32 / 108.0;
-+        let (horizon, spread) = (HORIZON * unit, SPREAD * unit);
-+        let (centre, drop) = (width as f32 / 2.0, band as f32 - horizon);
-+        let mut dot = |x: f32, y: f32, colour: (f32, f32, f32), part: f32| {
-+            if x < 0.0 || y < 0.0 || x >= width as f32 || y >= band as f32 {
-+                return;
-+            }
-+            if let Some(pixel) = pixels.get_mut((top + y as usize) * stride + x as usize) {
-+                light(pixel, colour, part);
-+            }
-+        };
-+        // Fainter with distance: nothing at the horizon, all of it at the near edge.
-+        let fade = |y: f32, most: f32| {
-+            let down = ((y - horizon) / drop).clamp(0.0, 1.0);
-+            if down < 0.18 { most * 0.35 * down / 0.18 } else { most * (0.35 + 0.65 * (down - 0.18) / 0.82) }
-+        };
-+        let cyan = (34.0, 227.0, 255.0);
-+
-+        // The light at the horizon: a wide cyan haze, a warmer core, and the line itself.
++        let (horizon, centre) = (HORIZON * unit, width as f32 / 2.0);
 +        let glow = (unit * 9.0).max(2.0);
-+        for y in 0..(horizon + glow) as usize {
++        for y in 0..((horizon + glow) as usize).min(band) {
 +            let off = (abs(y as f32 - horizon) / glow).min(1.0);
 +            let near = (1.0 - off) * (1.0 - off);
 +            for x in 0..width {
 +                let away = abs(x as f32 - centre);
-+                let haze = (1.0 - away / (width as f32 * 0.5)).max(0.0);
++                let wide = (1.0 - away / (width as f32 * 0.5)).max(0.0);
 +                let core = (1.0 - away / (width as f32 * 0.16)).max(0.0);
-+                dot(x as f32, y as f32, cyan, 0.2 * haze * near);
-+                dot(x as f32, y as f32, (255.0, 120.0, 220.0), 0.24 * core * near);
++                let pixel = &mut pixels[y * width + x];
++                light(pixel, CYAN, (0.2 * wide * near * 256.0) as i32);
++                light(pixel, 0x00FF_78DC, (0.24 * core * near * 256.0) as i32);
 +            }
 +        }
-+        for x in 0..width {
-+            dot(x as f32, horizon, (190.0, 250.0, 255.0), 0.6);
++        if (horizon as usize) < band {
++            for x in 0..width {
++                light(&mut pixels[horizon as usize * width + x], 0x00BE_FAFF, 154);
++            }
 +        }
++        pixels
++    }
++
++    /// Paints the band, on the ground's colour. `done`: the part of the horizon, from the left, that is
++    /// lit brighter (how far something long has come). It is painted aside and then put on the screen
++    /// where it differs from the last time: painted on the screen itself it would be seen half done
++    /// (and reading the screen's own memory back, which laying light over light does, is slow).
++    pub fn draw(screen: &mut [u32], screen_stride: usize, width: usize, height: usize, t: f32, done: Option<f32>) {
++        let band = ((height as f32 * BAND) as usize).clamp(1, height);
++        // The light at the horizon is the same in every frame: painted once and kept.
++        let mut aside = {
++            let mut kept = HAZE.lock();
++            if kept.len() != width * band {
++                *kept = haze(width, band);
++            }
++            kept.clone()
++        };
++        let screen_top = height - band;
++        let unit = band as f32 / 108.0;
++        let (horizon, spread) = (HORIZON * unit, SPREAD * unit);
++        let (centre, drop) = (width as f32 / 2.0, band as f32 - horizon);
++        // Fainter with distance, row by row (of 256): nothing at the horizon, all of it at the near
++        // edge.
++        let mut fade = alloc::vec![0i32; band];
++        for (y, part) in fade.iter_mut().enumerate() {
++            let down = ((y as f32 - horizon) / drop).clamp(0.0, 1.0);
++            *part = ((if down < 0.18 { 0.35 * down / 0.18 } else { 0.35 + 0.65 * (down - 0.18) / 0.82 }) * 256.0) as i32;
++        }
++
 +        if let Some(done) = done {
-+            for x in 0..(width as f32 * done.clamp(0.0, 1.0)) as usize {
-+                dot(x as f32, horizon - 1.0, (215.0, 249.0, 255.0), 0.9);
-+                dot(x as f32, horizon, (215.0, 249.0, 255.0), 1.0);
-+                dot(x as f32, horizon + 1.0, (215.0, 249.0, 255.0), 0.9);
++            let row = horizon as i64;
++            for x in 0..((width as f32 * done.clamp(0.0, 1.0)) as usize).min(width) {
++                for (off, part) in [(-1, 230), (0, 256), (1, 230)] {
++                    let y = row + off;
++                    if y >= 0 && (y as usize) < band {
++                        light(&mut aside[y as usize * width + x], 0x00D7_F9FF, part);
++                    }
++                }
 +            }
 +        }
 +
-+        let sx = |x: f32, z: f32| centre + spread * x / z;
-+        let sy = |x: f32, z: f32| horizon + drop * (1.0 - swell(x, z, t)) / z;
-+        let mut line = |from: (f32, f32), to: (f32, f32), most: f32| {
-+            let long = abs(to.0 - from.0).max(abs(to.1 - from.1));
-+            let steps = (long as usize + 1).max(1);
-+            for step in 0..steps {
-+                let part = step as f32 / steps as f32;
-+                let (x, y) = (from.0 + (to.0 - from.0) * part, from.1 + (to.1 - from.1) * part);
-+                dot(x, y, cyan, fade(y, most));
++        // A line of light, `most` of 256 at the near edge: stepped along in whole numbers (sixteen
++        // bits of fraction), and only the steps that fall on the band are taken; most of a line
++        // that runs into the distance is off to the side of the screen.
++        let mut line = |from: (f32, f32), to: (f32, f32), most: i32| {
++            let fixed = |v: f32| (v * 65536.0) as i64;
++            let (x0, y0, x1, y1) = (fixed(from.0), fixed(from.1), fixed(to.0), fixed(to.1));
++            let steps = ((x1 - x0).abs().max((y1 - y0).abs()) >> 16) + 1;
++            let (dx, dy) = ((x1 - x0) / steps, (y1 - y0) / steps);
++            let (mut first, mut last) = (0, steps - 1);
++            for (at, by, limit) in [(x0, dx, (width as i64) << 16), (y0, dy, (band as i64) << 16)] {
++                if by == 0 {
++                    if at < 0 || at >= limit {
++                        return;
++                    }
++                } else if by > 0 {
++                    first = first.max(-((at).div_euclid(by)));
++                    last = last.min((limit - 1 - at).div_euclid(by));
++                } else {
++                    first = first.max(-((limit - 1 - at).div_euclid(-by)));
++                    last = last.min(at.div_euclid(-by));
++                }
++            }
++            for step in first..=last {
++                let (x, y) = (((x0 + dx * step) >> 16) as usize, ((y0 + dy * step) >> 16) as usize);
++                if let Some(pixel) = aside.get_mut(y * width + x) {
++                    light(pixel, CYAN, most * fade[y.min(band - 1)] >> 8);
++                }
 +            }
 +        };
++        let sx = |x: f32, z: f32| centre + spread * x / z;
++        let sy = |x: f32, z: f32| horizon + drop * (1.0 - swell(x, z, t)) / z;
 +
-+        // Lines that run into the distance.
++        // Lines that run into the distance; the stretches wholly off to one side are passed over.
 +        let reach = ((centre + 60.0) * FAR / spread) as i32 + 1;
 +        for x in -reach..=reach {
 +            let x = x as f32;
 +            let mut near = NEAR;
++            let mut from: Option<(f32, f32)> = None;
 +            for _ in 0..14 {
 +                let far = near * DEEPER;
-+                line((sx(x, near), sy(x, near)), (sx(x, far), sy(x, far)), 0.36);
++                let (a, b) = (sx(x, near), sx(x, far));
++                if (a < 0.0 && b < 0.0) || (a >= width as f32 && b >= width as f32) {
++                    from = None;
++                } else {
++                    let start = from.unwrap_or_else(|| (a, sy(x, near)));
++                    let end = (b, sy(x, far));
++                    line(start, end, 92);
++                    from = Some(end);
++                }
 +                near = far;
 +            }
 +        }
@@ -343,23 +578,23 @@ index 28d1e24..99fd8ab 100644
 +        let mut z = NEAR + STEP - (flowed - (flowed as i64) as f32) * STEP;
 +        while z <= FAR {
 +            let mut px = -24.0;
++            let mut from = (px, sy(across(px, z), z));
 +            while px < width as f32 + 24.0 {
-+                let (here, there) = (across(px, z), across(px + 24.0, z));
-+                line((px, sy(here, z)), (px + 24.0, sy(there, z)), 0.58);
++                let end = (px + 24.0, sy(across(px + 24.0, z), z));
++                line(from, end, 148);
++                from = end;
 +                px += 24.0;
 +            }
 +            z += STEP;
 +        }
-+        for (row, painted) in screen.chunks_mut(screen_stride).skip(screen_top).zip(aside.chunks(width)) {
-+            row[..width].copy_from_slice(painted);
-+        }
++        SHOWN.put(screen, screen_stride, 0, screen_top, width, &aside);
 +    }
 +}
 +
  fn redoxfs<O: Os>(os: &O) -> (redoxfs::FileSystem<O::D>, Option<&'static [u8]>) {
      let attempts = 10;
      for attempt in 0..=attempts {
-@@ -387,7 +712,7 @@ fn load_to_memory<O: Os>(
+@@ -387,7 +947,7 @@ fn load_to_memory<O: Os>(
  
          let size = node.data().size();
  
@@ -368,7 +603,7 @@ index 28d1e24..99fd8ab 100644
  
          let ptr = os.alloc_zeroed_page_aligned(size as usize);
          if ptr.is_null() {
-@@ -398,13 +723,13 @@ fn load_to_memory<O: Os>(
+@@ -398,13 +958,13 @@ fn load_to_memory<O: Os>(
  
          let mut i = 0;
          for chunk in slice.chunks_mut(MIBI) {
@@ -384,7 +619,7 @@ index 28d1e24..99fd8ab 100644
  
          if filetype == Filetype::Elf {
              let magic = &slice[..4];
-@@ -502,6 +827,20 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
+@@ -502,6 +1062,20 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
          mode_opts.push(select_mode(os, output_i, &mut live, &mut edit_env));
      }
  
@@ -405,7 +640,7 @@ index 28d1e24..99fd8ab 100644
      let stack_size = 128 * KIBI;
      let stack_base = os.alloc_zeroed_page_aligned(stack_size);
      if stack_base.is_null() {
-@@ -511,7 +850,7 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
+@@ -511,7 +1085,7 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
      let live_opt = if live {
          let size = fs.header.size();
  
@@ -414,7 +649,7 @@ index 28d1e24..99fd8ab 100644
  
          let ptr = os.alloc_zeroed_page_aligned(size as usize);
          if ptr.is_null() {
-@@ -526,7 +865,11 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
+@@ -526,7 +1100,11 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
              let mut num_attempts = 0;
  
              while failed {
@@ -427,7 +662,7 @@ index 28d1e24..99fd8ab 100644
                  i += unsafe {
                      let increment = fs
                          .disk
-@@ -546,9 +889,13 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
+@@ -546,9 +1124,13 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
                  };
              }
          }
@@ -443,7 +678,7 @@ index 28d1e24..99fd8ab 100644
          unsafe {
              LIVE_OPT = Some((fs.block, slice::from_raw_parts_mut(ptr, size as usize)));
          }
-@@ -597,6 +944,7 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
+@@ -597,6 +1179,7 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
      // Select the final video modes before taking the UEFI memory-map snapshot
      // used to build the AArch64 page tables. SetMode may change the framebuffer
      // address and its cacheability descriptors.
@@ -451,13 +686,21 @@ index 28d1e24..99fd8ab 100644
      for (output_i, mode_opt) in mode_opts.iter_mut().enumerate() {
          if let Some(mode) = mode_opt {
              os.set_video_mode(output_i, mode);
-@@ -678,6 +1026,10 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
+@@ -678,6 +1261,18 @@ fn main(os: &impl Os) -> (usize, u64, KernelArgs) {
                      writeln!(w, "FRAMEBUFFER_WIDTH={:016x}", mode.width).unwrap();
                      writeln!(w, "FRAMEBUFFER_HEIGHT={:016x}", mode.height).unwrap();
                      writeln!(w, "FRAMEBUFFER_STRIDE={:016x}", mode.stride).unwrap();
 +                    // The kernel writes its log on the screen it is told of; not over the picture.
 +                    if PICTURED.load(Ordering::Relaxed) {
 +                        writeln!(w, "BOOT_PICTURE=1").unwrap();
++                    }
++                    // What the copy of a live image cost (see `cost`).
++                    #[cfg(target_os = "uefi")]
++                    if cost::FRAMES.load(Ordering::Relaxed) > 0 {
++                        let took = cost::TOOK.load(Ordering::Relaxed).max(1);
++                        writeln!(w, "BOOT_COPY_SECONDS={}", cost::SECONDS.load(Ordering::Relaxed)).unwrap();
++                        writeln!(w, "BOOT_PAINT_FRAMES={}", cost::FRAMES.load(Ordering::Relaxed)).unwrap();
++                        writeln!(w, "BOOT_PAINT_PERCENT={}", cost::PAINTING.load(Ordering::Relaxed) / (took / 100).max(1)).unwrap();
 +                    }
                  } else {
                      writeln!(

@@ -122,8 +122,11 @@ impl Host {
             },
         );
         let _global = output.create_global::<Host>(&handle);
+        // The program is told the size of the whole screen, not of the window it draws in: a browser
+        // hands that size to web pages, and a screen of 1920x1047 is one no monitor has (YouTube holds
+        // it against the browser; see the README).
         let mode = Mode {
-            size: (size.w, size.h).into(),
+            size: (screen_width as i32, screen_height as i32).into(),
             refresh: 60_000,
         };
         output.change_current_state(

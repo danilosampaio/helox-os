@@ -27,7 +27,7 @@ index 8e58e8d..75c25a4 100644
          for (_crtc, fb, buffer) in &mut self.displays {
              buffer.sync_rect(
 diff --git a/drivers/graphics/fbbootlogd/src/main.rs b/drivers/graphics/fbbootlogd/src/main.rs
-index 8c1bc9a..449a0cb 100644
+index 8c1bc9a..8755f80 100644
 --- a/drivers/graphics/fbbootlogd/src/main.rs
 +++ b/drivers/graphics/fbbootlogd/src/main.rs
 @@ -1,9 +1,9 @@
@@ -71,7 +71,7 @@ index 8c1bc9a..449a0cb 100644
      let _ = daemon.ready();
  
      libredox::call::setns(0).expect("fbbootlogd: failed to enter null namespace");
-@@ -112,13 +125,41 @@ fn daemon(daemon: daemon::Daemon) -> ! {
+@@ -112,13 +125,42 @@ fn daemon(daemon: daemon::Daemon) -> ! {
              Source::DisplayHandle => {
                  bootlog.handle_display_event();
              }
@@ -106,27 +106,29 @@ index 8c1bc9a..449a0cb 100644
  struct Fbbootlog {
 +    /// When the moving picture began.
 +    began: std::time::Instant,
-+    /// The phase of the moon when this program starts (see `moon`), and the one last painted.
++    /// How far out of its eclipse the moon is when this program starts (see `moon`), and as last
++    /// painted.
 +    moon_from: f32,
 +    moon_shown: f32,
 +    moon_began: Option<std::time::Instant>,
      display_map: Option<V2DisplayMap>,
      text_screen: TextScreen,
      shift: bool,
-@@ -130,6 +171,12 @@ impl Fbbootlog {
+@@ -130,6 +172,13 @@ impl Fbbootlog {
          config.scrolling_history = 1000;
  
          Self {
 +            began: std::time::Instant::now(),
 +            // A system started from a live image comes from a boot loader that spent a minute
-+            // copying it, and its moon grew meanwhile; any other start has the thin moon still.
-+            moon_from: if started_live() { moon::HANDED_ON } else { moon::THIN },
++            // copying it, and its moon came out of the shadow meanwhile; any other start has the
++            // moon still wholly in it.
++            moon_from: if started_live() { moon::HANDED_ON } else { 0.0 },
 +            moon_shown: 0.0,
 +            moon_began: None,
              display_map: None,
              text_screen: TextScreen::new(None, config),
              shift: false,
-@@ -147,7 +194,8 @@ impl Fbbootlog {
+@@ -147,7 +196,8 @@ impl Fbbootlog {
  
          match V2DisplayMap::new(new_display_handle) {
              Ok(mut display_map) => {
@@ -136,12 +138,12 @@ index 8c1bc9a..449a0cb 100644
                  if let Some(old_display_map) = &self.display_map {
                      event_queue
                          .unsubscribe(old_display_map.event_handle().as_raw_fd() as usize)
-@@ -171,6 +219,29 @@ impl Fbbootlog {
+@@ -171,6 +221,29 @@ impl Fbbootlog {
          eprintln!("fbbootlogd: mapped display");
      }
  
-+    /// The moon's phase now: from where the boot loader left it to full, over a few seconds counted
-+    /// from the first time this program has a screen to paint on.
++    /// How far out of the shadow the moon is now: from where the boot loader left it to wholly out,
++    /// over a few seconds counted from the first time this program has a screen to paint on.
 +    fn moon_now(&mut self) -> f32 {
 +        let since = *self.moon_began.get_or_insert_with(std::time::Instant::now);
 +        let part = (since.elapsed().as_secs_f32() / moon::SECONDS).min(1.0);
@@ -166,7 +168,7 @@ index 8c1bc9a..449a0cb 100644
      fn handle_input(&mut self, ev: &Event) {
          match ev.to_option() {
              EventOption::Key(key_event) => {
-@@ -209,15 +280,13 @@ impl Fbbootlog {
+@@ -209,15 +282,13 @@ impl Fbbootlog {
              }
              _ => return,
          }
@@ -184,7 +186,7 @@ index 8c1bc9a..449a0cb 100644
                  Err(err) => {
                      eprintln!("fbbootlogd: failed to create or map framebuffer: {}", err);
                      return;
-@@ -226,9 +295,224 @@ impl Fbbootlog {
+@@ -226,9 +297,233 @@ impl Fbbootlog {
          }
      }
  
@@ -226,13 +228,13 @@ index 8c1bc9a..449a0cb 100644
 +}
 +
 +/// The moon of the desktop's backdrop (shell/wall.py draws it), where the backdrop has it and as large,
-+/// lit from the left as far as a phase says: 0 is no moon, 1 the full one. The start of the system is
-+/// told by it: the boot loader shows it thin and lets it grow while it copies a live image, this
-+/// program fills the rest, and the desktop's own picture, which comes next, has it full.
++/// coming out of an eclipse: uncovered 0 is the moon wholly in the Earth's shadow, dim and red as an
++/// eclipsed moon is, 1 the moon out of it. The start of the system is told by it: the boot loader shows
++/// it in shadow and lets the shadow leave while it copies a live image, this program uncovers the
++/// rest, and the desktop's own picture, which comes next, has it clear.
 +mod moon {
-+    /// The phase the boot loader starts from, the one it ends its copy with, and the seconds this
-+    /// program takes from its first picture to the full moon.
-+    pub const THIN: f32 = 0.08;
++    /// How far out of the shadow the boot loader leaves the moon after its copy, and the seconds this
++    /// program takes from its first picture to the clear moon.
 +    pub const HANDED_ON: f32 = 0.88;
 +    pub const SECONDS: f32 = 6.0;
 +    /// As the backdrop is drawn, in parts of a picture 1920 wide: the picture is laid across the
@@ -243,18 +245,27 @@ index 8c1bc9a..449a0cb 100644
 +    const HALO: f32 = 5.0;
 +    const MARKS: [(f32, f32, f32, f32); 4] = [(-22.0, -18.0, 14.0, 0.10), (20.0, 10.0, 20.0, 0.08), (-8.0, 30.0, 10.0, 0.09), (30.0, -30.0, 8.0, 0.08)];
 +    const GROUND: (f32, f32, f32) = (1.0, 6.0, 11.0);
++    /// The shadow: a disc this many times the moon's radius, its edge this soft, leaving toward the
++    /// lower right (as far across as down times these).
++    const SHADOW: f32 = 2.4;
++    const SOFT: f32 = 0.16;
++    const AWAY: (f32, f32) = (0.883, 0.469);
 +
 +    fn between(a: (f32, f32, f32), b: (f32, f32, f32), part: f32) -> (f32, f32, f32) {
 +        (a.0 + (b.0 - a.0) * part, a.1 + (b.1 - a.1) * part, a.2 + (b.2 - a.2) * part)
 +    }
 +
 +    /// The rows it painted, and the first of them. (The boot loader has the same drawing.)
-+    pub fn draw(pixels: &mut [u32], stride: usize, width: usize, height: usize, phase: f32) -> (usize, usize) {
++    pub fn draw(pixels: &mut [u32], stride: usize, width: usize, height: usize, uncovered: f32) -> (usize, usize) {
++        let uncovered = uncovered.clamp(0.0, 1.0);
 +        let scale = width as f32 / 1920.0;
 +        let (cx, cy) = (AT.0 * scale, height as f32 * 0.026 + AT.1 * scale);
 +        let (radius, reach) = (RADIUS * scale, RADIUS * scale * HALO);
-+        let turn = (std::f32::consts::PI * phase.clamp(0.0, 1.0)).cos();
-+        let lit_of_all = (1.0 - turn) / 2.0;
++        // The shadow's centre: on the moon's far edge when the moon is just wholly inside it, and
++        // from there away until its soft edge has left the moon.
++        let (shadow, soft) = (SHADOW * radius, SOFT * radius);
++        let gone = (shadow - radius - soft / 2.0) + uncovered * (2.0 * radius + soft);
++        let (ux, uy) = (cx + AWAY.0 * gone, cy + AWAY.1 * gone);
 +        let (left, top) = ((cx - reach).max(0.0) as usize, (cy - reach).max(0.0) as usize);
 +        let (right, bottom) = (((cx + reach) as usize + 1).min(width), ((cy + reach) as usize + 1).min(height));
 +        for y in top..bottom {
@@ -262,7 +273,7 @@ index 8c1bc9a..449a0cb 100644
 +                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
 +                let far = dx.hypot(dy);
 +                let mut colour = GROUND;
-+                // The light around it, as strong as the moon is lit.
++                // The light around it, as strong as the moon is out of the shadow.
 +                let out = far / reach;
 +                if out < 1.0 {
 +                    let (light, much) = if out < 0.25 {
@@ -270,7 +281,7 @@ index 8c1bc9a..449a0cb 100644
 +                    } else {
 +                        (between((89.0, 207.0, 238.0), (34.0, 227.0, 255.0), (out - 0.25) / 0.75), 0.14 * (1.0 - (out - 0.25) / 0.75))
 +                    };
-+                    colour = between(colour, light, much * lit_of_all);
++                    colour = between(colour, light, much * uncovered * uncovered);
 +                }
 +                let disc = (radius - far + 0.5).clamp(0.0, 1.0);
 +                if disc > 0.0 {
@@ -285,11 +296,11 @@ index 8c1bc9a..449a0cb 100644
 +                        let away = (dx - mx * scale).hypot(dy - my * scale);
 +                        face = between(face, (111.0, 169.0, 194.0), much * (mr * scale - away + 0.5).clamp(0.0, 1.0));
 +                    }
-+                    // Lit from the left edge to a line that crosses the face as the phase grows; the
-+                    // rest of the disc is barely told from the night.
-+                    let half = (radius * radius - dy * dy).max(0.0).sqrt();
-+                    let lit = (-half * turn - dx + 0.5).clamp(0.0, 1.0);
-+                    colour = between(colour, between(between(GROUND, face, 0.05), face, lit), disc);
++                    // In the shadow the face is the dim red of an eclipsed moon.
++                    let from_shadow = (x as f32 + 0.5 - ux).hypot(y as f32 + 0.5 - uy);
++                    let dark = ((shadow - from_shadow) / soft + 0.5).clamp(0.0, 1.0);
++                    let eclipsed = (face.0 * 0.26 + 6.0, face.1 * 0.11 + 4.0, face.2 * 0.09 + 6.0);
++                    colour = between(colour, between(face, eclipsed, dark), disc);
 +                }
 +                // The desktop shows its backdrop a little darkened, and so is this.
 +                let (red, green, blue) = between(GROUND, colour, 0.7);

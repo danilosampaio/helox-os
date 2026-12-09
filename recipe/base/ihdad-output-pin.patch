@@ -1,6 +1,8 @@
+diff --git a/drivers/audio/ihdad/src/hda/common.rs b/drivers/audio/ihdad/src/hda/common.rs
+index c2d5215..51c2a54 100644
 --- a/drivers/audio/ihdad/src/hda/common.rs
 +++ b/drivers/audio/ihdad/src/hda/common.rs
-@@ -172,6 +172,11 @@
+@@ -172,6 +172,11 @@ impl ConfigurationDefault {
          }
      }
  
@@ -12,9 +14,11 @@
      pub fn sequence(&self) -> u8 {
          (self.value & 0xF) as u8
      }
+diff --git a/drivers/audio/ihdad/src/hda/device.rs b/drivers/audio/ihdad/src/hda/device.rs
+index 308366c..bd51d6c 100755
 --- a/drivers/audio/ihdad/src/hda/device.rs
 +++ b/drivers/audio/ihdad/src/hda/device.rs
-@@ -353,6 +353,11 @@
+@@ -353,6 +353,11 @@ impl IntelHDA {
          for i in 0..root_count {
              let afg = self.read_node((codec, root_start + i))?;
              log::debug!("{}", afg);
@@ -26,7 +30,7 @@
              let afg_count = afg.subnode_count;
              let afg_start = afg.subnode_start;
  
-@@ -365,8 +370,19 @@
+@@ -365,8 +370,19 @@ impl IntelHDA {
                      HDAWidgetType::BeepGenerator => self.beep_addr = widget.addr,
                      HDAWidgetType::PinComplex => {
                          let config = widget.configuration_default();
@@ -47,12 +51,26 @@
                          } else if config.is_input() {
                              self.input_pins.push(widget.addr);
                          }
-@@ -383,45 +399,74 @@
+@@ -383,45 +399,88 @@ impl IntelHDA {
      }
  
      pub fn find_best_output_pin(&mut self) -> Result<WidgetAddr> {
 -        let outs = &self.output_pins;
-+        let outs = self.output_pins.clone();
++        // Only what a person plugs a speaker or headphones into, or the machine's own speaker. The
++        // sound that goes out with the picture (HDMI, DisplayPort) and the optical output are left
++        // alone: the system has one sound device, and a graphics card's sound controller, which is a
++        // controller of its own and comes first, took its place from the machine's speaker.
++        let outs: Vec<WidgetAddr> = self
++            .output_pins
++            .iter()
++            .copied()
++            .filter(|out| {
++                matches!(
++                    self.widget_map.get(out).unwrap().configuration_default().default_device(),
++                    DefaultDevice::HPOut | DefaultDevice::Speaker | DefaultDevice::LineOut
++                )
++            })
++            .collect();
          if outs.len() == 1 {
              return Ok(outs[0]);
 -        } else if outs.len() > 1 {
@@ -108,8 +126,8 @@
              }
          }
 -        Err(Error::new(ENODEV))
-+        // No speaker and nothing plugged in: the first output there is, so that what is plugged
-+        // in later is heard.
++        // No speaker and nothing plugged in: the first of them, so that what is plugged in later
++        // is heard.
 +        outs.first().copied().ok_or(Error::new(ENODEV))
      }
  
@@ -149,7 +167,7 @@
      }
  
      /*
-@@ -478,18 +523,53 @@
+@@ -478,18 +537,53 @@ impl IntelHDA {
          let dac = *path.last().unwrap();
          let pin = *path.first().unwrap();
  
@@ -208,7 +226,7 @@
  
          // Set DAC stream and channel
          self.set_stream_channel(dac, 1, 0)?;
-@@ -523,10 +603,22 @@
+@@ -523,10 +617,22 @@ impl IntelHDA {
              // Read widget capabilities
              let caps = self.cmd.cmd12(addr, 0xF00, 0x09)?;
  
@@ -233,3 +251,22 @@
              let mute = false;
  
              // Check for input amp
+diff --git a/drivers/audio/ihdad/src/main.rs b/drivers/audio/ihdad/src/main.rs
+index 217ee4d..c34c7e2 100755
+--- a/drivers/audio/ihdad/src/main.rs
++++ b/drivers/audio/ihdad/src/main.rs
+@@ -69,8 +69,12 @@ fn daemon(daemon: daemon::Daemon, mut pcid_handle: PciFunctionHandle) -> ! {
+         };
+         let mut readiness_based = ReadinessBased::new(Box::new(socket), 16);
+ 
+-        register_sync_scheme(readiness_based.socket(), "audiohw", &mut device)
+-            .expect("ihdad: failed to register audiohw scheme to namespace");
++        // One sound device has the name; a second controller that could also play says so and
++        // ends, where it used to abort.
++        if let Err(err) = register_sync_scheme(readiness_based.socket(), "audiohw", &mut device) {
++            log::error!("the sound device's name (audiohw) is not to be had: {err}");
++            process::exit(1);
++        }
+         daemon.ready();
+ 
+         event_queue

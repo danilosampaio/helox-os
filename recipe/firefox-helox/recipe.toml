@@ -1,0 +1,71 @@
+# Firefox for Helox: Redox's recipe for it (recipes/wip/web/firefox of Redox's tree, as of 2026-12-09), with
+# one thing changed: an output for sound. Redox builds it with none (--disable-audio-backends). Here its
+# PulseAudio backend is built in, which looks up libpulse.so.0 when Firefox runs: Helox's own, that plays
+# through Redox's mixer (recipe/webdesk/libpulse-helox.c). The build takes about an hour at three jobs.
+#TODO compiled, need testing
+# mach: https://firefox-source-docs.mozilla.org/setup/linux_build.html
+# dependencies: https://packages.gentoo.org/packages/www-client/firefox/dependencies
+# feature flags: https://wiki.gentoo.org/wiki/Firefox#USE_flags
+[source]
+git = "https://github.com/willnode/firefox"
+branch = "redox-150"
+shallow_clone = true
+[build]
+template = "custom"
+compiler = "no-lto"
+dependencies = [
+    "libffi",
+    "freetype2",
+    "gtk3",
+    "pango",
+    "libxkbcommon",
+    "libice",
+    "mesa",
+    "nspr",
+# TODO: Should separate clang library and runtime 
+    "clang21",
+    # "nss-nspr",
+    # "startup-notification",
+    "zlib",
+    # "ffmpeg6",
+    "expat",
+    "libepoxy",
+    # "pipewire",
+]
+script = """
+DYNAMIC_INIT
+
+# The sound backend asks only whether PulseAudio's library is there to be built against; it looks the
+# library up by name when Firefox runs (libpulse.so.0, which the webdesk package brings).
+mkdir -p "${COOKBOOK_SYSROOT}/lib/pkgconfig"
+printf 'Name: libpulse\\nDescription: stands in for PulseAudio at build time\\nVersion: 16.1\\nLibs:\\nCflags:\\n' > "${COOKBOOK_SYSROOT}/lib/pkgconfig/libpulse.pc"
+cat ${COOKBOOK_RECIPE}/mozconfig > mozconfig
+sed -i "s|COOKBOOK_BUILD|${COOKBOOK_BUILD}|g" mozconfig
+sed -i "s|TARGET_CC|${CC}|g" mozconfig
+sed -i "s|TARGET_CXX|${CXX}|g" mozconfig
+sed -i "s|TARGET|${TARGET}|g" mozconfig
+# Three compilers at a time at most: ten of them took all 26 GB of the machine this was first built on.
+jobs="${COOKBOOK_MAKE_JOBS}"
+[ "$jobs" -le 3 ] || jobs=3
+sed -i "s|NPROC|${jobs}|g" mozconfig
+export MOZCONFIG="${COOKBOOK_BUILD}/mozconfig"
+export PYTHONDONTWRITEBYTECODE=1
+unset CC_WRAPPER
+if [[ -z "$CI" ]]; then export MACH_NO_TERMINAL_FOOTER=1; fi;
+
+# clang-sys specifics
+PREFIX_INCLUDE="$COOKBOOK_HOST_SYSROOT/$TARGET/include"
+export CLANGFLAGS="-I $PREFIX_INCLUDE/c++/13.2.0 -I $PREFIX_INCLUDE/c++/13.2.0/$TARGET -I $PREFIX_INCLUDE/c++/13.2.0/backward"
+export CLANGFLAGS="$CLANGFLAGS -I $PREFIX_INCLUDE -I $COOKBOOK_SYSROOT/lib/clang/21/include -D__redox__"
+export BINDGEN_EXTRA_CLANG_ARGS_x86_64_unknown_redox="-target x86_64-unknown-redox -nostdinc $CLANGFLAGS"
+export LLVM_CONFIG_PATH="$COOKBOOK_TOOLCHAIN/bin/llvm-config"
+
+# Don't poison the stage1 compiler (host -> host)
+unset AR AS CC CXX LD NM OBJCOPY OBJDUMP RANLIB READELF RUSTFLAGS STRIP
+
+(cd ${COOKBOOK_SOURCE} && ./mach build -v)
+(cd ${COOKBOOK_SOURCE} && ./mach package)
+mkdir -p ${COOKBOOK_STAGE}/usr/lib/firefox ${COOKBOOK_STAGE}/usr/bin
+rsync -a ./dist/firefox/ ${COOKBOOK_STAGE}/usr/lib/firefox/
+ln -s ../lib/firefox/firefox ${COOKBOOK_STAGE}/usr/bin/firefox
+"""

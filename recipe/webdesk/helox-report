@@ -11,6 +11,17 @@ report() {
     uname -a
     echo "processors: $(grep -c '^cpu[0-9]' /scheme/sys/stat 2>/dev/null)"
     free
+    # What the boot loader says its copy of a live image took (our change to it): the seconds by the
+    # firmware's clock, how many times it painted its picture, and the part of the time that went into that.
+    boot=""
+    while IFS='=' read -r name value; do
+        case "$name" in
+            BOOT_COPY_SECONDS) boot+="the copy of the live image took $value s; " ;;
+            BOOT_PAINT_FRAMES) boot+="the picture was painted $value times, " ;;
+            BOOT_PAINT_PERCENT) boot+="which took $value% of that time" ;;
+        esac
+    done < /scheme/sys/env
+    [ -n "$boot" ] && echo "boot loader: $boot"
 
     echo "-- network"
     router=""

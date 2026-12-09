@@ -242,12 +242,33 @@ What the machine needs: UEFI firmware with Secure Boot off (`mokutil --sb-state`
 4 GB of memory or more (2.5 GB for the image, 1.5 GB for a session), and a stick of 8 GB or more, **whose
 contents are lost**.
 
+**Without the repository**, on Linux, one line does it all with the image of the latest release: it
+downloads the image (about 540 MB), checks it, lists the USB disks it fits on, writes only after the
+disk's name is typed, and reads the stick back to compare:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/danilosampaio/helox-os/main/make-stick.sh | bash
+```
+
+(That line works once this repository is public and has a release: until then, `./make-stick.sh` in a
+copy of the repository, as below. A release carries two files, made from a built image with
+`zstd -T0 -19 redox-live.iso -o helox-live.iso.zst` and `sha256sum helox-live.iso.zst >
+helox-live.iso.zst.sha256`; the script asks for them under those names.)
+
+**With the repository**, step by step:
+
 1. **Build the image.** It is `redox/build/x86_64/my-webdesk/redox-live.iso`, 3.9 GB, of which 1.1 GB is
    the partition for the session's record.
 
    ```bash
    ./build-image.sh live
    ```
+
+   Steps 2 to 4 are what `./make-stick.sh` does by itself: it lists the USB disks the image fits on,
+   shows what is on the one chosen, writes only after the disk's name is typed, reads the stick back to
+   compare, and says how to start from it (`--dry-run` shows the commands and runs none; an image may be
+   named, a file or an address to download; with none it takes the newest under `images/`, else the one
+   just built). By hand:
 
 2. **Find the stick.** Plug it in and list the disks, one line each. The stick is the one with `usb` under
    TRAN and `1` under RM, of the size you expect; its name is in the first column (`sda`, `sdb`, ...). Be
@@ -616,6 +637,9 @@ and Firefox, which has a section of its own below.
   from Helox's colours into `theme/cosmic/`, which the image has as `/usr/share/cosmic`. To change a
   colour: edit `theme/cosmic-theme-gen/src/main.rs`, then
   `cargo +nightly build --release && ./target/release/cosmic-theme-gen ..` in that folder.
+  The same folder holds one setting of the terminal that is not a colour, written by hand: its ground is
+  see-through (`com.system76.CosmicTerm/v1/opacity`, 75 of 100), so the backdrop shows behind what is
+  typed; its header stays solid.
 
 - **Tabs and key combinations.** Orbital, changed, lists the windows (`/scheme/orbital/windows`: a line
   for each, and it takes `focus N`, `hide N`, `close N`; `recipe/orbital/3-window-list.patch`). The window
@@ -648,7 +672,8 @@ first line, tried 2026-12-04 with every package up to date). What it took to mak
   small Wayland server to put in between (`smallvil`, an example of the Smithay library, drawing with
   OpenGL through winit), which as packaged serves no program at all. Helox has its own, `wayland/`
   (`webdesk-wayland COMMAND`): the same library without winit or OpenGL. It opens one Orbital window,
-  starts the program with that window as its whole screen, copies what the program draws into the window
+  starts the program with that window as the place for its windows (the screen it names to the program
+  is the real one, see "Its screen" below), copies what the program draws into the window
   with the processor (the program hands over plain memory), and hands on the window's keys, mouse and
   wheel. The program's main window always fills the Orbital window and is told so, and told that someone
   else draws its title bar: what the person sees is an Orbital window like any other, with Helox's title
@@ -656,7 +681,7 @@ first line, tried 2026-12-04 with every package up to date). What it took to mak
   the window asks the program to close (so it can ask about what is unsaved); a second press does not
   wait. Keys go by the layout chosen in Settings (the session passes its name on, `XKB_DEFAULT_LAYOUT`).
   `WEBDESK_WAYLAND_LOG=1` makes it print what Orbital tells it.
-- **The C library.** Ten patches to Redox's (`recipe/relibc/`, the table below): one is Redox's own fix,
+- **The C library.** Twelve patches to Redox's (`recipe/relibc/`, the table below): one is Redox's own fix,
   newer than the library the packages are built with; the others are ours. Without the first four
   Firefox does not get to a window. Without the fifth and sixth it does, slowly and at a price: four to
   eight of its threads span for ever at full speed, and the page took 70 to 90 seconds to show in a VM
@@ -682,6 +707,52 @@ first line, tried 2026-12-04 with every package up to date). What it took to mak
   refused lock was reported with a number SQLite does not know as "locked", so it said the disk had
   failed (`relibc/9a-lock-refused-errno.patch`). `vmtest/fslocks.c` shows the three, and says "ok" on
   Linux.
+- **Its time zone.** A browser whose time zone is called "UTC" is taken for a machine by YouTube: the
+  video plays for half a minute and then the player says "Something went wrong" (its error
+  `ump.spsrejectfailure`: the server stops sending, because its check of the browser, BotGuard, did not
+  pass). Fedora's own Firefox does the same when started with `TZ=UTC`, and plays under any other zone,
+  London's included, whose time is the same. Redox gives programs no zone, so Firefox said UTC. The
+  session now tells Firefox, and the other programs that are not pages, the zone chosen in Settings
+  (`TZ`, in `recipe/webdesk/websession`), which needed the C library mended first: it ended any program
+  told a zone that has numbers for a name, as "-03", which is every zone of Brazil
+  (`relibc/9b-zone-without-letters.patch`). Found by making Fedora's Firefox like this one a setting at
+  a time until it failed too; shown on the way not to matter: WebAssembly and the JavaScript compilers
+  (missing here), a sound output, WebRTC, the list of media devices, software drawing, few fonts,
+  HTTP/3, the cookies, and `Math.pow` (the C library's `pow`, which here rounds the last digit
+  otherwise than Linux's).
+- **Its screen.** The Wayland server told Firefox that the screen was as large as its window, 1920x1047
+  on a 1920x1080 monitor, and Firefox tells pages. YouTube holds a screen no monitor has against the
+  browser: not enough to refuse it, but with it one more small thing did (a cold start, a busy machine),
+  and the video stopped after half a minute as above, about two times in three in a VM. The server now
+  announces the whole screen (`wayland/src/state.rs`), and windows are still made as large as the Orbital
+  window. How it was found, for the next time: YouTube's answer to the browser check carries its
+  verdict in the open, as the length of the "integrity token" (the answer to `api/jnn/v1/GenerateIT`, or
+  to `youtubei/v1/att/log`, whichever the page uses): 80 characters for a browser it has nothing
+  against, 84 with one thing against it (plays), 88 refused (UTC gives that by itself, and so does a
+  Firefox 150 that says it has no mouse), 92 seen once. A Firefox Nightly 150 on Linux can be made to
+  record those answers (a `firefox.cfg` with `general.config.sandbox_enabled` false; release builds
+  refuse that) and then be given Helox's traits in groups: of some thirty, alone or together, only the
+  odd screen size counted, and only on a connection over TCP and IPv4 (with HTTP/3 or IPv6, which Helox
+  has not, it did not). Many new sessions at once from one IPv4 address are held against each other
+  too, which is a trap for such tests: two at a time, not six. With the screen right, the video played
+  8 times of 8 in a VM (two starts of the system, the first Firefox and three more each). What is
+  left: the first Firefox after a start of the system still gets one mark more often than not (84,
+  which plays; once 88, which played too), and a restarted one none; in 190 things a page can ask, the
+  two differ only in speed.
+- **Its sound.** Redox builds Firefox with no output for sound at all (`--disable-audio-backends`; the
+  `libpulse.so.0` that package looks for when it runs is only asked its version). Helox builds Firefox
+  itself, from Redox's recipe with that one option changed to `--enable-audio-backends=pulseaudio`
+  (`recipe/firefox-helox/`: about an hour at three jobs, which is the most it is given: ten took all
+  26 GB of memory; `build-image.sh` copies the recipe only when it differs, so the build is kept). That
+  backend looks up PulseAudio's client library by name when Firefox runs, and Helox has one of its own
+  under that name: `recipe/webdesk/libpulse-helox.c`, the 78 functions the backend asks for, played
+  through Redox's mixer (`/scheme/audio`, 44100 Hz; Firefox hands over 48000 Hz, brought to it by a line
+  between neighbouring samples), installed as `/usr/lib/libpulse.so.0`. Firefox is told to play from the
+  page's process (`media.cubeb.sandbox` off). In a VM with a sound card a YouTube video played with its
+  sound from the first Firefox after a start of the system: 106 s of sound in the VM's recorded output
+  without a gap of 20 ms, and the video 100 s on after 100 s. `HELOX_PULSE_LOG=1` (or a path) in
+  Firefox's environment makes the library say what it does. The mixer's volume, which the strip's
+  control sets, is Firefox's too.
 - **Two things its package leaves out**, which the desktop's package adds: `/usr/lib/firefox/dummy`, the
   name under which the port starts its own helper processes (a link to `firefox`), and Helox's settings
   (`recipe/webdesk/firefox-helox.js`, installed where Firefox reads its packager's): few processes, no
@@ -757,18 +828,21 @@ screen keeps the place it had.
 
 Nothing is asked, and the only text is the boot loader's first lines, there for the moment it takes to
 find the system. The screen is drawn in three places, each taking over from the one before, and tells
-how far the start has come by the backdrop's moon, which sits where the backdrop has it:
+how far the start has come by the backdrop's moon, which sits where the backdrop has it and comes
+out of an eclipse as the start goes on:
 
 - the boot loader, which also no longer stops at its list of resolutions when the screen says its own. It
-  draws the dark ground, the dock's mesh of light along the bottom and the moon as a thin crescent before
-  it reads anything long; from a stick, where it copies the whole system to memory, the mesh moves and
-  the moon grows as the copy goes, to nearly full (`recipe/bootloader/quiet-boot.patch`);
+  draws the dark ground, the dock's mesh of light along the bottom and the moon in a total eclipse (dim
+  and red) before it reads anything long; from a stick, where it copies the whole system to memory, the
+  mesh moves and the Earth's shadow leaves the moon as the copy goes, nearly all the way
+  (`recipe/bootloader/quiet-boot.patch`);
 - the kernel, which draws nothing and no longer writes its log across the picture
   (`recipe/kernel/quiet-screen.patch`);
 - Redox's boot log program, `fbbootlogd`, in the place of the log, which still goes to the serial console:
-  the same mesh, moving, and the moon filled the rest of the way (`recipe/base/fbbootlogd-splash.patch`);
+  the same mesh, moving, and the moon brought the rest of the way out of the shadow
+  (`recipe/base/fbbootlogd-splash.patch`);
 - `webdesk-splash`, a window that stays at the back for as long as the system is up, so that the moments
-  with no page on screen show the backdrop's picture, whose moon is the full one. The desktop's window is see-through until its page has painted.
+  with no page on screen show the backdrop's picture, whose moon is the clear one. The desktop's window is see-through until its page has painted.
 
 In the VM the sign-in screen is there about five and a half seconds after power-on
 (`stage3-boot-frames-on-redox.png`, one frame every half second).
@@ -837,8 +911,8 @@ patches are applied in the order of their names, which is why some begin with a 
 | `rev` in each folder | The revision of Redox's repository the patches are made for: the one the prebuilt package came from |
 | `bootloader/boot-entry.patch` | The boot loader, when it finds a Helox installed on a disk of the machine with no boot entry for it, adds one to the firmware (see "Install Helox beside another system") |
 | `pkgutils/hold-and-retry.patch` | `pkg` leaves alone the packages named in `/etc/pkg/hold`, and asks again when a name is not resolved at the first try |
-| `bootloader/quiet-boot.patch` | The boot loader takes the screen's own resolution without showing its list, and paints the boot picture: the dark ground, the dock's mesh of light along the bottom, and the backdrop's moon where the backdrop has it, a thin crescent that grows as a live image is copied to memory |
-| `fbbootlogd-splash.patch` | The boot log program shows a picture instead of the log: the desktop's dark ground and, along the bottom where the dock will be, the dock's mesh of light, moving (the drawing of `shell/src/fabric.ts` again, in Rust, fifteen frames a second for the first minute and a half), and the backdrop's moon, which it fills from where the boot loader left it to the full one in six seconds; the desktop's picture, which comes next, has the same moon in the same place |
+| `bootloader/quiet-boot.patch` | The boot loader takes the screen's own resolution without showing its list, and paints the boot picture: the dark ground, the dock's mesh of light along the bottom, and the backdrop's moon where the backdrop has it, in a total eclipse that ends as a live image is copied to memory. Painting is kept to a twentieth of the time and writes only what changed since the last frame, because the screen's memory is slow to write before the system is up (on the Beelink the copy took five minutes while every frame was written whole, ten times a second). What the copy took and how much of it was painting is handed to the kernel (`BOOT_COPY_SECONDS`, `BOOT_PAINT_FRAMES`, `BOOT_PAINT_PERCENT`), and the system's report says it |
+| `fbbootlogd-splash.patch` | The boot log program shows a picture instead of the log: the desktop's dark ground and, along the bottom where the dock will be, the dock's mesh of light, moving (the drawing of `shell/src/fabric.ts` again, in Rust, fifteen frames a second for the first minute and a half), and the backdrop's moon, which it brings out of the eclipse from where the boot loader left it, in six seconds; the desktop's picture, which comes next, has the same moon in the same place |
 | `procmgr-eintr.patch` | The process manager waits again when a signal interrupts it, instead of dying |
 | `netstack-tcp-timing.patch` | The network stack's clock runs, and TCP sends small pieces at once (see above) |
 | `netstack-two-adapters.patch` | The network stack takes every adapter (cable ones as `eth0`..., wireless ones as `wlan0`...) instead of the first only, with its files for `eth0` and `wlan0`, and starts with none at all, for the machine's own addresses (see above) |
@@ -872,7 +946,8 @@ patches are applied in the order of their names, which is why some begin with a 
 | `kernel/reset-without-8042.patch` | Restarting works on a machine without a PS/2 controller. The kernel asked that controller for the reset first, waiting with no limit for it to be ready; where there is none the wait never ended, and where the firmware plays one the request may hang. It now writes first to the reset register the firmware names in its ACPI tables (the FADT's, when that is a port), then to the chipset's port 0xCF9 (a warm reset, then a cold one), then asks the keyboard controller, with a limit to the wait, before the triple fault that was already the last resort. The kernel's log says which way was taken (`Reset with ACPI: 0xF to port 0xCF9` in QEMU) |
 | `acpid-aml-of-ours.patch`, `acpi/aml-string-not-utf8.patch` | acpid no longer ends at start on a machine whose ACPI tables hold a string that is not UTF-8 (the Beelink with a Ryzen AI 9 HX 370 has one): the interpreter of those tables, Redox's copy of the `acpi` crate, unwrapped the conversion, and without acpid the machine cannot be switched off. The crate is not part of base's source: `build-image.sh` puts a copy of it, at the commit base's lock file names and with the second patch, beside the source as `helox-acpi`, and the first patch has base build with that copy. Tried with a table made for it (`-acpitable` in QEMU): the panic before, none after |
 | `acpid-shutdown-sleep-type.patch` | Shutting down turns a real machine off. The ACPI driver put the sleep type of `\_S5` into the lowest bits of the PM1 control register instead of bits 10 to 12, and wrote over the rest of the register. QEMU's type for power-off is 0, so there it made no difference; on a real machine the type is not 0, the write asked for nothing, and the system stood on the boot picture for ever. The type now goes where it belongs, to both control blocks when the machine has two, first alone and then with the enable bit, and the other bits are kept as the firmware left them. A VM cannot show the difference (its type is 0): only a real machine does |
-| `ihdad-output-pin.patch` | The sound driver (HD Audio) picks an output that exists. It took the first pin whose configuration names a speaker, headphones or a line out; codecs mark every pin the board does not use as a speaker that is not connected (Realtek's `0x411111f0`), and on the Beelink (ALC897) that was pin `0x12`, which leads nowhere: "failed to find path to DAC 0:12", no driver, and with it no sound service. Now a pin counts only when the board connects it and it can drive a signal; headphones win when plugged in, then the machine's own speaker (which has no jack to ask), then a line out; the way from the pin to a converter is searched through every connection, not only the one selected at power-on; the audio function group is switched on first, and the external amplifier control (EAPD) is set on every pin that has one, as the speaker's amplifier is often wired to another pin's. The pin and path chosen are said in the log |
+| `ihdad-output-pin.patch` | The sound driver (HD Audio) picks an output that exists. It took the first pin whose configuration names a speaker, headphones or a line out; codecs mark every pin the board does not use as a speaker that is not connected (Realtek's `0x411111f0`), and on the Beelink (ALC897) that was pin `0x12`, which leads nowhere: "failed to find path to DAC 0:12", no driver, and with it no sound service. Now a pin counts only when the board connects it and it can drive a signal; headphones win when plugged in, then the machine's own speaker (which has no jack to ask), then a line out; the way from the pin to a converter is searched through every connection, not only the one selected at power-on; the audio function group is switched on first, and the external amplifier control (EAPD) is set on every pin that has one, as the speaker's amplifier is often wired to another pin's. The pin and path chosen are said in the log. Only a speaker, headphones or a line out are taken: a graphics card's sound controller (the sound that goes with the picture, HDMI or DisplayPort) is a controller of its own that comes first, and took the one sound device's name from the machine's speaker |
+| `rtcd-clock-not-ahead.patch` | The clock is not ahead. The program that reads the machine's clock at the start handed the kernel that time as the time the kernel started, though the kernel had by its own count been running for a while: a few seconds on a real machine, and in a virtual one since the machine was switched on, so that the clock was ahead by as long as the boot loader had taken (eleven seconds, and forty-five before the boot loader was made quick) |
 | `ptyd-foreground-signal.patch` | Ctrl+C, Ctrl+\\ and Ctrl+Z in a terminal reach the command in the foreground. When a session leader makes a pseudo-terminal its controlling terminal (COSMIC Term's shell does), the daemon keeps a handle that stands for the leader's own group and sent those signals there, ahead of the group a shell names with `tcsetpgrp`; a shell with job control runs each command in a group of its own, so the command never got them. The named group now comes first. The desktop's own terminal never met this because it left that call out |
 | `usbscsid-real-sticks.patch` | USB sticks work as disks. Redox ships its USB storage driver switched off ("causes XHCI errors"): started by the controller's driver it died at once, waiting for init to hear that it was ready; at start-up it asked the stick for mode pages and read with 16-byte commands, which many sticks lack; it aborted on any stall. Now it is an ordinary program, asks only what every stick answers (INQUIRY of 36 bytes, TEST UNIT READY until ready, READ CAPACITY), reads and writes with the 10-byte commands, at most one page per command (the controller's driver hands data over as one piece, which must not cross a 64 KiB line), fetches the sense data after a refusal and tries again, and recovers from a stall instead of aborting. What `helox-logs` writes the session's log through. Seen on QEMU's stick and, with `xhcid-usb-transfer-size.patch`, on a real stick on a real AMD controller handed to a VM |
 | `xhcid-usb-input.patch` | The USB controller driver no longer loses an event that arrives before its reader is ready, nor trusts a wake-up that a fork can lose: USB keyboards and pointers keep working |
@@ -895,6 +970,8 @@ patches are applied in the order of their names, which is why some begin with a 
 | `relibc/8-name-lookup.patch` | Names are looked up at the name server the network gave. The DHCP client leaves that server with the network stack (`/scheme/netcfg/resolv/nameserver`), and the C library read `/etc/net/dns` instead, a file nothing writes: every lookup went to the public server the image is made with. The question is now also asked up to three times in the seven seconds it used to wait for one answer, only an answer to that question is taken, and the socket is closed (each lookup left one open, in the program and in the network stack, for as long as the program ran). `dnstest.c`: 48 names from one thread, 15 to 30 unanswered before on this network; none after. Only root reads that scheme: for everyone else the server comes from `/etc/net/dns`, which `base/dhcpd-name-server-file.patch` has the DHCP client write |
 | `relibc/9-first-weak-definition.patch` | Of several weak definitions of a symbol the dynamic linker takes the first, as it does of global ones; it took the last. The prebuilt `nspr` package's three libraries each carry a whole copy of the C library (5.5 MB each), and `regcomp`, `regexec` and `regfree`, weak in the C library, were theirs for every program that loads them: Mesa reads its configuration with them when OpenGL starts, and the copy's `regfree` gave to its own, never used, heap what the real one had allocated. Firefox opening YouTube in a VM with one processor: 8 falls in 8 before, 4 in 8 with this alone, none in 16 with the second patch's correction too |
 | `relibc/9a-lock-refused-errno.patch` | A lock that another program holds is refused with `EAGAIN`, as POSIX has it; the file system's `EWOULDBLOCK` is another number on Redox, and SQLite, which knows the two POSIX names, took it for an input/output error |
+| `relibc/9b-zone-without-letters.patch` | A program told a time zone whose time has no letters for a name does not end. The time zone database calls the time of many zones by its numbers ("-03" for all of Brazil); the library asked for the letters and stopped the program when there were none ("Wrong timezone"), in `tzset`, which nearly every program calls. It now uses the numbers, as the database writes them. Without this no program could be given a Brazilian zone through `TZ` |
+| `relibc/9c-time-difference-borrow.patch` | A wait with a time limit ends when the limit is up. The library takes one time from another with a wrong sign where a second has to be borrowed (`timespec::subtract`), so a limit given by the wall clock that lay past the turn of a second came out up to two seconds too long: `pthread_cond_timedwait` on a condition variable of the usual kind, `pthread_mutex_timedlock`, `sem_timedwait`, the timed read-write locks and what a timer has left. A thread that looks at its work every 4 ms waited 2 s about once a second. `vmtest/timedwait.c` shows it (longest round 1998 ms before, 12 ms after) |
 
 `build-image.sh` pins each package to its `rev`, applies every `*.patch` of its folder in the order of
 their names, and throws the fetched source away when either changes. A new folder with a `rev` file is
@@ -1043,21 +1120,15 @@ curl -O https://static.redox-os.org/pkg/x86_64-unknown-redox/firefox.toml && mv 
   nothing could start a process. `recipe/base/procmgr-eintr.patch` makes it wait again. The panic could not
   be provoked on purpose afterwards, with or without the patch, so the patch is backed by reading the code
   and not by a test; it does not cure the hangs above.
-- No sound in Firefox: its engine was built without an output for sound (`--disable-audio-backends`), and
-  has no plug-in for Redox's sound service; a page's video plays silent. The system itself plays sound:
-  in a VM with a sound card (`-device ich9-intel-hda -device hda-output`) the note the strip's volume
-  control plays is in the VM's recorded output, at the loudness chosen. On the Beelink the sound driver
-  did not start until `recipe/base/ihdad-output-pin.patch`; whether its speaker is heard with it is not
-  yet known. Without a sound card the sound service aborts at start, which is the `audiod` fault in the
-  boot log, and the strip has no volume button.
-- YouTube stops a video after about half a minute ("Something went wrong", the player's error
-  `ump.spsrejectfailure`): its server refuses to go on because the check it makes of the browser
-  (BotGuard, which yields the "proof of origin" token sent with each request for video) does not pass
-  in this Firefox. The check runs, and tokens are made; the server does not take them. Shown not to be
-  the cause, each by a run of Fedora's Firefox without it or by a probe here: WebAssembly (missing here),
-  the JavaScript compilers (missing here), a sound output, WebRTC, the list of media devices, Helox's
-  settings, reaching Google's servers, and what the server sees of the connection (TLS, HTTP/2 and the
-  request's headers are a Firefox's). What the check measures is not public; not found.
+- Sound on the Beelink is not yet confirmed. In a VM with a sound card (`-device ich9-intel-hda -device
+  hda-output`) the system plays: the note of the strip's volume control and Firefox's sound are in the
+  VM's recorded output. On the Beelink the sound driver did not start until
+  `recipe/base/ihdad-output-pin.patch`; by its log it then chose the machine's speaker by the same path
+  Linux uses (pin 0x15, mixer 0x0d, converter 0x03) and lost only the device's name to the graphics
+  card's sound controller, which the patch as it is now no longer lets happen; whether the speaker is
+  heard is not yet known. Without a sound card the sound service aborts at start, which is the `audiod`
+  fault in the boot log, and the strip has no volume button; Firefox then plays a video at its speed,
+  silent.
 - The memory the System monitor shows for each process is what Redox says it has set aside, which for the
   engine's processes is more than the machine has.
 - Installing has only been done in a VM (see "Install Helox beside another system"): not on a real

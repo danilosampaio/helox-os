@@ -33,6 +33,14 @@ mkdir -p "$recipes/webdesk-wayland/source"
 cp "$here/recipe/webdesk-wayland/recipe.toml" "$recipes/webdesk-wayland/"
 cp -r "$here/wayland/Cargo.toml" "$here/wayland/Cargo.lock" "$here/wayland/src" "$recipes/webdesk-wayland/source/"
 
+# Firefox, built here for its sound: Redox's recipe with one option changed (recipe/firefox-helox). It takes
+# an hour to build, so its two files are copied only when they differ, and what was built from them stays.
+mkdir -p "$recipes/firefox-helox"
+for file in recipe.toml mozconfig; do
+    cmp -s "$here/recipe/firefox-helox/$file" "$recipes/firefox-helox/$file" \
+        || cp "$here/recipe/firefox-helox/$file" "$recipes/firefox-helox/$file"
+done
+
 # The installer, likewise.
 rm -rf "$recipes/helox-install"
 mkdir -p "$recipes/helox-install/source"
@@ -139,7 +147,8 @@ def dependencies(name, with_build_only):
     return found + (build.get("dev-dependencies") or []) if with_build_only else found
 
 def tree(with_build_only):
-    seen, todo = set(), ["webkitgtk3", "libxkbcommon"] + [name for folder in changed for name in dependencies(folder.name, with_build_only)]
+    # Firefox is built here too (recipe/firefox-helox), against prebuilt packages like the rest.
+    seen, todo = set(), ["webkitgtk3", "libxkbcommon"] + dependencies("firefox-helox", with_build_only) + [name for folder in changed for name in dependencies(folder.name, with_build_only)]
     while todo:
         name = todo.pop().removeprefix("host:").removeprefix("target:")
         if name in seen:

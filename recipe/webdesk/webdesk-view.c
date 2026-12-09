@@ -516,6 +516,10 @@ int main(int argc, char **argv) {
        terminal, the text editor) are windows of their own, over it. Our change to GTK's Orbital back end
        makes this hint a window that Orbital keeps at the back. */
     gtk_window_set_type_hint(GTK_WINDOW(window), GDK_WINDOW_TYPE_HINT_DESKTOP);
+    /* And it says itself that it wants no title bar: GTK tells the window system what decorations a
+       window wants right after making it, "all of them" unless told otherwise, and Orbital then drew a
+       bar named "Web desktop" across the top for the half second until the window covered the screen. */
+    gtk_window_set_decorated(GTK_WINDOW(window), FALSE);
     GdkMonitor *monitor = gdk_display_get_monitor(gdk_display_get_default(), 0);
     GdkRectangle screen;
     gdk_monitor_get_geometry(monitor, &screen);
