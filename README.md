@@ -242,7 +242,7 @@ What the machine needs: UEFI firmware with Secure Boot off (`mokutil --sb-state`
 4 GB of memory or more (2.5 GB for the image, 1.5 GB for a session), and a stick of 8 GB or more, **whose
 contents are lost**.
 
-**Without the repository**, on Linux, one line does it all with the image of the latest release: it
+**Without the repository**, on Linux, one line does it all with the published image: it
 downloads the image (about 540 MB), checks it, lists the USB disks it fits on, writes only after the
 disk's name is typed, and reads the stick back to compare:
 
@@ -250,10 +250,11 @@ disk's name is typed, and reads the stick back to compare:
 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/danilosampaio/helox-os/main/make-stick.sh | bash
 ```
 
-(That line works once this repository is public and has a release: until then, `./make-stick.sh` in a
-copy of the repository, as below. A release carries two files, made from a built image with
-`zstd -T0 -19 redox-live.iso -o helox-live.iso.zst` and `sha256sum helox-live.iso.zst >
-helox-live.iso.zst.sha256`; the script asks for them under those names.)
+(That line works once this repository is public and has a release tagged `live`: until then,
+`./make-stick.sh` in a copy of the repository, as below. That release carries two files, replaced when a
+new image is published, made from a built image with `zstd -T0 -19 redox-live.iso -o helox-live.iso.zst`
+and `sha256sum helox-live.iso.zst > helox-live.iso.zst.sha256`; the script asks for them under those
+names, at that tag and not at "the latest release", which may be one of the `packages-DAY` releases.)
 
 **With the repository**, step by step:
 
@@ -1120,15 +1121,11 @@ curl -O https://static.redox-os.org/pkg/x86_64-unknown-redox/firefox.toml && mv 
   nothing could start a process. `recipe/base/procmgr-eintr.patch` makes it wait again. The panic could not
   be provoked on purpose afterwards, with or without the patch, so the patch is backed by reading the code
   and not by a test; it does not cure the hangs above.
-- Sound on the Beelink is not yet confirmed. In a VM with a sound card (`-device ich9-intel-hda -device
-  hda-output`) the system plays: the note of the strip's volume control and Firefox's sound are in the
-  VM's recorded output. On the Beelink the sound driver did not start until
-  `recipe/base/ihdad-output-pin.patch`; by its log it then chose the machine's speaker by the same path
-  Linux uses (pin 0x15, mixer 0x0d, converter 0x03) and lost only the device's name to the graphics
-  card's sound controller, which the patch as it is now no longer lets happen; whether the speaker is
-  heard is not yet known. Without a sound card the sound service aborts at start, which is the `audiod`
-  fault in the boot log, and the strip has no volume button; Firefox then plays a video at its speed,
-  silent.
+- Sound works on the Beelink (2026-12-09): the driver takes the machine's speaker by the path Linux
+  uses (pin 0x15, mixer 0x0d, converter 0x03), the strip has its volume button, and a YouTube video
+  played with its sound in Firefox. Without a sound card the sound service aborts at start, which is the
+  `audiod` fault in the boot log of a VM that has none, and the strip has no volume button; Firefox then
+  plays a video at its speed, silent.
 - The memory the System monitor shows for each process is what Redox says it has set aside, which for the
   engine's processes is more than the machine has.
 - Installing has only been done in a VM (see "Install Helox beside another system"): not on a real

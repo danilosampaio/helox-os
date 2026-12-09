@@ -7,7 +7,7 @@
 # IMAGE is a live image (redox-live.iso, images/helox-live-*.iso), or the address of one (http..., which
 # is downloaded; a file beside it with .sha256 added to its name is checked against, and an image whose
 # name ends in .zst is unpacked). Without it: beside a copy of the repository, the newest image under
-# images/, else the one the last build left; anywhere else, the image of Helox's latest release.
+# images/, else the one the last build left; anywhere else, the image published on GitHub.
 # --dry-run shows the commands that would erase and write, and runs none of them.
 #
 # It asks its questions on the terminal even when its own text comes down a pipe, which is how it is run
@@ -16,8 +16,9 @@
 #   curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/danilosampaio/helox-os/main/make-stick.sh | bash
 set -euo pipefail
 
-# The image of the latest release: redox-live.iso packed with zstd, and its SHA-256 beside it.
-release="https://github.com/danilosampaio/helox-os/releases/latest/download/helox-live.iso.zst"
+# The published image: redox-live.iso packed with zstd, and its SHA-256 beside it, in the release tagged
+# "live" (not "the latest release": the repository has others, for the prebuilt packages of each day).
+release="https://github.com/danilosampaio/helox-os/releases/download/live/helox-live.iso.zst"
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'make-stick: %s\n' "$*" >&2; exit 1; }
@@ -108,13 +109,28 @@ say "Image: $image ($(( size / 1000000 )) MB)"
 # ---- the stick: a whole disk on USB, large enough, and not the one this system runs from
 root_disk="$(lsblk -n -o PKNAME "$(findmnt -n -o SOURCE / 2> /dev/null)" 2> /dev/null | head -n 1 || true)"
 sticks=()
+small=()
 while read -r name bytes tran type; do
     [ "$type" = disk ] && [ "$tran" = usb ] || continue
     [ "$name" != "$root_disk" ] || continue
-    [ "$bytes" -ge "$size" ] || continue
-    sticks+=("$name")
+    [ "$bytes" -gt 0 ] || continue
+    if [ "$bytes" -ge "$size" ]; then sticks+=("$name"); else small+=("$name"); fi
 done < <(lsblk -d -n -b -o NAME,SIZE,TRAN,TYPE)
-[ "${#sticks[@]}" -gt 0 ] || fail "no USB stick of $(( size / 1000000000 + 1 )) GB or more is plugged in"
+if [ "${#sticks[@]}" = 0 ]; then
+    needed="$(( size / 1000000000 + 1 )) GB"
+    if [ "${#small[@]}" -gt 0 ]; then
+        say "The USB disks plugged in are too small for the image, which needs $needed:"
+        for name in "${small[@]}"; do
+            say "  /dev/$name  $(lsblk -d -n -o SIZE,MODEL "/dev/$name" | sed 's/  */ /g')"
+        done
+    else
+        say "No USB stick was found. The disks this system sees:"
+        lsblk -d -o NAME,SIZE,TRAN,MODEL | sed 's/^/  /'
+        say "A stick shows \"usb\" under TRAN. If yours is plugged in and not listed, try another port,"
+        say "wait a few seconds and run this again; a card reader without a card does not count."
+    fi
+    fail "nothing to write to: plug in a stick of $needed or more"
+fi
 
 say ""
 say "USB disks that the image fits on:"
@@ -138,7 +154,8 @@ say ""
 say "What is on /dev/$stick now, ALL OF WHICH WILL BE ERASED:"
 lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS "/dev/$stick" | sed 's/^/  /'
 if lsblk -n -o LABEL "/dev/$stick" | grep -q 'HELOX LOGS'; then
-    say "  (It is a Helox stick: the record of its last sessions goes too. ./read-stick-logs.py keeps a copy.)"
+    say "  (It is a Helox stick: the record of its last sessions goes too.)"
+    [ ! -f "${BASH_SOURCE[0]:-}" ] || say "  (./read-stick-logs.py keeps a copy of that record.)"
 fi
 typed="$(ask "Type the disk's name ($stick) to erase it and write Helox, anything else to stop:")"
 [ "$typed" = "$stick" ] || fail "stopped: nothing was written"
