@@ -33,6 +33,8 @@ report() {
     while IFS='=' read -r name value; do
         case "$name" in
             BOOT_COPY_SECONDS) boot+="the copy of the live image took $value s; " ;;
+            BOOT_COPY_READ_MIB) boot+="$value MiB read " ;;
+            BOOT_COPY_OF_MIB) boot+="of an image of $value MiB (the rest is free room, not read); " ;;
             BOOT_PAINT_FRAMES) boot+="the picture was painted $value times, " ;;
             BOOT_PAINT_PERCENT) boot+="which took $value% of that time" ;;
         esac

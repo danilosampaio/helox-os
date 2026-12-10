@@ -10,6 +10,7 @@ refused=0
 said=""
 cable=unknown
 out=0
+adapter=""
 
 # Takes an interface's address away, and its routes with it.
 give_up() {
@@ -42,7 +43,9 @@ while true; do
     # cannot tell (then nothing here changes: the cable keeps what it has).
     before="$cable"
     cable=unknown
-    adapter="$(ls /scheme 2>/dev/null | grep '^network\.' | grep -v '_iwlwifi$' | head -n 1)"
+    # The card is looked for until it is found, and not again: listing the schemes at every round
+    # made the keyboard's driver complain in the log every three seconds.
+    [ -n "$adapter" ] || adapter="$(ls /scheme 2>/dev/null | grep '^network\.' | grep -v '_iwlwifi$' | head -n 1)"
     [ -n "$adapter" ] && read -r cable < "/scheme/$adapter/link" 2>/dev/null
     [ -n "$cable" ] || cable=unknown
     read -r cabled < /scheme/netcfg/ifaces/eth0/addr/list 2>/dev/null

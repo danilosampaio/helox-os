@@ -1,0 +1,88 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -424,6 +424,9 @@
+     pub static SECONDS: AtomicU64 = AtomicU64::new(0);
+     pub static PAINTING: AtomicU64 = AtomicU64::new(0);
+     pub static FRAMES: AtomicU64 = AtomicU64::new(0);
++    /// How much of the image was read from the disk, and how large the image is, in mebibytes.
++    pub static READ_MIB: AtomicU64 = AtomicU64::new(0);
++    pub static OF_MIB: AtomicU64 = AtomicU64::new(0);
+ }
+ 
+ /// What a painter put on the screen last, so that the next time only what differs is written: most
+@@ -1094,16 +1097,47 @@
+ 
+         let live = unsafe { slice::from_raw_parts_mut(ptr, size as usize) };
+ 
++        // Helox: only the pieces of the image that hold something are read. The file system keeps
++        // the list of its free blocks, and about half of a live image is free room: on a stick
++        // that gives twenty megabytes a second, reading that emptiness was half of a start of two
++        // and a half minutes. A piece (a mebibyte) whose blocks are all free stays as the zeros
++        // the memory came with: a file system does not read a free block before it writes it.
++        let blocks = (size / redoxfs::BLOCK_SIZE) as usize;
++        let mut free: Vec<bool> = Vec::new();
++        free.resize(blocks, false);
++        for (level, starts) in fs.allocator().levels().iter().enumerate() {
++            for &start in starts {
++                for block in start..start.saturating_add(1u64 << level) {
++                    if let Some(is) = free.get_mut(block as usize) {
++                        *is = true;
++                    }
++                }
++            }
++        }
++        let piece_blocks = MIBI / redoxfs::BLOCK_SIZE as usize;
++        // A piece past the last whole block (there is none in an image of whole mebibytes) is read.
++        let holds = |piece: usize| {
++            let first = piece * piece_blocks;
++            let last = cmp::min(first + piece_blocks, blocks);
++            first >= last || free[first..last].iter().any(|is| !*is)
++        };
++        let to_read = (0..live.len().div_ceil(MIBI)).filter(|piece| holds(*piece)).count() as u64 * MIBI as u64;
++        let mut read = 0;
++
+         let mut i = 0;
+-        for chunk in live.chunks_mut(MIBI) {
++        for (piece, chunk) in live.chunks_mut(MIBI).enumerate() {
++            if !holds(piece) {
++                i += chunk.len() as u64;
++                continue;
++            }
+             let mut failed = true;
+             let mut num_attempts = 0;
+ 
+             while failed {
+-                told!("\rlive: {}/{} MiB", i / MIBI as u64, size / MIBI as u64);
++                told!("\rlive: {}/{} MiB", read / MIBI as u64, to_read / MIBI as u64);
+                 #[cfg(target_os = "uefi")]
+                 if let Some(mode) = &pictured {
+-                    bar(mode, Some((i, size)));
++                    bar(mode, Some((read, to_read)));
+                 }
+                 i += unsafe {
+                     let increment = fs
+@@ -1123,8 +1157,14 @@
+                     increment
+                 };
+             }
++            read += chunk.len() as u64;
++        }
++        told!("\rlive: {}/{} MiB\n", read / MIBI as u64, to_read / MIBI as u64);
++        #[cfg(target_os = "uefi")]
++        {
++            cost::READ_MIB.store(read / MIBI as u64, Ordering::Relaxed);
++            cost::OF_MIB.store(size / MIBI as u64, Ordering::Relaxed);
+         }
+-        told!("\rlive: {}/{} MiB\n", i / MIBI as u64, size / MIBI as u64);
+         #[cfg(target_os = "uefi")]
+         if let Some(mode) = &pictured {
+             bar(mode, None);
+@@ -1270,6 +1310,8 @@
+                     if cost::FRAMES.load(Ordering::Relaxed) > 0 {
+                         let took = cost::TOOK.load(Ordering::Relaxed).max(1);
+                         writeln!(w, "BOOT_COPY_SECONDS={}", cost::SECONDS.load(Ordering::Relaxed)).unwrap();
++                        writeln!(w, "BOOT_COPY_READ_MIB={}", cost::READ_MIB.load(Ordering::Relaxed)).unwrap();
++                        writeln!(w, "BOOT_COPY_OF_MIB={}", cost::OF_MIB.load(Ordering::Relaxed)).unwrap();
+                         writeln!(w, "BOOT_PAINT_FRAMES={}", cost::FRAMES.load(Ordering::Relaxed)).unwrap();
+                         writeln!(w, "BOOT_PAINT_PERCENT={}", cost::PAINTING.load(Ordering::Relaxed) / (took / 100).max(1)).unwrap();
+                     }
