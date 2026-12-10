@@ -161,6 +161,11 @@ html.walled body {
   animation-timing-function: steps(880);
   animation-direction: reverse;
 }
+/* Under a window that covers the desktop (see App.tsx) the rings stand still: nobody sees them turn. */
+.covered .hud-turn,
+.covered .hud-turn-back {
+  animation-play-state: paused;
+}
 /* The sign-in screen's things come in one after another over the backdrop, which is there before them
    (the picture behind everything shows it from the boot screen on). `backwards`: unseen while each waits
    its turn, and its own opacity again once it has come. */

@@ -8,7 +8,8 @@ import { t } from "./messages";
 import { useVeil } from "./veil";
 
 /** `apps`: the desktop's own, then, from `installedFrom` on, those that packages installed, behind a divider. */
-type Props = { apps: readonly App[]; installedFrom: number; running: ReadonlySet<App["id"]>; onLaunch: (app: App) => void };
+/** `covered`: a window lies over the whole desktop and lets nothing show through: nobody sees the dock. */
+type Props = { apps: readonly App[]; installedFrom: number; running: ReadonlySet<App["id"]>; onLaunch: (app: App) => void; covered?: boolean };
 
 /** The dock's icons are in colour inside the ring, which alone stays in the desktop's light: Microsoft's
  *  Fluent colour icons (MIT licence), in static/icons/fluent/, each app naming its own (or the one a
@@ -25,7 +26,7 @@ const PULL = 60;
  * The dock: the apps as discs of light that hover, still, over a digital fabric that moves under them, and
  * come forward under the pointer or the keyboard while the cloth sinks beneath them.
  */
-export function Dock({ apps, installedFrom, running, onLaunch }: Props) {
+export function Dock({ apps, installedFrom, running, onLaunch, covered = false }: Props) {
   const footer = useRef<HTMLElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const icons = useRef<(HTMLButtonElement | null)[]>([]);
@@ -56,12 +57,15 @@ export function Dock({ apps, installedFrom, running, onLaunch }: Props) {
     return () => removeEventListener("pointermove", onMove);
   }, []);
 
+  const began = useRef(performance.now());
   useEffect(() => {
     const ctx = canvas.current?.getContext("2d");
-    if (!footer.current || !canvas.current || !ctx) return;
+    // Under a window that covers the desktop the cloth is not drawn at all (see App.tsx): no frame is
+    // even asked for, and the drawing starts again where it was when the desktop is back in sight.
+    if (covered || !footer.current || !canvas.current || !ctx) return;
     const still = matchMedia("(prefers-reduced-motion: reduce)");
     const weights: number[] = [];
-    const start = performance.now();
+    const start = began.current;
     let frame = 0;
     let painted = 0;
     let busy = false;
@@ -107,7 +111,7 @@ export function Dock({ apps, installedFrom, running, onLaunch }: Props) {
     };
     frame = requestAnimationFrame(paint);
     return () => cancelAnimationFrame(frame);
-  }, []);
+  }, [covered]);
 
   return (
     <footer

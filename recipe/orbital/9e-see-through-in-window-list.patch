@@ -1,0 +1,36 @@
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -262,7 +262,9 @@
+     /// like kept in front): the one with the keyboard first, the others in the order they last had
+     /// it. A line each: its number, 1 if it has the keyboard, how it stands (0 in sight, 1 hidden, 2 in
+     /// sight and as large as it goes, 3 the same for a window that draws its own bar and buttons, so that
+-    /// a desktop does not show buttons for it a second time), and its title, with tabs between. Read from
++    /// a desktop does not show buttons for it a second time; 4 and 5 are 2 and 3 for a window that lets
++    /// what is behind it show through, so that a desktop under a window as large as the screen knows
++    /// whether anyone can see it and may stop drawing), and its title, with tabs between. Read from
+     /// `/scheme/orbital/windows` by a desktop that shows them in a panel.
+     pub fn window_list(&self) -> String {
+         let focused = self.order.focused();
+@@ -281,7 +283,7 @@
+                 if window.hidden {
+                     1
+                 } else if window.maximized() {
+-                    if window.has_own_bar() { 3 } else { 2 }
++                    (if window.has_own_bar() { 3 } else { 2 }) + if window.see_through() { 2 } else { 0 }
+                 } else {
+                     0
+                 },
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -240,6 +240,11 @@
+         self.borderless
+     }
+ 
++    /// Whether what is behind the window may show through it (the window asked for that).
++    pub fn see_through(&self) -> bool {
++        self.transparent
++    }
++
+     /// Where the button in that place begins, from the window's left edge.
+     fn btn_left(&self, place: u32) -> i32 {
+         ((6 + 18 * place) * self.scale) as i32

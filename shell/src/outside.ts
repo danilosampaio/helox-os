@@ -10,8 +10,9 @@ import { program } from "./program";
 import { broker } from "./system";
 
 /** `maximized`: as large as it goes, and then without a title bar of Orbital's (the strip has its buttons).
- *  `ownButtons`: it is, and draws a bar of its own with its own buttons (the COSMIC apps): the strip shows none. */
-export type OutsideWindow = { id: number; title: string; focused: boolean; hidden: boolean; maximized: boolean; ownButtons: boolean };
+ *  `ownButtons`: it is, and draws a bar of its own with its own buttons (the COSMIC apps): the strip shows none.
+ *  `seeThrough`: it is, and lets what is behind it show (the terminal): the desktop under it is still in sight. */
+export type OutsideWindow = { id: number; title: string; focused: boolean; hidden: boolean; maximized: boolean; ownButtons: boolean; seeThrough: boolean };
 /** A window opened for the page of one of the desktop's apps, by the number it was asked for under. */
 type Opened = { app: App; title: string };
 
@@ -40,15 +41,15 @@ const hooks = window as unknown as {
   __webdeskAppClosed: (id: number) => void;
 };
 
-// A line for each window: its number, whether it has the keyboard, how it stands (1 hidden, 2 as large as
-// it goes), its title.
+// A line for each window: its number, whether it has the keyboard, how it stands (1 hidden; 2 as large as
+// it goes, 3 the same with its own bar; 4 and 5 are 2 and 3 for a window one can see through), its title.
 hooks.__webdeskWindows = (lines) => {
   windows = lines
     .split("\n")
     .filter(Boolean)
     .map((line) => {
       const [id, focused, stands, ...title] = line.split("\t");
-      return { id: Number(id), focused: focused === "1", hidden: stands === "1", maximized: stands === "2" || stands === "3", ownButtons: stands === "3", title: title.join(" ") };
+      return { id: Number(id), focused: focused === "1", hidden: stands === "1", maximized: stands === "2" || stands === "3" || stands === "4" || stands === "5", ownButtons: stands === "3" || stands === "5", seeThrough: stands === "4" || stands === "5", title: title.join(" ") };
     })
     // The window program's own helpers have windows too, with no name: not a person's windows.
     .filter((win) => win.title !== "");

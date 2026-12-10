@@ -66,6 +66,16 @@ export function App() {
   // When each window last was the one in use, for Alt+Tab to bring up the one left alone the longest.
   const used = useRef({ at: new Map<string, number>(), tick: 0 });
   const outsideNow = useRef(outside);
+  // Nobody sees the desktop under a window as large as the screen that lets nothing show through (the
+  // browser; not the terminal, which one can see through). What moves on the desktop then stops: the
+  // dock's cloth, the turning rings, the gauges of the backdrop. Drawn without a graphics card, they took
+  // seven tenths of a processor for a picture no one could see. The top strip is always in sight and goes
+  // on; so does everything while the desktop shows something over the windows (the dock called up, a
+  // panel, the windows to choose among).
+  const covered = !veiled && outside.some((win) => win.maximized && !win.seeThrough && !win.hidden);
+  useEffect(() => void document.documentElement.classList.toggle("covered", covered), [covered]);
+  const backdrop = useRef({ reading, network });
+  if (!covered) backdrop.current = { reading, network };
   outsideNow.current = outside;
   const inUse = behind || !active ? outside.find((win) => win.focused && !win.hidden) : undefined;
   const inUseKey = inUse ? `o${inUse.id}` : !behind && active ? `p${active.id}` : undefined;
@@ -265,7 +275,7 @@ export function App() {
           if (event.target === event.currentTarget) lastInUse.current = undefined;
         }}
       >
-        <Backdrop reading={reading} network={network} />
+        <Backdrop reading={backdrop.current.reading} network={backdrop.current.network} />
         {inOpeningOrder.map((win) => (
           <Window key={win.id} win={win} zIndex={state.windows.indexOf(win) + 1} active={win === active} desktop={desktop} dispatch={act} onDragging={setDragging} />
         ))}
@@ -274,7 +284,7 @@ export function App() {
         <CaptureNote />
         {switching && <Switcher items={switching.items} index={switching.index} />}
       </main>
-      <Dock apps={offered} installedFrom={own.length} running={running} onLaunch={launch} />
+      <Dock apps={offered} installedFrom={own.length} running={running} onLaunch={launch} covered={covered} />
       </div>
       {locked && <LockScreen onUnlock={() => setLocked(false)} />}
     </div>
