@@ -2,13 +2,17 @@ import { useEffect, useRef, useState } from "react";
 
 import type { App } from "./apps";
 import { draw, HORIZON, RIPPLE_LIFE, type Ripple } from "./fabric";
+import { IconPicker } from "./IconPicker";
+import { useChosenIcons } from "./icons";
 import { t } from "./messages";
 import { useVeil } from "./veil";
 
-type Props = { apps: readonly App[]; running: ReadonlySet<App["id"]>; onLaunch: (app: App) => void };
+/** `apps`: the desktop's own, then, from `installedFrom` on, those that packages installed, behind a divider. */
+type Props = { apps: readonly App[]; installedFrom: number; running: ReadonlySet<App["id"]>; onLaunch: (app: App) => void };
 
 /** The dock's icons are in colour inside the ring, which alone stays in the desktop's light: Microsoft's
- *  Fluent colour icons (MIT licence), a file for each app in static/icons/fluent/. With `icons=neon` in
+ *  Fluent colour icons (MIT licence), in static/icons/fluent/, each app naming its own (or the one a
+ *  person chose for it: the right button on an icon opens the set to choose from). With `icons=neon` in
  *  the page's address (the session gives it when the file /etc/webdesk/dock-icons says "neon"), or for an
  *  app that has no file there, the line icon in the desktop's light, as the dock had before. */
 const asked = new URLSearchParams(location.hash.slice(1)).get("icons") ?? new URLSearchParams(location.search).get("icons");
@@ -21,14 +25,16 @@ const PULL = 60;
  * The dock: the apps as discs of light that hover, still, over a digital fabric that moves under them, and
  * come forward under the pointer or the keyboard while the cloth sinks beneath them.
  */
-export function Dock({ apps, running, onLaunch }: Props) {
+export function Dock({ apps, installedFrom, running, onLaunch }: Props) {
   const footer = useRef<HTMLElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const icons = useRef<(HTMLButtonElement | null)[]>([]);
   // How many of an app's pictures could not be had: its own icon first (if it has one), then the set's.
   const [missing, setMissing] = useState<Record<string, number>>({});
-  const pictures = (app: (typeof apps)[number]) => (SET ? [...(app.own ? [`file://${app.own}`] : []), `icons/${SET}/${app.id}.svg`] : []);
-  const picture = (app: (typeof apps)[number]) => pictures(app)[missing[app.id] ?? 0];
+  const chosen = useChosenIcons();
+  const [choosing, setChoosing] = useState<App | null>(null);
+  const pictures = (app: App) => (SET ? [...(app.own && !chosen[app.id] ? [`file://${app.own}`] : []), `icons/${SET}/${chosen[app.id] ?? app.icon}.svg`] : []);
+  const picture = (app: App) => pictures(app)[chosen[app.id] ? 0 : (missing[app.id] ?? 0)];
   /** Where the pointer is across the dock, while it is over it. */
   const pointer = useRef<number | null>(null);
   const ripples = useRef<Ripple[]>([]);
@@ -122,6 +128,11 @@ export function Dock({ apps, running, onLaunch }: Props) {
         {apps.map((app, i) => (
           <button
             key={app.id}
+            onContextMenu={(asked) => {
+              asked.preventDefault();
+              if (SET) setChoosing(app);
+            }}
+            style={i === installedFrom && i > 0 ? { marginLeft: "1.6rem" } : undefined}
             ref={(element) => void (icons.current[i] = element)}
             type="button"
             aria-label={app.title}
@@ -135,6 +146,8 @@ export function Dock({ apps, running, onLaunch }: Props) {
             }}
             className="group relative size-12 origin-bottom rounded-full outline-none"
           >
+            {/* Before the first app that a package installed: a line between the desktop's own and those. */}
+            {i === installedFrom && i > 0 && <span aria-hidden className="pointer-events-none absolute top-1 bottom-1 -left-[1.45rem] w-px bg-primary/60 shadow-[0_0_4px_var(--primary)]" />}
             <span className="pointer-events-none absolute inset-0 grid origin-bottom place-items-center text-primary">
             <svg aria-hidden viewBox="0 0 60 60" className="absolute inset-0 size-full overflow-visible">
               <circle cx="30" cy="30" r="29" fill="#02121b" stroke="currentColor" strokeWidth="1.5" className="opacity-90" />
@@ -155,6 +168,7 @@ export function Dock({ apps, running, onLaunch }: Props) {
           </button>
         ))}
       </nav>
+      {choosing && <IconPicker app={choosing.id} title={choosing.title} now={chosen[choosing.id] ?? choosing.icon} onClose={() => setChoosing(null)} />}
       {/* The inside of every disc: lit from above, so that it reads as a rounded thing and not a flat one. */}
       <svg aria-hidden className="absolute size-0">
         <defs>

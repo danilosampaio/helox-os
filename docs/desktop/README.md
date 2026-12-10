@@ -91,10 +91,19 @@ list is read by asking again and again (every 300 ms), since Orbital has no way 
 ## The dock's icons
 
 The dock shows each app with an icon in colour inside its ring, which alone is in the desktop's own
-light: Microsoft's Fluent colour icons (MIT licence), kept in `shell/static/icons/fluent/`, a file for
-each app. The browser has the icon this build of Firefox carries (the fox itself is Mozilla's mark, for
-its own builds). The dock's apps are a list in `shell/src/apps.ts`: a package installed with `pkg` does
-not come to the dock, and the icon set has pictures of things, not of programs. Before 2026-12-10 the
+light: Microsoft's Fluent colour icons (MIT licence), kept in `shell/static/icons/fluent/`,
+the whole set, each app naming its icon. The browser has the icon this build of Firefox carries (the fox
+itself is Mozilla's mark, for its own builds). A press of the right button on an icon opens the set, to
+choose another for that app; the choice is kept for the person (`shell/src/icons.ts`).
+
+After the desktop's own eight, behind a divider, come the apps that packages installed: what Redox's
+packages leave in `/usr/share/ui/apps` (a file for each program with a window: its name and the program
+to start, as Redox's own launcher reads them). The bridge lists them and the dock asks again every few
+seconds, so `sudo pkg install neverball` in a terminal brings the game's icon to the dock, and to the app
+list, without a new sign-in. Each gets an icon of the set by what its name says of it, until a person
+chooses one. It is started through the session's script, by the name of its entry: the script reads the
+entry itself for the program. Not shown: the three COSMIC apps the dock has already, and Netsurf, Viewer,
+ffplay and Redox's installer, which the image brings. Before 2026-12-10 the
 icons were line drawings in the desktop's light, on a disc; they come back with a file, read at sign-in:
 
 ```bash
@@ -102,3 +111,12 @@ echo neon | sudo tee /etc/webdesk/dock-icons
 ```
 
 (Tried and left: each app's own icon, cut round or not, and Icons8's Flat Color Icons.)
+
+## Alt+Tab
+
+Holding Alt and pressing Tab shows the open windows as pictures standing on a floor that mirrors them: the
+one that letting go of Alt brings up is in the middle, facing the eye, and the others are turned to either
+side, each Tab bringing the next to the middle (`shell/src/Switcher.tsx`). The pictures are Orbital's
+(`recipe/orbital/9d-window-pictures.patch`), which the window program hands to the page as `helox-window:N`.
+The engine here has no perspective of its own, so a turned window is drawn on a canvas in narrow upright
+strips, each as high as that part of the window stands from the eye.

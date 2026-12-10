@@ -116,6 +116,30 @@ fn processes() -> Vec<Value> {
 
 /// Whether the system runs from a live image, kept in memory, as when started from a USB stick: the kernel
 /// tells where that image is to whoever reads its environment. Only such a system has itself to install.
+/// The apps installed on the system beyond the desktop's own: what Redox's packages leave in
+/// `/usr/share/ui/apps`, a file each ("name=", "binary=", "icon=" lines, as Redox's own launcher reads
+/// them), so that `pkg install` of a program with a window brings it to the dock. Not those the
+/// desktop shows by itself already, nor what the image brings that is no use on Helox's desktop.
+pub fn installed_apps() -> Value {
+    const NOT_SHOWN: [&str; 7] = ["cosmic-files", "cosmic-term", "cosmic-edit", "netsurf-fb", "viewer", "ffplay", "redox_installer_gui"];
+    let mut apps = Vec::new();
+    for entry in fs::read_dir("/usr/share/ui/apps").into_iter().flatten().flatten() {
+        let Some(id) = entry.file_name().to_str().map(str::to_string) else { continue };
+        if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(entry.path()) else { continue };
+        let of = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)).map(str::trim).filter(|value| !value.is_empty());
+        let (Some(name), Some(binary)) = (of("name="), of("binary=")) else { continue };
+        if NOT_SHOWN.contains(&binary.rsplit('/').next().unwrap_or("")) {
+            continue;
+        }
+        apps.push(json!({ "id": id, "name": name, "binary": binary }));
+    }
+    apps.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Value::Array(apps)
+}
+
 pub fn is_live() -> bool {
     fs::read_to_string("/scheme/sys/env").is_ok_and(|told| told.lines().any(|line| line.strip_prefix("DISK_LIVE_SIZE=").is_some_and(|size| u64::from_str_radix(size.trim(), 16).is_ok_and(|size| size != 0))))
 }

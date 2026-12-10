@@ -4,11 +4,12 @@ An operating system that keeps the kernel and base of [Redox OS](https://www.red
 system written in Rust) and draws its whole interface, sign-in screen and desktop included, with web
 technology. It starts from a USB stick on a real machine and in a virtual machine. Experimental.
 
-![Helox starting: the boot animation, the sign-in screen, the desktop, then a terminal that installs htop with pkg and runs it](docs/media/helox-tour.gif)
+![Helox starting: the boot animation, the sign-in screen, the desktop, a terminal that installs and runs htop, a game installed with pkg coming to the dock and opened from it, and the windows gone round with Alt+Tab](docs/media/helox-tour.gif)
 
 *Recorded in a virtual machine and speeded up: the boot animation while the system loads, the sign-in
-screen, the desktop, then a terminal where `sudo pkg install htop` takes htop from Redox's package server
-and htop runs.*
+screen, the desktop, a terminal where `sudo pkg install htop` takes htop from Redox's package server and
+htop runs, then `sudo pkg install neverball`, whose icons come to the dock by themselves, the game opened
+from there, and Alt+Tab going round the open windows.*
 
 ## Install: a bootable USB stick
 

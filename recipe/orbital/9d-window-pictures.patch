@@ -1,0 +1,83 @@
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -377,6 +377,21 @@
+             });
+         }
+ 
++        if let Some(window) = path.strip_prefix("picture/") {
++            let picture = window
++                .parse()
++                .ok()
++                .and_then(|id| self.handler.window_picture(id))
++                .ok_or(syscall::Error::new(syscall::ENOENT))?;
++            let new_id = self.next_id;
++            self.handles.insert(new_id, Handle::Screen(picture));
++            self.next_id += 1;
++            return Ok(OpenResult::ThisScheme {
++                number: new_id,
++                flags: NewFdFlags::POSITIONED,
++            });
++        }
++
+         if path == "windows" {
+             let new_id = self.next_id;
+             self.handles.insert(new_id, Handle::Windows);
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -330,6 +330,14 @@
+         self.compositor.snapshot()
+     }
+ 
++    /// A small picture of one of the windows of the list (see `Window::picture`), read from
++    /// `/scheme/orbital/picture/N`: what a desktop shows of each window when it lets a person choose
++    /// among them. Of a window that is put away too: its picture stays as it was.
++    pub fn window_picture(&self, id: usize) -> Option<Vec<u8>> {
++        let window = self.windows.get(&WindowId(id))?;
++        (window.zorder == WindowZOrder::Normal).then(|| window.picture(720, 450))
++    }
++
+     /// What a desktop asks for one of those windows, written to `/scheme/orbital/windows`:
+     /// `focus N` (shown again if it was hidden, and given the keyboard), `hide N`, or `close N`
+     /// (asked of its program, as its close button does).
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -202,6 +202,39 @@
+         !self.borderless && !self.unclosable && self.btn_contains(x, y, 1 + u32::from(self.resizable))
+     }
+ 
++    /// A small copy of the window's picture, for a desktop that shows the windows to choose among: at
++    /// most that wide and that high, each point the mean of the block of points it stands for. First
++    /// its width and height (four bytes each, low byte first), then its points, row after row, as
++    /// Orbital keeps them: blue, green, red and a fourth byte.
++    pub fn picture(&self, most_wide: u32, most_high: u32) -> Vec<u8> {
++        let (wide, high) = (self.image.width() as usize, self.image.height() as usize);
++        let block = max(
++            1,
++            max(wide.div_ceil(max(most_wide, 1) as usize), high.div_ceil(max(most_high, 1) as usize)),
++        );
++        let (small_wide, small_high) = (wide / block, high / block);
++        let points = orbclient::Renderer::data(&self.image);
++        let mut picture = Vec::with_capacity(8 + small_wide * small_high * 4);
++        picture.extend_from_slice(&(small_wide as u32).to_le_bytes());
++        picture.extend_from_slice(&(small_high as u32).to_le_bytes());
++        let count = (block * block) as u32;
++        for y in 0..small_high {
++            for x in 0..small_wide {
++                let (mut blue, mut green, mut red) = (0u32, 0u32, 0u32);
++                for down in 0..block {
++                    let row = (y * block + down) * wide + x * block;
++                    for point in &points[row..row + block] {
++                        blue += point.data & 0xFF;
++                        green += (point.data >> 8) & 0xFF;
++                        red += (point.data >> 16) & 0xFF;
++                    }
++                }
++                picture.extend_from_slice(&[(blue / count) as u8, (green / count) as u8, (red / count) as u8, 0xFF]);
++            }
++        }
++        picture
++    }
++
+     /// Whether the window draws a bar of its own, with its own buttons, and has none of Orbital's.
+     pub fn has_own_bar(&self) -> bool {
+         self.borderless

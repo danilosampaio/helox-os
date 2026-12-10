@@ -401,6 +401,20 @@ fn handle(request: &Request, control: Option<&Mutex<Control>>) -> io::Result<Val
                 Err(io::Error::new(io::ErrorKind::NotFound, "no such app"))
             }
         }
+        // The apps that packages installed (see system::installed_apps), and the start of one, by the
+        // name of its entry: the session's script reads the entry itself for the program to start.
+        "apps.installed" => Ok(system::installed_apps()),
+        "app.open" => {
+            let entry = text(params, "entry")?;
+            if entry.is_empty() || !entry.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "no such app"));
+            }
+            if root(control)?.ask(&format!("open {entry}"))? {
+                Ok(Value::Null)
+            } else {
+                Err(io::Error::new(io::ErrorKind::NotFound, "no such app"))
+            }
+        }
         // Whether this is the password of whoever is signed in: what unlocks a locked screen.
         "session.check" => {
             let fine = root(control)?.ask(&format!("check h{}", hex(text(params, "password")?)))?;

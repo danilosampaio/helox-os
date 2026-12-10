@@ -191,6 +191,24 @@ while true; do
                     answer=ok
                 fi
                 ;;
+            # An app that a package installed: the name of its entry in /usr/share/ui/apps (Redox's own list
+            # of apps with a window), which says the program to start. Read here, by root, and nothing of
+            # it taken from the desktop but the entry's name.
+            open)
+                answer=no
+                if [[ "$what" =~ ^[A-Za-z0-9._-]+$ ]] && [ -z "$value" ] && [ -f "/usr/share/ui/apps/$what" ]; then
+                    program=""
+                    while IFS='=' read -r key said; do
+                        [ "$key" = binary ] && program="$said"
+                    done < "/usr/share/ui/apps/$what"
+                    if [[ "$program" == /* ]] && [[ "$program" != *[[:space:]]* ]] && [ -x "$program" ]; then
+                        locale=en_US.UTF-8
+                        [ -r /etc/webdesk/language ] && [ "$(< /etc/webdesk/language)" = pt ] && locale=pt_BR.UTF-8
+                        LANG="$locale" TZ="$(zone_now)" webdesk-as "$user" "$program" >> "$log" 2>&1 &
+                        answer=ok
+                    fi
+                fi
+                ;;
             # The wireless network. The driver takes orders from root only, on a file of its scheme; the
             # network chosen is kept, name and passphrase as the hexadecimal they came in, in a file of
             # root's, for helox-wifi to join again at every start. Only hexadecimal is let through.

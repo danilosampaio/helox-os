@@ -198,6 +198,48 @@ static void on_app_closed(GtkWidget *window, gpointer id) {
     if (g_hash_table_remove(apps, id)) tell_page("__webdeskAppClosed", GPOINTER_TO_INT(id), NULL);
 }
 
+/* `helox-window:N` is a small picture of the window Orbital numbers N, for the page that shows the open
+   windows to choose among (Alt+Tab). Orbital gives it as its width and height and then its points
+   (`/scheme/orbital/picture/N`); the page gets it as a BMP file, which is those same points under a
+   heading, so nothing has to be packed or unpacked. */
+static void on_window_picture(WebKitURISchemeRequest *request, gpointer data) {
+    (void)data;
+    char *name = g_strdup_printf("/scheme/orbital/picture/%d", atoi(webkit_uri_scheme_request_get_path(request)));
+    int file = open(name, O_RDONLY);
+    g_free(name);
+    /* In one read, into room for the largest picture Orbital gives (720 by 450 points): asked for in
+       pieces, it gave the first piece again each time, whatever place the read named. */
+    GByteArray *read_in = g_byte_array_sized_new(8 + 720 * 450 * 4);
+    g_byte_array_set_size(read_in, 8 + 720 * 450 * 4);
+    ssize_t got = file >= 0 ? read(file, read_in->data, read_in->len) : 0;
+    g_byte_array_set_size(read_in, got > 0 ? (guint)got : 0);
+    if (file >= 0) close(file);
+    guint32 wide = 0, high = 0;
+    if (read_in->len >= 8) {
+        wide = read_in->data[0] | read_in->data[1] << 8 | read_in->data[2] << 16 | (guint32)read_in->data[3] << 24;
+        high = read_in->data[4] | read_in->data[5] << 8 | read_in->data[6] << 16 | (guint32)read_in->data[7] << 24;
+    }
+    if (!wide || !high || wide > 4096 || high > 4096 || read_in->len < 8 + (gsize)wide * high * 4) {
+        GError *none = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "no picture of that window");
+        webkit_uri_scheme_request_finish_error(request, none);
+        g_error_free(none);
+        g_byte_array_free(read_in, TRUE);
+        return;
+    }
+    gsize points = (gsize)wide * high * 4, size = 54 + points;
+    guint8 *bmp = g_malloc0(size);
+    const guint32 heading[] = {(guint32)size, 0, 54, 40, wide, (guint32)-(gint32)high /* top row first */, 1 | 32 << 16, 0, (guint32)points, 2835, 2835, 0, 0};
+    bmp[0] = 'B';
+    bmp[1] = 'M';
+    for (guint i = 0; i < G_N_ELEMENTS(heading); i++)
+        for (int byte = 0; byte < 4; byte++) bmp[2 + i * 4 + byte] = (guint8)(heading[i] >> (8 * byte));
+    memcpy(bmp + 54, read_in->data + 8, points);
+    g_byte_array_free(read_in, TRUE);
+    GInputStream *stream = g_memory_input_stream_new_from_data(bmp, (gssize)size, g_free);
+    webkit_uri_scheme_request_finish(request, stream, (gint64)size, "image/bmp");
+    g_object_unref(stream);
+}
+
 static void open_app(int id, int width, int height, const char *address) {
     WebKitUserContentManager *content = webkit_user_content_manager_new();
     g_signal_connect(content, "script-message-received::app", G_CALLBACK(on_app_asked), GINT_TO_POINTER(id));
@@ -564,6 +606,7 @@ int main(int argc, char **argv) {
 
     WebKitUserContentManager *content = line_to_bridge(start_uri);
     serve_windows(content);
+    webkit_web_context_register_uri_scheme(webkit_web_context_get_default(), "helox-window", on_window_picture, NULL, NULL);
     GtkWidget *view = webkit_web_view_new_with_user_content_manager(content);
     page = WEBKIT_WEB_VIEW(view);
     webkit_web_view_set_background_color(WEBKIT_WEB_VIEW(view), &ground);

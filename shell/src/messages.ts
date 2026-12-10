@@ -18,6 +18,7 @@ const pt = {
     back: (address: string) => `Rede de volta: ${address}`,
   },
   appFailed: (name: string) => `Não foi possível abrir ${name}.`,
+  dockIcon: { title: (name: string) => `Ícone de ${name}`, usual: "O de sempre" },
   shot: { saved: (path: string) => `Captura de tela guardada em ${path}`, failed: "A captura de tela não deu certo.", name: "Captura de tela" },
   monitor: {
     processor: "Processador",
@@ -167,6 +168,7 @@ const en: typeof pt = {
     back: (address) => `Network back: ${address}`,
   },
   appFailed: (name) => `${name} could not be opened.`,
+  dockIcon: { title: (name) => `Icon of ${name}`, usual: "The usual one" },
   shot: { saved: (path) => `Screenshot kept in ${path}`, failed: "The screenshot did not work.", name: "Screenshot" },
   monitor: {
     processor: "Processor",

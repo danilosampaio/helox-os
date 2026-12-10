@@ -16,6 +16,12 @@ export type App = {
   width: number;
   height: number;
   Icon: LucideIcon;
+  /** Its icon in the dock, by name, of the set in static/icons/fluent/ (see fluent.ts). A person can
+   *  choose another (see icons.ts). */
+  icon: string;
+  /** An app that a package installed: the name of its entry in /usr/share/ui/apps, by which the
+   *  session starts it (see installed.ts). */
+  entry?: string;
   /** The icon the app's own package installs, where the dock should show that and not one of its set:
    *  Firefox's, which is the one this build of Firefox carries (the fox is Mozilla's mark, for its own
    *  builds only). */
@@ -30,12 +36,12 @@ export type App = {
 const page = (id: string) => `apps/${id}/index.html?lang=${language}${timeZone ? `&tz=${encodeURIComponent(timeZone)}` : ""}`;
 
 export const APPS: App[] = [
-  { id: "files", title: t.apps.files, url: "", native: "files", width: 0, height: 0, Icon: Folder, permissions: [] },
-  { id: "terminal", title: t.apps.terminal, url: "", native: "terminal", width: 0, height: 0, Icon: SquareTerminal, permissions: [] },
-  { id: "editor", title: t.apps.editor, url: "", native: "editor", width: 0, height: 0, Icon: FilePen, permissions: [] },
-  { id: "browser", title: t.apps.browser, url: "", native: "browser", width: 0, height: 0, Icon: Globe, own: "/usr/lib/firefox/browser/chrome/icons/default/default128.png", permissions: [] },
-  { id: "settings", title: t.apps.settings, url: page("settings"), width: 600, height: 540, Icon: Settings, permissions: ["settings"] },
-  { id: "monitor", title: t.apps.monitor, url: page("monitor"), width: 620, height: 460, Icon: Activity, permissions: ["system"] },
-  { id: "installer", title: t.apps.installer, url: page("installer"), width: 640, height: 560, Icon: HardDriveDownload, permissions: ["install"], live: true },
-  { id: "about", title: t.apps.about, url: page("about"), width: 400, height: 280, Icon: Info, permissions: [] },
+  { id: "files", title: t.apps.files, url: "", native: "files", width: 0, height: 0, Icon: Folder, icon: "document-folder", permissions: [] },
+  { id: "terminal", title: t.apps.terminal, url: "", native: "terminal", width: 0, height: 0, Icon: SquareTerminal, icon: "code-block", permissions: [] },
+  { id: "editor", title: t.apps.editor, url: "", native: "editor", width: 0, height: 0, Icon: FilePen, icon: "document-edit", permissions: [] },
+  { id: "browser", title: t.apps.browser, url: "", native: "browser", width: 0, height: 0, Icon: Globe, icon: "globe", own: "/usr/lib/firefox/browser/chrome/icons/default/default128.png", permissions: [] },
+  { id: "settings", title: t.apps.settings, url: page("settings"), width: 600, height: 540, Icon: Settings, icon: "settings", permissions: ["settings"] },
+  { id: "monitor", title: t.apps.monitor, url: page("monitor"), width: 620, height: 460, Icon: Activity, icon: "data-line", permissions: ["system"] },
+  { id: "installer", title: t.apps.installer, url: page("installer"), width: 640, height: 560, Icon: HardDriveDownload, icon: "arrow-square-down", permissions: ["install"], live: true },
+  { id: "about", title: t.apps.about, url: page("about"), width: 400, height: 280, Icon: Info, icon: "question-circle", permissions: [] },
 ];

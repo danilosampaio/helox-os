@@ -2,6 +2,7 @@ import { cn } from "cn";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import { APPS, type App as AppInfo } from "./apps";
+import { useInstalledApps } from "./installed";
 import { Backdrop } from "./Backdrop";
 import { CaptureNote } from "./CaptureNote";
 import { Dock } from "./Dock";
@@ -46,7 +47,10 @@ export function App() {
   }, []);
   // What the dock and the app list offer: every app, the installer only while the system runs from a stick.
   const [live, setLive] = useState(false);
-  const offered = useMemo(() => APPS.filter((app) => !app.live || live), [live]);
+  const own = useMemo(() => APPS.filter((app) => !app.live || live), [live]);
+  // After them, the apps that packages installed (see installed.ts).
+  const installed = useInstalledApps();
+  const offered = useMemo(() => [...own, ...installed], [own, installed]);
 
   useEffect(() => {
     void bridge.call<{ live?: boolean }>("sys.info").then((info) => setLive(info.live === true), () => undefined);
@@ -134,6 +138,11 @@ export function App() {
   }, []);
 
   const launch = useCallback((app: AppInfo) => {
+    if (app.entry) {
+      setBehind(true);
+      void bridge.call("app.open", { entry: app.entry }).catch(() => notify(t.appFailed(app.title)));
+      return;
+    }
     if (app.native) {
       setBehind(true);
       // Firefox is one program whatever the number of its windows, and a second start of it only says
@@ -265,7 +274,7 @@ export function App() {
         <CaptureNote />
         {switching && <Switcher items={switching.items} index={switching.index} />}
       </main>
-      <Dock apps={offered} running={running} onLaunch={launch} />
+      <Dock apps={offered} installedFrom={own.length} running={running} onLaunch={launch} />
       </div>
       {locked && <LockScreen onUnlock={() => setLocked(false)} />}
     </div>
