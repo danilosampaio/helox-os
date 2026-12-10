@@ -23,6 +23,12 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
   made programs hang when they ended.
 - **`poll` on sockets with a time-out** can still hang a program (Python did): see "Known problems".
 
+### Network
+
+- **A TCP port could stay taken for good** after a program wrote to a connection whose other end had
+  died and then closed everything: the stack lost count of who held the port
+  (`base/netstack-wrong-port-count.patch`). Test: `vmtest/portleak.c`.
+
 ### Terminals
 
 - **A new pseudo-terminal has no foreground group**, and the daemon sent Ctrl+C to the session leader's

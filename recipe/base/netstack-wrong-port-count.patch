@@ -1,0 +1,111 @@
+--- a/netstack/src/port_set.rs
++++ b/netstack/src/port_set.rs
+@@ -1,10 +1,17 @@
+ use std::collections::btree_map::{BTreeMap, Entry};
+ 
++use smoltcp::iface::SocketHandle;
++
+ pub struct PortSet {
+     from: u16,
+     range: u16,
+     next: u16,
+     ports: BTreeMap<u16, usize>,
++    /// The port each socket was given, by the socket's handle. What a file holds of a port is given
++    /// back by this when the file closes, not by what the socket says of itself then: a connection
++    /// the other side has reset no longer knows its own port. An entry outlives its socket and is
++    /// written over when the handle is used again.
++    held: BTreeMap<SocketHandle, u16>,
+ }
+ 
+ impl PortSet {
+@@ -17,6 +24,7 @@
+             range: to - from + 1,
+             next: 0,
+             ports: BTreeMap::new(),
++            held: BTreeMap::new(),
+         })
+     }
+ 
+@@ -47,6 +55,14 @@
+         }
+     }
+ 
++    pub fn hold(&mut self, socket: SocketHandle, port: u16) {
++        self.held.insert(socket, port);
++    }
++
++    pub fn held_by(&self, socket: SocketHandle) -> Option<u16> {
++        self.held.get(&socket).copied()
++    }
++
+     pub fn acquire_port(&mut self, port: u16) {
+         *self.ports.entry(port).or_insert(0) += 1;
+     }
+--- a/netstack/src/scheme/tcp.rs
++++ b/netstack/src/scheme/tcp.rs
+@@ -105,6 +105,7 @@
+         }
+ 
+         let socket_handle = socket_set.add(socket);
++        port_set.hold(socket_handle, local_endpoint.port);
+ 
+         let tcp_socket = socket_set.get_mut::<TcpSocket>(socket_handle);
+ 
+@@ -152,13 +153,14 @@
+         file: &SchemeFile<Self>,
+         port_set: &mut Self::SchemeDataT,
+     ) -> SyscallResult<()> {
+-        if let SchemeFile::Socket(SocketFile { data, .. }) = *file {
+-            if let Some(endpoint) = self.local_endpoint() {
+-                // Socket was connected on some port
+-                port_set.release_port(endpoint.port);
+-            } else if let Some(endpoint) = data {
+-                // Socket was listening on some port
+-                port_set.release_port(endpoint.port);
++        // Each file of a socket holds the socket's port once, taken when the file was made, and gives it
++        // back here whatever has become of the socket. It used to ask the socket for its port: one that
++        // the other side had reset (a program that wrote to a connection whose other end had died)
++        // had none to name, nothing was given back, and the port stayed taken for good, also for the
++        // program's next start ("Address already in use"). `vmtest/portleak.c` shows it.
++        if let SchemeFile::Socket(_) = *file {
++            if let Some(port) = port_set.held_by(file.socket_handle()) {
++                port_set.release_port(port);
+             }
+         }
+         Ok(())
+@@ -245,6 +247,9 @@
+                     let mut socket = TcpSocket::new(rx_buffer, tx_buffer);
+                     socket.set_nagle_enabled(false);
+                     let new_socket_handle = socket_set.add(socket);
++                    if let Some(port) = port_set.held_by(socket_handle) {
++                        port_set.hold(new_socket_handle, port);
++                    }
+                     {
+                         let tcp_socket = socket_set.get_mut::<TcpSocket>(new_socket_handle);
+                         tcp_socket
+@@ -252,11 +257,11 @@
+                             .expect("Can't listen on local endpoint");
+                     }
+                     // We got a new connection to the socket so acquire the port
+-                    port_set.acquire_port(
++                    port_set.acquire_port(port_set.held_by(socket_handle).unwrap_or_else(|| {
+                         local_endpoint
+                             .expect("Socket was active so local endpoint must be set")
+-                            .port,
+-                    );
++                            .port
++                    }));
+                     return Ok(Some((
+                         new_handle,
+                         Some((new_socket_handle, Some(listen_enpoint))),
+@@ -276,8 +281,8 @@
+         };
+ 
+         if let SchemeFile::Socket(_) = file {
+-            if let Some(local_endpoint) = local_endpoint {
+-                port_set.acquire_port(local_endpoint.port);
++            if let Some(port) = port_set.held_by(socket_handle) {
++                port_set.acquire_port(port);
+             }
+         }
+ 
