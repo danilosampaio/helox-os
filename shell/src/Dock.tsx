@@ -115,7 +115,9 @@ export function Dock({ apps, installedFrom, running, onLaunch }: Props) {
       id="dock"
       className="relative h-27 flex-none animate-in duration-700 fade-in"
       data-over-windows={called || undefined}
-      onPointerMove={(event) => (pointer.current = event.clientX - event.currentTarget.getBoundingClientRect().left)}
+      // The panel of icons is a part of the dock for React, so the pointer's moves over it come here too:
+      // while it is open, the pointer is nowhere on the dock.
+      onPointerMove={(event) => (pointer.current = choosing ? null : event.clientX - event.currentTarget.getBoundingClientRect().left)}
       onPointerEnter={() => clearTimeout(leaving.current)}
       onPointerLeave={() => {
         pointer.current = null;
@@ -130,7 +132,9 @@ export function Dock({ apps, installedFrom, running, onLaunch }: Props) {
             key={app.id}
             onContextMenu={(asked) => {
               asked.preventDefault();
-              if (SET) setChoosing(app);
+              if (!SET) return;
+              pointer.current = null;
+              setChoosing(app);
             }}
             style={i === installedFrom && i > 0 ? { marginLeft: "1.6rem" } : undefined}
             ref={(element) => void (icons.current[i] = element)}

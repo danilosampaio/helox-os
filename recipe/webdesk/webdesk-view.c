@@ -240,6 +240,20 @@ static void on_window_picture(WebKitURISchemeRequest *request, gpointer data) {
     g_object_unref(stream);
 }
 
+/* An app's window comes to the screen when its page has been read, and not when it is asked for: shown
+   at once, it stood there as a title bar over an empty body for as long as the engine took to start and
+   read the page. A page that never arrives does not keep the window away for ever. */
+static void on_app_loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer window) {
+    (void)view;
+    if (event == WEBKIT_LOAD_FINISHED) gtk_widget_show_all(GTK_WIDGET(window));
+}
+
+static gboolean show_app_at_last(gpointer id) {
+    GtkWidget *window = g_hash_table_lookup(apps, id);
+    if (window && !gtk_widget_get_visible(window)) gtk_widget_show_all(window);
+    return G_SOURCE_REMOVE;
+}
+
 static void open_app(int id, int width, int height, const char *address) {
     WebKitUserContentManager *content = webkit_user_content_manager_new();
     g_signal_connect(content, "script-message-received::app", G_CALLBACK(on_app_asked), GINT_TO_POINTER(id));
@@ -255,8 +269,9 @@ static void open_app(int id, int width, int height, const char *address) {
     gtk_container_add(GTK_CONTAINER(window), view);
     g_signal_connect(window, "destroy", G_CALLBACK(on_app_closed), GINT_TO_POINTER(id));
     g_hash_table_insert(apps, GINT_TO_POINTER(id), window);
+    g_signal_connect(view, "load-changed", G_CALLBACK(on_app_loaded), window);
+    g_timeout_add_seconds(4, show_app_at_last, GINT_TO_POINTER(id));
     webkit_web_view_load_uri(WEBKIT_WEB_VIEW(view), address);
-    gtk_widget_show_all(window);
 }
 
 /* Orbital's list of windows, read now and then: the desktop is told when it is not what it was. */

@@ -1,0 +1,194 @@
+--- a/drivers/net/driver-network/src/lib.rs
++++ b/drivers/net/driver-network/src/lib.rs
+@@ -27,6 +27,13 @@
+     // FIXME support back pressure on writes by returning EWOULDBLOCK or not
+     // returning from the write syscall until there is room.
+     fn write_packet(&mut self, buf: &[u8]) -> Result<usize>;
++
++    /// Helox: whether the cable side is up, for the drivers that can tell: the file `link` of the
++    /// adapter's scheme says "up", "down" or "unknown". What keeps the machine on the network reads it
++    /// to leave a cable that was pulled out for the wireless card.
++    fn link_is_up(&mut self) -> Option<bool> {
++        None
++    }
+ }
+ 
+ pub struct NetworkScheme<T: NetworkAdapter> {
+@@ -122,6 +129,7 @@
+         SchemeRoot(SchemeRoot<T>),
+         Data(Data<T>),
+         Mac(Mac<T>),
++        Link(Link<T>),
+     }
+ }
+ 
+@@ -168,6 +176,10 @@
+                 NetworkResource::Mac(Mac(PhantomData)),
+                 NewFdFlags::POSITIONED,
+             ),
++            "link" => (
++                NetworkResource::Link(Link(PhantomData)),
++                NewFdFlags::POSITIONED,
++            ),
+             _ => return Err(Error::new(EINVAL)),
+         };
+ 
+@@ -284,3 +296,54 @@
+         Ok(())
+     }
+ }
++
++struct Link<T>(PhantomData<T>);
++
++impl<T> std::fmt::Debug for Link<T> {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_tuple("Link").finish()
++    }
++}
++
++impl<T: NetworkAdapter> ResourceSync for Link<T> {
++    type SchemeData = NetworkSchemeData<T>;
++    type ResourceEnum = NetworkResource<T>;
++
++    fn read(
++        &mut self,
++        scheme_data: &mut Self::SchemeData,
++        buf: &mut [u8],
++        offset: u64,
++        _fcntl_flags: u32,
++    ) -> Result<usize> {
++        let said: &[u8] = match scheme_data.adapter.link_is_up() {
++            Some(true) => b"up\n",
++            Some(false) => b"down\n",
++            None => b"unknown\n",
++        };
++        let data = &said[cmp::min(offset as usize, said.len())..];
++        let i = cmp::min(buf.len(), data.len());
++        buf[..i].copy_from_slice(&data[..i]);
++        Ok(i)
++    }
++
++    fn write(
++        &mut self,
++        _scheme_data: &mut Self::SchemeData,
++        _buf: &[u8],
++        _offset: u64,
++        _fcntl_flags: u32,
++    ) -> Result<usize> {
++        Err(Error::new(EINVAL))
++    }
++
++    fn fpath(&mut self, _scheme_data: &mut Self::SchemeData, w: &mut FpathWriter) -> Result<()> {
++        w.push_str("link");
++        Ok(())
++    }
++
++    fn fstat(&mut self, _scheme_data: &mut Self::SchemeData, stat: &mut Stat) -> Result<()> {
++        stat.st_mode = MODE_FILE | 0o400;
++        Ok(())
++    }
++}
+--- a/drivers/net/rtl8168d/src/device8125.rs
++++ b/drivers/net/rtl8168d/src/device8125.rs
+@@ -136,6 +136,10 @@
+         self.mac_address
+     }
+ 
++    fn link_is_up(&mut self) -> Option<bool> {
++        Some(self.r16(PHY_STATUS) & u16::from(LINK_UP) != 0)
++    }
++
+     fn available_for_read(&mut self) -> usize {
+         self.catch_up();
+         self.next_read()
+--- a/drivers/net/e1000d/src/device.rs
++++ b/drivers/net/e1000d/src/device.rs
+@@ -120,6 +120,10 @@
+         self.mac_address
+     }
+ 
++    fn link_is_up(&mut self) -> Option<bool> {
++        Some(unsafe { self.read_reg(STATUS) } & 2 == 2)
++    }
++
+     fn available_for_read(&mut self) -> usize {
+         let desc = unsafe { &*(self.receive_ring.as_ptr().add(self.receive_index) as *const Rd) };
+ 
+--- a/netstack/src/scheme/netcfg/mod.rs
++++ b/netstack/src/scheme/netcfg/mod.rs
+@@ -174,6 +174,30 @@
+                     Ok(())
+                 }
+             },
++            // Helox: anything written here takes the interface's address away, and with it every route
++            // that leaves by the interface. A cable that was pulled out kept its address and the default
++            // route for ever, and nothing reached the network by the wireless card joined afterwards.
++            "drop" => {
++                wo [iface, notifier, devices, route_table] (bool, false)
++                |cur_value, _line| {
++                    *cur_value = true;
++                    Ok(())
++                }
++                |cur_value| {
++                    if std::mem::take(cur_value) {
++                        if let Some(dev) = devices.borrow_mut().get_mut(name) {
++                            if let Some(old_addr) = dev.ip_address() {
++                                iface.borrow_mut().update_ip_addrs(|addrs| addrs.retain(|addr| *addr != old_addr));
++                            }
++                            dev.clear_ip_address();
++                            route_table.borrow_mut().remove_device(name);
++                        }
++                        notifier.borrow_mut().schedule_notify(&format!("ifaces/{name}/addr/list"));
++                        notifier.borrow_mut().schedule_notify("route/list");
++                    }
++                    Ok(())
++                }
++            },
+         }
+     }
+ }
+--- a/netstack/src/link/mod.rs
++++ b/netstack/src/link/mod.rs
+@@ -29,6 +29,8 @@
+ 
+     fn ip_address(&self) -> Option<IpCidr>;
+     fn set_ip_address(&mut self, addr: IpCidr);
++    /// Helox: back to having no address, as before the first one was given.
++    fn clear_ip_address(&mut self);
+ }
+ 
+ #[derive(Default)]
+--- a/netstack/src/link/ethernet.rs
++++ b/netstack/src/link/ethernet.rs
+@@ -421,4 +421,8 @@
+         let IpCidr::Ipv4(addr) = addr;
+         self.ip_address = Some(addr);
+     }
++
++    fn clear_ip_address(&mut self) {
++        self.ip_address = None;
++    }
+ }
+--- a/netstack/src/link/loopback.rs
++++ b/netstack/src/link/loopback.rs
+@@ -59,4 +59,6 @@
+     fn set_ip_address(&mut self, _addr: smoltcp::wire::IpCidr) {
+         todo!()
+     }
++
++    fn clear_ip_address(&mut self) {}
+ }
+--- a/netstack/src/router/route_table.rs
++++ b/netstack/src/router/route_table.rs
+@@ -73,6 +73,11 @@
+         self.rules.retain(|rule| rule.filter != filter);
+     }
+ 
++    /// Helox: every route that leaves by one device, gone (the device lost its address).
++    pub fn remove_device(&mut self, dev: &str) {
++        self.rules.retain(|rule| &*rule.dev != dev);
++    }
++
+     pub fn change_src(&mut self, old_src: IpAddress, new_src: IpAddress) {
+         for rule in self.rules.iter_mut().filter(|rule| rule.src == old_src) {
+             rule.src = new_src;

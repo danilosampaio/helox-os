@@ -1,11 +1,21 @@
 #!/usr/bin/env bash
 # Keeps the machine on the network, as root, from start-up on: joins the wireless network that was chosen
 # in Settings (kept in /etc/webdesk/wifi: name and passphrase, in hexadecimal), and asks for an address
-# while no interface has one. Redox asked once, at start-up, on the one interface it knew.
+# while no interface has one. Redox asked once, at start-up, on the one interface it knew. A cable that
+# is pulled out gives its address back, so that the wireless card can have one; when the cable comes
+# back, it is the wireless card that gives its address back, the cable being the faster.
 
 wifi=/scheme/wifi
 refused=0
 said=""
+cable=unknown
+out=0
+
+# Takes an interface's address away, and its routes with it.
+give_up() {
+    echo "helox-net: $2: $1 gives up $3"
+    echo now > "/scheme/netcfg/ifaces/$1/addr/drop"
+}
 
 while true; do
     # The wireless card, when there is one: its driver says where it stands and takes orders on "control".
@@ -28,6 +38,24 @@ while true; do
         fi
     fi
 
+    # The cable's link, as the card's driver tells it: "up", "down", or "unknown" from a driver that
+    # cannot tell (then nothing here changes: the cable keeps what it has).
+    before="$cable"
+    cable=unknown
+    adapter="$(ls /scheme 2>/dev/null | grep '^network\.' | grep -v '_iwlwifi$' | head -n 1)"
+    [ -n "$adapter" ] && read -r cable < "/scheme/$adapter/link" 2>/dev/null
+    [ -n "$cable" ] || cable=unknown
+    read -r cabled < /scheme/netcfg/ifaces/eth0/addr/list 2>/dev/null
+    read -r aired < /scheme/netcfg/ifaces/wlan0/addr/list 2>/dev/null
+    # Out for two looks in a row, not one: a link that only blinked keeps its address.
+    if [ "$cable" = down ]; then out=$((out + 1)); else out=0; fi
+    [ "$out" -ge 2 ] && [[ "$cabled" == */* ]] && give_up eth0 "the cable is out" "$cabled"
+    [ "$cable" = up ] && [ "$before" = down ] && [[ "$aired" == */* ]] && give_up wlan0 "the cable is back" "$aired"
+    # A wireless network that was left takes its address with it.
+    if [[ "$aired" == */* ]] && { [ "$state" = idle ] || [ "$state" = failed ]; }; then
+        give_up wlan0 "off the wireless network" "$aired"
+    fi
+
     # An address for the first interface that can have one: the cable's whenever, the wireless one's once
     # it is on a network. Only one at a time is given an address: two interfaces on the same network
     # confuse Redox's stack. And one request at a time: the answer comes to one port, whoever asked.
@@ -43,6 +71,7 @@ while true; do
             read -r address < "$at"
             [ "$address" = "Not configured" ] || continue
             [ "$iface" = wlan0 ] && [ "$state" != connected ] && continue
+            [ "$iface" = eth0 ] && [ "$cable" = down ] && continue
             # What came of it goes to the console when it is not what the last try said: without a
             # cable this is tried for ever.
             if answer="$(dhcpd -v "$iface" 2 2>&1)"; then

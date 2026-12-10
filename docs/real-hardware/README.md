@@ -307,6 +307,13 @@ Redox has no wireless networking. Helox has a first one, for one card: the Intel
   choice in `/etc/webdesk/wifi` (root's alone: the passphrase is in it) and tells the driver.
   `helox-net`, root's too and started with the system, joins that network again whenever the card is
   idle, and asks for an address (`dhcpd wlan0`) once it is on.
+- **Cable and wireless:** only one of the two has an address at a time (two interfaces on the same
+  network confuse Redox's stack), and the cable comes first. `helox-net` reads the cable's link from its
+  driver (`/scheme/network.<card>/link`): a cable that is out for six seconds gives its address back
+  (`/scheme/netcfg/ifaces/eth0/addr/drop`), and the wireless card, when it is on a network, is given one;
+  when the cable comes back, the wireless card gives its address back and the cable is asked again. A
+  wired driver that cannot tell its link (`unknown`) keeps the old way: the wireless card gets an address
+  only when the system started without a cable.
 
 ## Test a driver on a real card of this machine
 
