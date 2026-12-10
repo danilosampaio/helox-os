@@ -33,4 +33,6 @@ export const program = {
   /** A person's words about one of those, by its number ("E012") and its file: they go into a text file
    *  beside that file, and to the log under that number. */
   note: (event: string, path: string, words: string) => tell("note", 0, event, path || "-", words.replace(/\s+/g, " ")),
+  /** One of those taken by mistake: its file is removed, and the log says so under its number. */
+  drop: (event: string, path: string) => tell("drop", 0, event, path || "-"),
 };

@@ -242,6 +242,9 @@ out of an eclipse as the start goes on:
   the same mesh, moving, and the moon brought the rest of the way out of the shadow
   (`recipe/base/fbbootlogd-splash.patch`);
 - `webdesk-splash`, a window that stays at the back for as long as the system is up, so that the moments
-  with no page on screen show the backdrop's picture, whose moon is the clear one. The desktop's window is see-through until its page has painted.
+  with no page on screen show the backdrop's picture, whose moon is the clear one. The desktop's window is see-through until its page has painted. The picture comes in gradually: the
+  boot screen before it is the dark ground with the moon in the moon's own place, so the moon is whole from
+  the first moment and the rest grows out of the dark around it in a second; the sign-in page's own things
+  (the strip, the clock, the field) then come in one after another over it.
 
 In the VM the sign-in screen is there about five and a half seconds after power-on.

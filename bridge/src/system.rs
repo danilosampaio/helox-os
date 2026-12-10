@@ -120,12 +120,22 @@ pub fn is_live() -> bool {
     fs::read_to_string("/scheme/sys/env").is_ok_and(|told| told.lines().any(|line| line.strip_prefix("DISK_LIVE_SIZE=").is_some_and(|size| u64::from_str_radix(size.trim(), 16).is_ok_and(|size| size != 0))))
 }
 
-/// The machine's address on the network, its way out and who it asks for names: what Redox keeps in
-/// `/etc/net`. Elsewhere only the address is told, found by asking the system which one it would use.
+/// The machine's address on the network, its way out and who it asks for names. On Redox the address
+/// and the way out are read from the network stack's own table of routes ("default via ROUTER dev eth0
+/// src ADDRESS"): the files of `/etc/net` hold what the image was made with (10.0.2.15, a virtual
+/// machine's address) until something writes them, and the gauge showed that on a real machine. Without
+/// a way out, the first address of a network that is not the machine itself. Elsewhere only the address
+/// is told, found by asking the system which one it would use.
 pub fn network() -> io::Result<Value> {
     let kept = |name: &str| fs::read_to_string(format!("/etc/net/{name}")).ok().map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
+    let routes = fs::read_to_string("/scheme/netcfg/route/list").unwrap_or_default();
+    let after = |line: &str, word: &str| line.split_whitespace().skip_while(|part| *part != word).nth(1).map(str::to_string);
+    let way_out = routes.lines().find(|line| line.starts_with("default via "));
+    let router = way_out.and_then(|line| after(line, "via"));
     let address = if cfg!(target_os = "redox") {
-        kept("ip")
+        way_out
+            .and_then(|line| after(line, "src"))
+            .or_else(|| routes.lines().filter(|line| !line.contains("dev loopback")).find_map(|line| after(line, "src")))
     } else {
         // Nothing is sent: a socket for datagrams only learns which address the system would send from.
         std::net::UdpSocket::bind("0.0.0.0:0").and_then(|socket| socket.connect("192.0.2.1:9").and_then(|()| socket.local_addr())).ok().map(|at| at.ip().to_string())
@@ -137,7 +147,8 @@ pub fn network() -> io::Result<Value> {
     let traffic = fs::read_to_string("/scheme/netcfg/traffic").ok();
     let mut counts = traffic.iter().flat_map(|text| text.split_whitespace()).map(|count| count.parse::<u64>().ok());
     let (received, sent) = (counts.next().flatten(), counts.next().flatten());
-    Ok(json!({ "address": address, "router": kept("ip_router"), "names": kept("dns"), "received": received, "sent": sent }))
+    let router = if cfg!(target_os = "redox") { router } else { kept("ip_router") };
+    Ok(json!({ "address": address, "router": router, "names": kept("dns"), "received": received, "sent": sent }))
 }
 
 /// The wireless card as its driver describes it, in the two files of its scheme: `status`, a `name=value`

@@ -45,6 +45,12 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
 - Mended on 2026-12-09 (`recipe/base/ptyd-foreground-signal.patch` and
   `recipe/relibc/9d-wait-runs-signal-handler.patch`): a program that fills the terminal (htop) kept the
   size the window had when it started. Checked in a VM only, so far.
+- The cable network's driver (RTL8125) once took a whole processor in interrupts, from three minutes into a
+  session to its end, and the processor gauge swung between 5% and 46% with nothing open (real machine,
+  2026-12-09). The driver was changed so that it cannot (see `rtl8125.patch` in the table of patches) and
+  now says in its report which cause it was. The session after it had none, and its counts showed the
+  driver and the chip coming apart in the receive ring when the ring ran full; the ring was made four
+  times as long, which has not been on the card yet.
 - htop shows `Load average: nan`: Redox's port of htop gives no figure there (Redox keeps no load
   average), and `pkg install htop` takes Redox's package.
 - Google Search once answered a search from Firefox's address bar with its robot check and then "sign in

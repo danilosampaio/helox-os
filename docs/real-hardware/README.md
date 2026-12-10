@@ -153,7 +153,9 @@ included, and keeps each as a file of whoever is signed in.
 A notice on the desktop says where the file is, and a small panel at the top of the screen ("E012: captura
 guardada", "O que aconteceu? (opcional)") takes a few words about what went wrong: Enter or "Guardar"
 keeps them in a text file beside the picture or the recording, under the same name ending in `.txt`;
-"Pular", Escape, or leaving the panel alone for 45 seconds adds nothing. The panel is drawn over whatever
+"Pular", Escape, or leaving the panel alone for 45 seconds adds nothing; "Cancelar captura" is for one taken
+by mistake: the file is removed, and the log says under the event's number that it was cancelled (what
+was already written to the stick stays there). The panel is drawn over whatever
 window is in use, which keeps the keyboard until the panel is clicked. The keys work wherever the keyboard is, with the desktop's
 page dead as well: Orbital counts them (`recipe/orbital/7-screen-capture.patch`) and gives the screen to
 `helox-logs`. The session tells it who is signed in (`/tmp/helox-session-user`); it tells the desktop
@@ -221,7 +223,7 @@ standing still; told to shut down, it stayed on the picture of the rings for eve
 wrote the power-off state into the wrong bits of the machine's power register, which only a VM takes for
 "power off", and a restart would have hung as well, the kernel waiting for a PS/2 controller that this PC
 does not have (`recipe/base/acpid-shutdown-sleep-type.patch`, `recipe/kernel/reset-without-8042.patch`).
-The image with these two has not been on the real PC yet. On a real machine it is Redox's own hardware
+With these two the PC restarts (seen 2026-12-07) and shuts down (seen 2026-12-10) when told to. On a real machine it is Redox's own hardware
 support that decides, and these are the things worth noting when trying one:
 
 | Check | If it fails |

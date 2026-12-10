@@ -110,6 +110,8 @@ const pt = {
     describe: "O que aconteceu? (opcional)",
     keep: "Guardar",
     skip: "Pular",
+    drop: "Cancelar captura",
+    dropped: (event: string) => `${event}: captura descartada`,
   },
   sound: {
     name: "Volume",
@@ -257,6 +259,8 @@ const en: typeof pt = {
     describe: "What happened? (optional)",
     keep: "Keep",
     skip: "Skip",
+    drop: "Discard capture",
+    dropped: (event) => `${event}: capture discarded`,
   },
   sound: {
     name: "Volume",

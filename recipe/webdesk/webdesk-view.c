@@ -313,6 +313,26 @@ static void on_page_asked(WebKitUserContentManager *manager, WebKitJavascriptRes
             g_free(line);
             g_free(beside);
         }
+    } else if (g_str_equal(deed, "drop") && count == 4 && strlen(said[2]) == 4 && (said[2][0] == 'E' || said[2][0] == 'A')
+               && g_ascii_isdigit(said[2][1]) && g_ascii_isdigit(said[2][2]) && g_ascii_isdigit(said[2][3])) {
+        /* A picture or a recording taken by mistake: the person's file is removed, with the text file
+           beside it if there is one, and the log is told under the event's number, in the place of a
+           description (what was already written to the stick stays there, marked by this line). */
+        char *path = g_strdup_printf("/tmp/webdesk-%s/notes.log", g_get_user_name());
+        char *line = g_strdup_printf("%s description: (cancelled by the person: taken by mistake, file removed)\n", said[2]);
+        int file = open(path, O_WRONLY | O_APPEND | O_CREAT, 0600);
+        if (file < 0 || write(file, line, strlen(line)) < 0) g_printerr("webdesk-view: the cancelling of %s could not be kept\n", said[2]);
+        if (file >= 0) close(file);
+        g_free(line);
+        g_free(path);
+        const char *ending = strrchr(said[3], '.');
+        if (g_str_has_prefix(said[3], g_get_home_dir()) && !strstr(said[3], "/../") && ending && (g_str_equal(ending, ".png") || g_str_equal(ending, ".avi"))
+            && g_file_test(said[3], G_FILE_TEST_IS_REGULAR)) {
+            char *beside = g_strdup_printf("%.*s.txt", (int)(ending - said[3]), said[3]);
+            if (unlink(said[3]) < 0) g_printerr("webdesk-view: %s could not be removed\n", said[3]);
+            unlink(beside);
+            g_free(beside);
+        }
     } else if (g_str_equal(deed, "capture") && count == 3 && (g_str_equal(said[2], "shot") || g_str_equal(said[2], "record"))) {
         /* Orbital counts the request, helox-logs takes the picture or starts and ends the recording. */
         char *line = g_strdup_printf("capture %s", said[2]);

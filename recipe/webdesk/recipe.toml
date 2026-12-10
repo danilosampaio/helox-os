@@ -23,7 +23,7 @@ ${CC} ${CPPFLAGS} ${CFLAGS} -fPIC -shared -Wl,-soname,libpulse.so.0 "${COOKBOOK_
 ${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} "${COOKBOOK_RECIPE}/webdesk-shell.c" -o webdesk-shell
 ${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} $("${PKG_CONFIG}" --cflags libjpeg libpng16) \
     "${COOKBOOK_RECIPE}/helox-logs.c" -o helox-logs $("${PKG_CONFIG}" --libs libjpeg libpng16)
-${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} $("${PKG_CONFIG}" --cflags orbital libjpeg) "${COOKBOOK_RECIPE}/webdesk-splash.c" -o webdesk-splash $("${PKG_CONFIG}" --libs orbital libjpeg)
+${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} $("${PKG_CONFIG}" --cflags orbital libjpeg) "${COOKBOOK_RECIPE}/webdesk-splash.c" -o webdesk-splash $("${PKG_CONFIG}" --libs orbital libjpeg) -lm
 
 mkdir -pv "${COOKBOOK_STAGE}/usr/bin" "${COOKBOOK_STAGE}/usr/share/webdesk" "${COOKBOOK_STAGE}/usr/lib"
 cp -v libpulse.so.0 "${COOKBOOK_STAGE}/usr/lib/"

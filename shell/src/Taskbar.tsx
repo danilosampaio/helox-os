@@ -65,8 +65,8 @@ export function Taskbar({ windows, active, dispatch, outside, onOutside, onWindo
         Helox
       </button>
       <div role="toolbar" className="running flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-        {inUse && <span className="in-use mr-1.5 max-w-[40%] truncate text-[11px] text-foreground/85">{inUse}</span>}
-        {/* A window as large as it goes has no title bar of its own (Orbital leaves it out): its buttons are here. */}
+        {/* A window as large as it goes has no title bar of its own (Orbital leaves it out): its buttons are here,
+            before its name: after it they moved with the name's length. */}
         {outsideInUse?.maximized && (
           <span className="mr-1.5 flex flex-none items-center gap-1">
             <button type="button" aria-label={t.minimize} title={t.minimize} className={BUTTON} onClick={() => onWindow(outsideInUse.id, "hide")}>
@@ -80,6 +80,7 @@ export function Taskbar({ windows, active, dispatch, outside, onOutside, onWindo
             </button>
           </span>
         )}
+        {inUse && <span className="in-use mr-1.5 max-w-[40%] truncate text-[11px] text-foreground/85">{inUse}</span>}
         {windows.filter((win) => win.minimized).map((win) => (
           <button key={win.id} type="button" className={TAB} onClick={() => dispatch({ type: "focus", id: win.id })}>
             {titleOf(win)}

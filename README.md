@@ -12,30 +12,20 @@ and htop runs.*
 
 ## Install: a bootable USB stick
 
-Starting a machine from the stick changes nothing on it: the whole system is read into memory and runs
-from there. No disk of the machine is touched unless the Install app is used.
-
-What the machine needs: UEFI firmware with Secure Boot off, 4 GB of memory or more, and a stick of 8 GB or
-more, **whose contents are lost**.
-
-On Linux, one line downloads the published image (about 540 MB), checks it, lists the USB disks it fits
-on, writes only after the disk's name is typed, and reads the stick back to compare:
+On Linux, with a stick of 8 GB or more **whose contents are lost**:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/danilosampaio/helox-os/main/make-stick.sh | bash
 ```
 
-(That line works once this repository is public and has a release tagged `live`. Until then, from a copy
-of the repository: `./build-image.sh live`, which needs podman, and then `./make-stick.sh`, which asks the
-same questions and writes the image just built.)
+It downloads the image, asks which stick, writes it and checks it. Start the machine from the stick (UEFI,
+Secure Boot off, 4 GB of memory) and sign in as `user`, with no password. Nothing on the machine's disks is
+touched.
 
-Then restart the machine with the stick in, press the key of the firmware's boot menu at power-on (often
-F12, F10, F8 or Esc) and choose the stick. A moon comes out of an eclipse while the system loads, then the
-sign-in screen: sign in as `user`, with no password.
-
-Every step by hand, the record a session leaves on the stick, installing Helox on a disk beside another
-system, and the wireless network: [docs/real-hardware](docs/real-hardware/README.md). In a virtual machine
-instead: [docs/build](docs/build/README.md).
+Until this repository is public that line has nothing to download: build the image and write it with
+`./build-image.sh live && ./make-stick.sh`. The steps by hand, the record a session leaves on the stick and
+installing on a disk are in [docs/real-hardware](docs/real-hardware/README.md); running in a virtual
+machine, in [docs/build](docs/build/README.md).
 
 ## How Helox is built on Redox
 
@@ -129,6 +119,21 @@ end: [docs/architecture](docs/architecture/README.md).
 Inside the code the desktop is still called by its working name, "webdesk" (`webdesk-bridge`,
 `websession`, `/usr/share/webdesk`).
 
+## Helox beside Redox as it comes
+
+The web desktop has a price. Both systems in the same virtual machine (4 processors, 4 GB, 1920x1080):
+
+| | Redox as it comes | Helox |
+|---|---|---|
+| From power-on to the sign-in screen | 2.5 s | 13.2 s |
+| From signing in to the desktop | under 1 s | 11.2 s |
+| Memory in use at the desktop, nothing open | 299 MB | 1146 MB |
+| Processor time of a desktop left alone, of one processor | 0.8% | 58.8% |
+| The system on its disk | 382 MB | 1256 MB |
+
+The difference is the web engine that draws Helox's desktop, in software, and the animation it paints.
+How it was measured and what is behind each line: [docs/benchmark](docs/benchmark/README.md).
+
 ## Documentation
 
 | Page | What is there |
@@ -140,6 +145,7 @@ Inside the code the desktop is still called by its working name, "webdesk" (`web
 | [docs/firefox](docs/firefox/README.md) | What it took to make Firefox run on Redox: a window, sound, YouTube |
 | [docs/redox](docs/redox/README.md) | What Redox made necessary; every change we keep to Redox's own code; installing and updating packages with `pkg`; the rest of Redox, which comes ready-made |
 | [docs/redox-pitfalls](docs/redox-pitfalls/README.md) | What Redox does differently from what a Linux program expects, with the tests that show it; where Redox's own book answers which question |
+| [docs/benchmark](docs/benchmark/README.md) | What Helox's desktop costs beside Redox's own: start, memory, processor, disk, and how it was measured |
 | [docs/known-problems](docs/known-problems/README.md) | What does not work, or not well |
 | [docs/history](docs/history/README.md) | The first trial of WebKit on Redox, with its measurements |
 

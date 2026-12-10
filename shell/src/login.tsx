@@ -70,7 +70,7 @@ function Login() {
         if (!(event.target as HTMLElement).closest("input, button, [role=menu]")) event.preventDefault();
       }}
     >
-      <header className="relative z-10 flex h-7 flex-none items-center justify-between border-b border-primary/15 px-3 font-mono text-xs tracking-[0.18em] uppercase">
+      <header className="hud-arrive relative z-10 flex h-7 flex-none items-center justify-between border-b border-primary/15 px-3 font-mono text-xs tracking-[0.18em] uppercase" style={{ animationDelay: "0.3s" }}>
         <span className="hud-glow flex h-6 items-center gap-2 font-semibold text-primary">
           <svg aria-hidden viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5">
             <path d="M8 1.2 14 4.6v6.8L8 14.8 2 11.4V4.6Z" />
@@ -83,11 +83,14 @@ function Login() {
         </span>
       </header>
       <main className="relative min-h-0 flex-1 overflow-hidden">
-        <Backdrop />
+        <div className="hud-arrive absolute inset-0" style={{ animationDelay: "0.7s" }}>
+          <Backdrop />
+        </div>
         <form
           onSubmit={submit}
           aria-label={t.login.title}
-          className={cn("absolute top-[54%] left-1/2 grid -translate-x-1/2 justify-items-center gap-2 transition-opacity duration-500", leaving && "opacity-0")}
+          className={cn("hud-arrive absolute top-[54%] left-1/2 grid -translate-x-1/2 justify-items-center gap-2 transition-opacity duration-500", leaving && "opacity-0")}
+          style={{ animationDelay: "1.2s" }}
           onKeyDown={(event) => {
             if (event.key === "Escape" && stage === "password") back();
           }}
