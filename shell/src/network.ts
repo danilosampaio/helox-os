@@ -10,8 +10,8 @@ import { notify } from "./notices";
  * out since it was last asked (nothing where the system does not count them), and how the first went
  * over the last two minutes.
  */
-export type Network = { address: string | null; router: string | null; names: string | null; down: number | null; up: number | null; past: number[] };
-type Told = { address: string | null; router: string | null; names: string | null; received?: number | null; sent?: number | null };
+export type Network = { address: string | null; router: string | null; names: string | null; wireless: boolean; down: number | null; up: number | null; past: number[] };
+type Told = { address: string | null; router: string | null; names: string | null; wireless?: boolean; received?: number | null; sent?: number | null };
 
 const REMEMBERED = 60;
 
@@ -37,7 +37,7 @@ export function useNetwork(): Network | null {
             }
             before = { received: now.received, sent: now.sent, at };
           }
-          setNetwork({ address: now.address, router: now.router, names: now.names, down, up, past });
+          setNetwork({ address: now.address, router: now.router, names: now.names, wireless: now.wireless === true, down, up, past });
           const on = now.address !== null;
           if (last !== null && last !== on) notify(on ? t.network.back(now.address!) : t.network.lost);
           last = on;

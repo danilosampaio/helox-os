@@ -172,7 +172,9 @@ pub fn network() -> io::Result<Value> {
     let mut counts = traffic.iter().flat_map(|text| text.split_whitespace()).map(|count| count.parse::<u64>().ok());
     let (received, sent) = (counts.next().flatten(), counts.next().flatten());
     let router = if cfg!(target_os = "redox") { router } else { kept("ip_router") };
-    Ok(json!({ "address": address, "router": router, "names": kept("dns"), "received": received, "sent": sent }))
+    // Whether the way out is the wireless card (the stack names it wlan0), for the sign on the desktop.
+    let wireless = way_out.and_then(|line| after(line, "dev")).is_some_and(|device| device == "wlan0");
+    Ok(json!({ "address": address, "router": router, "names": kept("dns"), "wireless": wireless, "received": received, "sent": sent }))
 }
 
 /// The wireless card as its driver describes it, in the two files of its scheme: `status`, a `name=value`

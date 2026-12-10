@@ -90,7 +90,30 @@
 +}
 --- a/drivers/net/rtl8168d/src/device8125.rs
 +++ b/drivers/net/rtl8168d/src/device8125.rs
-@@ -136,6 +136,10 @@
+@@ -104,6 +104,10 @@
+     counts: Counts,
+     /// Interrupts since the clock last looked.
+     since_look: u32,
++    /// Whether the cable side was up when last looked at (every interrupt and every look of the clock).
++    linked: bool,
++    /// When the chip was last set up again for a link that came back.
++    set_up_at: Option<Instant>,
+ }
+ 
+ /// What the driver did since it started, said in the log every ten seconds in which any of it
+@@ -127,8 +131,10 @@
+     received_bad: u64,
+     sent: u64,
+     sent_bytes: u64,
+-    /// Packets given up because the chip's ring stayed full.
++    /// Packets given up because the chip's ring stayed full, or because there was no link.
+     not_sent: u64,
++    /// Times the chip was set up again because the link had come back.
++    set_up_again: u64,
+ }
+ 
+ impl NetworkAdapter for Rtl8125 {
+@@ -136,6 +142,10 @@
          self.mac_address
      }
  
@@ -101,6 +124,123 @@
      fn available_for_read(&mut self) -> usize {
          self.catch_up();
          self.next_read()
+@@ -181,8 +191,16 @@
+             return Err(Error::new(EMSGSIZE));
+         }
+ 
+-        // With no cable the chip sends nothing and its ring stays full. A network may lose a
+-        // packet; whoever writes here (the network stack, for the whole system) must not be held.
++        // With no cable the chip sends nothing: the packet is lost at once, and the ring is not
++        // filled with packets for a link that is not there.
++        if !self.linked {
++            self.counts.not_sent += 1;
++            self.report();
++            return Ok(buf.len());
++        }
++
++        // A ring that stays full all the same: a network may lose a packet; whoever writes here
++        // (the network stack, for the whole system) must not be held.
+         let wait = Instant::now();
+         while self.transmit_ring[self.transmit_i].ctrl.readf(OWN) {
+             if wait.elapsed() > Duration::from_millis(20) {
+@@ -239,6 +257,8 @@
+             mac_address: [0; 6],
+             counts: Counts::default(),
+             since_look: 0,
++            linked: false,
++            set_up_at: None,
+         };
+ 
+         module.init()?;
+@@ -356,8 +376,25 @@
+                 self.counts.by_cause[bit] += 1;
+             }
+         }
+-        if isr & 1 << 5 != 0 {
++        // The link, looked at every time and not only when the chip tells of a change. When it
++        // comes back the chip is set up again from the start, as the maker's own driver does: on
++        // the real machine, after the cable was out and in again, the chip said "link up" and
++        // then neither received a packet nor sent one for as long as the system ran.
++        let up = self.r16(PHY_STATUS) & u16::from(LINK_UP) != 0;
++        if up != self.linked {
+             log::info!("link {}", self.link());
++            // Not twice within five seconds: should the setting up itself ever take the link away
++            // for a moment, this would otherwise go round for ever.
++            if up && self.set_up_at.map_or(true, |at| at.elapsed() > Duration::from_secs(5)) {
++                self.set_up_at = Some(Instant::now());
++                self.counts.set_up_again += 1;
++                if self.init().is_err() {
++                    log::error!("the chip could not be set up again after the link came back");
++                }
++                // `init` leaves the chip free to interrupt; here it stays quiet until `listen`.
++                self.w32(INTR_MASK, 0);
++            }
++            self.linked = up;
+         }
+         self.report();
+         isr & INTERRUPTS != 0
+@@ -412,9 +449,9 @@
+                 .map(|(bit, n)| format!("{bit}:{n}")).collect::<Vec<_>>().join(" ");
+             let waiting = (0..self.receive_ring.len()).filter(|i| !self.receive_ring[*i].ctrl.readf(OWN)).count();
+             log::info!(
+-                "RTL8125: {} interrupts and {} causes found by the clock (causes {:#X}; times each, by bit: {}; kept quiet {} times), received {} packets ({} bytes, {} damaged; ring at {}, {} waiting, caught up {} times), sent {} ({} bytes, {} given up), link {}",
++                "RTL8125: {} interrupts and {} causes found by the clock (causes {:#X}; times each, by bit: {}; kept quiet {} times), received {} packets ({} bytes, {} damaged; ring at {}, {} waiting, caught up {} times), sent {} ({} bytes, {} given up), set up again {} times, link {}",
+                 c.interrupts, c.found_by_clock, c.causes, by_cause, c.kept_quiet, c.received, c.received_bytes, c.received_bad,
+-                self.receive_i, waiting, c.caught_up, c.sent, c.sent_bytes, c.not_sent,
++                self.receive_i, waiting, c.caught_up, c.sent, c.sent_bytes, c.not_sent, c.set_up_again,
+                 self.link()
+             );
+             *said = Some((Instant::now(), c));
+@@ -512,7 +549,12 @@
+         if let Some(rd) = self.receive_ring.last_mut() {
+             rd.ctrl.writef(EOR, true);
+         }
++        // Both rings from their first place, and nothing left in the transmit ring from before
++        // (this runs again when the link comes back).
++        self.receive_i = 0;
++        self.transmit_i = 0;
+         for i in 0..self.transmit_ring.len() {
++            self.transmit_ring[i].ctrl.write(0);
+             self.transmit_ring[i]
+                 .buffer_low
+                 .write(self.transmit_buffer[i].physical() as u32);
+@@ -615,6 +657,7 @@
+         self.w32(INTR_STATUS, 0xFFFF_FFFF);
+         self.w32(INTR_MASK, INTERRUPTS);
+ 
++        self.linked = self.r16(PHY_STATUS) & u16::from(LINK_UP) != 0;
+         log::info!("RTL8125 started, link {}", self.link());
+         Ok(())
+     }
+--- a/drivers/net/rtl8168d/src/device.rs
++++ b/drivers/net/rtl8168d/src/device.rs
+@@ -84,6 +84,10 @@
+         self.mac_address
+     }
+ 
++    fn link_is_up(&mut self) -> Option<bool> {
++        Some(self.regs.phys_sts.read() & 1 << 1 != 0)
++    }
++
+     fn available_for_read(&mut self) -> usize {
+         self.next_read()
+     }
+--- a/drivers/net/rtl8168d/src/main.rs
++++ b/drivers/net/rtl8168d/src/main.rs
+@@ -83,6 +83,13 @@
+             Device::Rtl8125(device) => device.write_packet(buf),
+         }
+     }
++
++    fn link_is_up(&mut self) -> Option<bool> {
++        match self {
++            Device::Rtl8168(device) => device.link_is_up(),
++            Device::Rtl8125(device) => device.link_is_up(),
++        }
++    }
+ }
+ 
+ use std::ops::{Add, Div, Rem};
 --- a/drivers/net/e1000d/src/device.rs
 +++ b/drivers/net/e1000d/src/device.rs
 @@ -120,6 +120,10 @@

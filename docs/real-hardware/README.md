@@ -197,6 +197,9 @@ failed), each with its line number. By hand:
 `udisksctl mount -b /dev/sdX4`, then `cat -s "/run/media/$USER/HELOX LOGS/helox.log"` and
 `tar -xf "/run/media/$USER/HELOX LOGS/media.tar"`.
 
+In Claude Code, `/helox-logs` (`.claude/commands/helox-logs.md`) runs the script, looks at each event's
+picture beside the log of that moment, and lists what it found before anything is changed.
+
 The stick then holds what the session printed and showed: names of the networks around, the machine's
 addresses, titles of windows, what programs wrote to their error output, whatever was on the screen when a
 picture was taken. Passwords typed are not in the text, and the wireless passphrase is not either; a

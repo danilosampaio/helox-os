@@ -14,7 +14,7 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
 | Web browser | Firefox, Redox's port of it: a program of its own, in a window of its own (see "Firefox") |
 | Settings | Keyboard layout, language (Portuguese or English), time zone, and the password of the person signed in |
 | System monitor | Processor, memory and disk in use, how the first two went over the last two minutes, and the processes |
-| Meters | At the right of the top strip: processor, memory, disk and network, each a small drawing that opens into its figures; made of the same parts as the System monitor (`shell/src/meters.tsx`) |
+| Meters | At the right of the top strip: processor, memory, disk and network, each a small drawing that opens into its figures; made of the same parts as the System monitor (`shell/src/meters.tsx`). The network one also lists the wireless networks, to join one or leave it from there (the same part as in Settings, `shell/src/Wireless.tsx`), and its sign tells cable from wireless |
 | Notices | Short messages at the top right, from the desktop or from an app (`shell.notify`), gone after a few seconds |
 | Screenshot and recording | Print Screen, Ctrl+Alt+S or the camera in the strip: a picture of the whole screen, the windows of every program included, in the Pictures folder. Ctrl+Alt+R or the button beside the camera: a recording of the screen, started and ended, in the Videos folder ("The record of a session") |
 | Volume | A button in the strip, on machines whose sound the system can play: a slider from 0 to 100 and a mute button; a short note is played at the loudness chosen. The bridge reads and writes Redox's mixer (`/scheme/audio/volume`; `sound.status`, `sound.volume`) |

@@ -1,15 +1,17 @@
 import { cn } from "cn";
-import { Cpu, EthernetPort, HardDrive, MemoryStick, Unplug, type LucideIcon } from "lucide-react";
+import { Cpu, EthernetPort, HardDrive, MemoryStick, Unplug, Wifi, type LucideIcon } from "lucide-react";
 import { Popover } from "radix-ui";
 import { useState, type ReactNode } from "react";
 
 import { t } from "./messages";
 import { Gauge, Level, sizeText, Trend, type Reading } from "./meters";
 import type { Network } from "./network";
+import { bridge } from "./system";
 import { useVeil } from "./veil";
+import { Wireless } from "./Wireless";
 
 /** One meter of the strip: its sign and a small drawing of the measure, and a panel with the rest when chosen. */
-function Meter({ label, Icon, hot, drawing, children }: { label: string; Icon: LucideIcon; hot?: boolean; drawing: ReactNode; children: ReactNode }) {
+function Meter({ label, Icon, hot, wide, drawing, children }: { label: string; Icon: LucideIcon; hot?: boolean; wide?: boolean; drawing: ReactNode; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   useVeil(open, () => setOpen(false));
   return (
@@ -29,7 +31,7 @@ function Meter({ label, Icon, hot, drawing, children }: { label: string; Icon: L
         <Popover.Content
           align="end"
           sideOffset={8}
-          className="hud-corners relative z-50 grid w-72 gap-3 border border-primary/40 bg-card p-4 text-sm text-foreground shadow-[0_0_14px_-8px_var(--primary)] outline-none"
+          className={cn("hud-corners relative z-50 grid gap-3 border border-primary/40 bg-card p-4 text-sm text-foreground shadow-[0_0_14px_-8px_var(--primary)] outline-none", wide ? "w-104" : "w-72")}
         >
           {children}
         </Popover.Content>
@@ -93,13 +95,16 @@ export function SystemTray({ reading, network, onMonitor }: { reading: Reading |
         </>
       )}
       {network && (
-        <Meter label={network.address ? t.network.on(network.address) : t.network.off} Icon={network.address ? EthernetPort : Unplug} hot={!network.address} drawing={null}>
+        <Meter label={network.address ? t.network.on(network.address) : t.network.off} Icon={!network.address ? Unplug : network.wireless ? Wifi : EthernetPort} hot={!network.address} wide drawing={null}>
           <h2 className="font-mono text-xs font-semibold tracking-[0.2em] text-primary uppercase">{t.tray.network}</h2>
           <dl className="grid gap-1">
             <Fact name={t.tray.address} value={network.address ?? t.network.off} />
             <Fact name={t.tray.router} value={network.router ?? "—"} />
             <Fact name={t.tray.names} value={network.names ?? "—"} />
           </dl>
+          {/* The wireless networks, to join one or leave it from here: the same part as in Settings. */}
+          <h2 className="border-t border-primary/25 pt-3 font-mono text-xs font-semibold tracking-[0.2em] text-primary uppercase">{t.settings.wifi}</h2>
+          <Wireless strip call={(method, params) => bridge.call(method, params)} />
         </Meter>
       )}
     </div>
