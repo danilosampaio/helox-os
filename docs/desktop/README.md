@@ -94,8 +94,10 @@ list is read by asking again and again (every 300 ms), since Orbital has no way 
 The dock shows each app with an icon in colour inside its ring, which alone is in the desktop's own
 light: Microsoft's Fluent colour icons (MIT licence), kept in `shell/static/icons/fluent/`,
 the whole set, each app naming its icon. The browser has the icon this build of Firefox carries (the fox
-itself is Mozilla's mark, for its own builds). A press of the right button on an icon opens the set, to
-choose another for that app; the choice is kept for the person (`shell/src/icons.ts`).
+itself is Mozilla's mark, for its own builds). A press of the right button on an icon opens the icons to
+choose another for that app from: that set (199) and Microsoft's Fluent Emoji, flat (1591, MIT licence,
+`shell/static/icons/emoji/`), narrowed down by the words typed in the search box (the names are in
+English: `game`, `music`, `cat`). The choice is kept for the person (`shell/src/icons.ts`).
 
 After the desktop's own eight, behind a divider, come the apps that packages installed: what Redox's
 packages leave in `/usr/share/ui/apps` (a file for each program with a window: its name and the program

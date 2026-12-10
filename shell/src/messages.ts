@@ -18,7 +18,13 @@ const pt = {
     back: (address: string) => `Rede de volta: ${address}`,
   },
   appFailed: (name: string) => `Não foi possível abrir ${name}.`,
-  dockIcon: { title: (name: string) => `Ícone de ${name}`, usual: "O de sempre" },
+  dockIcon: {
+    title: (name: string) => `Ícone de ${name}`,
+    usual: "O de sempre",
+    search: "Buscar pelo nome, em inglês: game, music, cat…",
+    count: (found: number) => (found === 0 ? "Nenhum ícone com esse nome." : found === 1 ? "1 ícone." : `${found} ícones.`),
+    some: (shown: number, found: number) => `Mostrando ${shown} de ${found} ícones: digite para achar os outros.`,
+  },
   shot: { saved: (path: string) => `Captura de tela guardada em ${path}`, failed: "A captura de tela não deu certo.", name: "Captura de tela" },
   monitor: {
     processor: "Processador",
@@ -169,7 +175,13 @@ const en: typeof pt = {
     back: (address) => `Network back: ${address}`,
   },
   appFailed: (name) => `${name} could not be opened.`,
-  dockIcon: { title: (name) => `Icon of ${name}`, usual: "The usual one" },
+  dockIcon: {
+    title: (name) => `Icon of ${name}`,
+    usual: "The usual one",
+    search: "Search by name: game, music, cat…",
+    count: (found) => (found === 0 ? "No icon by that name." : found === 1 ? "1 icon." : `${found} icons.`),
+    some: (shown, found) => `Showing ${shown} of ${found} icons: type to find the others.`,
+  },
   shot: { saved: (path) => `Screenshot kept in ${path}`, failed: "The screenshot did not work.", name: "Screenshot" },
   monitor: {
     processor: "Processor",

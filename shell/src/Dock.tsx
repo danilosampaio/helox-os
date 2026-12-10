@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { App } from "./apps";
 import { draw, HORIZON, RIPPLE_LIFE, type Ripple } from "./fabric";
 import { IconPicker } from "./IconPicker";
-import { useChosenIcons } from "./icons";
+import { iconFile, useChosenIcons } from "./icons";
 import { t } from "./messages";
 import { useVeil } from "./veil";
 
@@ -34,7 +34,7 @@ export function Dock({ apps, installedFrom, running, onLaunch, covered = false }
   const [missing, setMissing] = useState<Record<string, number>>({});
   const chosen = useChosenIcons();
   const [choosing, setChoosing] = useState<App | null>(null);
-  const pictures = (app: App) => (SET ? [...(app.own && !chosen[app.id] ? [`file://${app.own}`] : []), `icons/${SET}/${chosen[app.id] ?? app.icon}.svg`] : []);
+  const pictures = (app: App) => (SET ? [...(app.own && !chosen[app.id] ? [`file://${app.own}`] : []), iconFile(chosen[app.id] ?? app.icon)] : []);
   const picture = (app: App) => pictures(app)[chosen[app.id] ? 0 : (missing[app.id] ?? 0)];
   /** Where the pointer is across the dock, while it is over it. */
   const pointer = useRef<number | null>(null);
