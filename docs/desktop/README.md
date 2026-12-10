@@ -87,3 +87,18 @@ and Firefox, which has a section of its own below.
 Not there yet: the dock does not mark the COSMIC programs as running. Nothing opens a picture: the
 desktop's picture viewer went with its file manager, and COSMIC Files has no app to hand one to. The window
 list is read by asking again and again (every 300 ms), since Orbital has no way yet to tell of a change.
+
+## The dock's icons
+
+The dock shows each app with an icon in colour inside its ring, which alone is in the desktop's own
+light: Microsoft's Fluent colour icons (MIT licence), kept in `shell/static/icons/fluent/`, a file for
+each app. The browser has the icon this build of Firefox carries (the fox itself is Mozilla's mark, for
+its own builds). The dock's apps are a list in `shell/src/apps.ts`: a package installed with `pkg` does
+not come to the dock, and the icon set has pictures of things, not of programs. Before 2026-12-10 the
+icons were line drawings in the desktop's light, on a disc; they come back with a file, read at sign-in:
+
+```bash
+echo neon | sudo tee /etc/webdesk/dock-icons
+```
+
+(Tried and left: each app's own icon, cut round or not, and Icons8's Flat Color Icons.)

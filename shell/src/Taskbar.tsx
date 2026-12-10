@@ -66,8 +66,9 @@ export function Taskbar({ windows, active, dispatch, outside, onOutside, onWindo
       </button>
       <div role="toolbar" className="running flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
         {/* A window as large as it goes has no title bar of its own (Orbital leaves it out): its buttons are here,
-            before its name: after it they moved with the name's length. */}
-        {outsideInUse?.maximized && (
+            before its name: after it they moved with the name's length. Not for a window that has buttons of
+            its own in its own bar: there they would be there twice. */}
+        {outsideInUse?.maximized && !outsideInUse.ownButtons && (
           <span className="mr-1.5 flex flex-none items-center gap-1">
             <button type="button" aria-label={t.minimize} title={t.minimize} className={BUTTON} onClick={() => onWindow(outsideInUse.id, "hide")}>
               <Minus aria-hidden className="size-3" />

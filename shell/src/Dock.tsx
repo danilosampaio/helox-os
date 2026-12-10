@@ -7,6 +7,13 @@ import { useVeil } from "./veil";
 
 type Props = { apps: readonly App[]; running: ReadonlySet<App["id"]>; onLaunch: (app: App) => void };
 
+/** The dock's icons are in colour inside the ring, which alone stays in the desktop's light: Microsoft's
+ *  Fluent colour icons (MIT licence), a file for each app in static/icons/fluent/. With `icons=neon` in
+ *  the page's address (the session gives it when the file /etc/webdesk/dock-icons says "neon"), or for an
+ *  app that has no file there, the line icon in the desktop's light, as the dock had before. */
+const asked = new URLSearchParams(location.hash.slice(1)).get("icons") ?? new URLSearchParams(location.search).get("icons");
+const SET = asked === "neon" ? null : "fluent";
+
 /** How far the pointer's pull on an icon reaches, in pixels. */
 const PULL = 60;
 
@@ -18,6 +25,10 @@ export function Dock({ apps, running, onLaunch }: Props) {
   const footer = useRef<HTMLElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const icons = useRef<(HTMLButtonElement | null)[]>([]);
+  // How many of an app's pictures could not be had: its own icon first (if it has one), then the set's.
+  const [missing, setMissing] = useState<Record<string, number>>({});
+  const pictures = (app: (typeof apps)[number]) => (SET ? [...(app.own ? [`file://${app.own}`] : []), `icons/${SET}/${app.id}.svg`] : []);
+  const picture = (app: (typeof apps)[number]) => pictures(app)[missing[app.id] ?? 0];
   /** Where the pointer is across the dock, while it is over it. */
   const pointer = useRef<number | null>(null);
   const ripples = useRef<Ripple[]>([]);
@@ -128,9 +139,14 @@ export function Dock({ apps, running, onLaunch }: Props) {
             <svg aria-hidden viewBox="0 0 60 60" className="absolute inset-0 size-full overflow-visible">
               <circle cx="30" cy="30" r="29" fill="#02121b" stroke="currentColor" strokeWidth="1.5" className="opacity-90" />
               <circle cx="30" cy="30" r="24.5" fill="none" stroke="currentColor" strokeWidth="3" strokeDasharray="34 8 6 8" className="hud-turn opacity-70 group-hover:opacity-100 group-focus-visible:opacity-100" />
-              <circle cx="30" cy="30" r="19.5" fill="url(#dock-disc)" stroke="currentColor" strokeWidth="0.75" className="opacity-95" />
+              {/* The inner disc is the ground of a line icon; an icon in colour stands in the ring by itself, larger. */}
+              {!picture(app) && <circle cx="30" cy="30" r="19.5" fill="url(#dock-disc)" stroke="currentColor" strokeWidth="0.75" className="opacity-95" />}
             </svg>
-            <app.Icon aria-hidden className="relative size-5 drop-shadow-[0_0_3px_var(--primary)]" />
+            {picture(app) ? (
+              <img aria-hidden alt="" src={picture(app)} draggable={false} className="relative size-[33px]" onError={() => setMissing((before) => ({ ...before, [app.id]: (before[app.id] ?? 0) + 1 }))} />
+            ) : (
+              <app.Icon aria-hidden className="relative size-5 drop-shadow-[0_0_3px_var(--primary)]" />
+            )}
             <span className="pointer-events-none absolute -top-6 border border-primary/60 bg-background/90 px-2 py-0.5 font-mono text-[11px] tracking-[0.18em] whitespace-nowrap text-foreground uppercase opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
               {app.title}
             </span>

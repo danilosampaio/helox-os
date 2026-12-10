@@ -295,6 +295,9 @@ static void on_page_asked(WebKitUserContentManager *manager, WebKitJavascriptRes
            desktop: helox-logs follows those files, so the words reach the log on the stick, where one is
            kept. And in a text file beside the picture or the recording itself, when it is a file of this
            person's: the same name, ending in ".txt". */
+        char *folder = g_strdup_printf("/tmp/webdesk-%s", g_get_user_name());
+        g_mkdir_with_parents(folder, 0700); /* the sign-in screen's user has none until now */
+        g_free(folder);
         char *path = g_strdup_printf("/tmp/webdesk-%s/notes.log", g_get_user_name());
         char *line = g_strdup_printf("%s description: %s\n", said[2], said[4]);
         int file = open(path, O_WRONLY | O_APPEND | O_CREAT, 0600);
@@ -318,6 +321,9 @@ static void on_page_asked(WebKitUserContentManager *manager, WebKitJavascriptRes
         /* A picture or a recording taken by mistake: the person's file is removed, with the text file
            beside it if there is one, and the log is told under the event's number, in the place of a
            description (what was already written to the stick stays there, marked by this line). */
+        char *folder = g_strdup_printf("/tmp/webdesk-%s", g_get_user_name());
+        g_mkdir_with_parents(folder, 0700); /* the sign-in screen's user has none until now */
+        g_free(folder);
         char *path = g_strdup_printf("/tmp/webdesk-%s/notes.log", g_get_user_name());
         char *line = g_strdup_printf("%s description: (cancelled by the person: taken by mistake, file removed)\n", said[2]);
         int file = open(path, O_WRONLY | O_APPEND | O_CREAT, 0600);

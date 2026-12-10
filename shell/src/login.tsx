@@ -3,8 +3,11 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 
 import { Backdrop } from "./Backdrop";
+import { CaptureButtons } from "./CaptureButtons";
+import { CaptureNote } from "./CaptureNote";
 import { errorText, language, t } from "./messages";
 import { PowerMenu } from "./PowerMenu";
+import { program } from "./program";
 import { bridge } from "./system";
 import { wallReady } from "./wall";
 
@@ -67,7 +70,7 @@ function Login() {
       className="hud-wall relative flex h-full flex-col select-none"
       // A press beside the field does not take the keyboard from it.
       onMouseDown={(event) => {
-        if (!(event.target as HTMLElement).closest("input, button, [role=menu]")) event.preventDefault();
+        if (!(event.target as HTMLElement).closest("input, textarea, button, [role=menu]")) event.preventDefault();
       }}
     >
       <header className="hud-arrive relative z-10 flex h-7 flex-none items-center justify-between border-b border-primary/15 px-3 font-mono text-xs tracking-[0.18em] uppercase" style={{ animationDelay: "0.3s" }}>
@@ -78,7 +81,10 @@ function Login() {
           </svg>
           Helox
         </span>
-        <span className={cn("transition-opacity duration-500", leaving && "opacity-0")}>
+        <span className={cn("flex items-center gap-3 transition-opacity duration-500", leaving && "opacity-0")}>
+          {/* The screen can be captured here as on the desktop (nobody is signed in: the picture goes to
+              the record of the session, where one is kept), and the same panel asks what happened. */}
+          <CaptureButtons onCapture={(what) => program.capture(what)} />
           <PowerMenu prefix="greeter" deeds={["reboot", "shutdown"]} />
         </span>
       </header>
@@ -119,6 +125,7 @@ function Login() {
         </form>
       </main>
       <div className="h-27 flex-none" />
+      <CaptureNote />
     </div>
   );
 }

@@ -51,6 +51,9 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
   now says in its report which cause it was. The session after it had none, and its counts showed the
   driver and the chip coming apart in the receive ring when the ring ran full; the ring was made four
   times as long, which has not been on the card yet.
+- The buttons of a window's own bar are not all alike: Orbital's title bar (Firefox, the desktop's own
+  apps) has them at the left, as the strip has; the COSMIC apps draw their own bar, with their own
+  buttons at its right, which Helox does not change.
 - htop shows `Load average: nan`: Redox's port of htop gives no figure there (Redox keeps no load
   average), and `pkg install htop` takes Redox's package.
 - Google Search once answered a search from Firefox's address bar with its robot check and then "sign in

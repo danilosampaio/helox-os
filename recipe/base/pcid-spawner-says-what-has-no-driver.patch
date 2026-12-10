@@ -1,0 +1,38 @@
+diff --git a/drivers/pcid-spawner/src/main.rs b/drivers/pcid-spawner/src/main.rs
+index daf8568..89a75d9 100644
+--- a/drivers/pcid-spawner/src/main.rs
++++ b/drivers/pcid-spawner/src/main.rs
+@@ -66,7 +66,18 @@ fn main() -> Result<()> {
+             .iter()
+             .find(|driver| driver.match_function(&full_device_id))
+         else {
+-            log::debug!("no driver for {}, continuing", handle.config().func.addr);
++            // Said aloud once the drivers of the whole system have had their turn (the first pass, with
++            // only those the system starts from, says nothing): on a machine nobody has tried, the log
++            // then names each thing nothing drives, a network card above all. Bridges need no driver.
++            if !initfs && full_device_id.class != 0x06 {
++                log::info!(
++                    "pcid-spawner: no driver for PCI {} {}",
++                    handle.config().func.addr,
++                    full_device_id.display()
++                );
++            } else {
++                log::debug!("no driver for {}, continuing", handle.config().func.addr);
++            }
+             continue;
+         };
+ 
+@@ -84,7 +95,12 @@ fn main() -> Result<()> {
+         let mut command = Command::new(program);
+         command.args(args);
+ 
+-        log::info!("pcid-spawner: spawn {:?}", command);
++        log::info!(
++            "pcid-spawner: spawn {:?} for PCI {} {}",
++            command,
++            handle.config().func.addr,
++            full_device_id.display()
++        );
+ 
+         handle.enable_device();
+ 

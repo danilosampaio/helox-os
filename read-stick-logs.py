@@ -12,7 +12,8 @@ For each start of the system that the stick has, a folder named after it:
     log.txt            the log of that start
     events.md          every screenshot and recording of it, with its time, its file, the line of log.txt
                        where it happened, and what the person wrote about it; then the lines of the log
-                       that look like trouble
+                       that look like trouble, and what the log says of the machine itself (its cards and
+                       the driver each got, or that it got none)
     E012-...png/.avi   the pictures and recordings themselves (their corner shows the same number and time)
     E012-...-frames/   for a recording, one picture of it every two seconds (when ffmpeg is here)
 """
@@ -133,6 +134,20 @@ def events_of(folder: pathlib.Path) -> tuple[list[tuple[str, str, str, int, str]
     return found, words
 
 
+MACHINE = re.compile(r"^(processor|screen|processors): |\] PCI [0-9A-Fa-f]{4}:|pcid-spawner: (spawn|no driver)|^(eth0|wlan0): mac |^network adapters: |^wireless: |USB HID driver: |Loading subdriver")
+
+
+def machine_of(folder: pathlib.Path) -> list[str]:
+    """What the log says of the machine itself, each line once: its processor and screen, every card and
+    the driver it got (or that it got none), the network adapters, what is plugged into its USB ports."""
+    seen: dict[str, int] = {}
+    for number, line in enumerate((folder / "log.txt").read_text().split("\n"), 1):
+        if MACHINE.search(line):
+            said = re.sub(r"^\d{4}-\d\d-\d\dT[\d.-]+Z (\[@\S+ \w+\] )?", "", line.strip())[:200]
+            seen.setdefault(said, number)
+    return [f"- log.txt:{number}: `{said}`" for said, number in seen.items()][:200]
+
+
 def trouble_of(folder: pathlib.Path) -> list[str]:
     """The lines of a start's log that look like trouble, each once, with the line it first came at."""
     seen: dict[str, tuple[int, int]] = {}
@@ -186,7 +201,8 @@ def main() -> None:
                  for number, time, what, line, file in events]
         trouble = trouble_of(folder)
         (folder / "events.md").write_text(f"# Start {name}\n\n" + "\n".join(rows) + "\n\n## Lines of the log that look like trouble\n\n"
-                                          + ("\n".join(trouble) if trouble else "None.") + "\n")
+                                          + ("\n".join(trouble) if trouble else "None.") + "\n\n## The machine\n\n"
+                                          + ("\n".join(machine_of(folder)) or "Nothing said.") + "\n")
         size = (folder / "log.txt").stat().st_size
         print(f"  {name}: log of {size // 1024} KB, {len(events)} event line(s), {len(trouble)} line(s) that look like trouble")
         for number, time, what, line, file in events:

@@ -1,0 +1,35 @@
+diff --git a/gdk/gdkdrawingcontext.c b/gdk/gdkdrawingcontext.c
+index 2bf4210..0c36f35 100644
+--- a/gdk/gdkdrawingcontext.c
++++ b/gdk/gdkdrawingcontext.c
+@@ -247,8 +247,12 @@ gdk_drawing_context_get_cairo_context (GdkDrawingContext *context)
+ 
+       region = gdk_window_get_current_paint_region (context->window);
+       cairo_region_union (region, context->clip);
++      /* Whole pixels, as where the region is cleared (gdk_window_clear_backing_region in gdkwindow.c
++       * says why); what is drawn inside is smoothed as ever. */
++      cairo_set_antialias (context->cr, CAIRO_ANTIALIAS_NONE);
+       gdk_cairo_region (context->cr, region);
+       cairo_clip (context->cr);
++      cairo_set_antialias (context->cr, CAIRO_ANTIALIAS_DEFAULT);
+ 
+       cairo_region_destroy (region);
+       cairo_surface_destroy (surface);
+diff --git a/gdk/gdkwindow.c b/gdk/gdkwindow.c
+index 62e0cf8..05eff33 100644
+--- a/gdk/gdkwindow.c
++++ b/gdk/gdkwindow.c
+@@ -3554,6 +3554,13 @@ G_GNUC_END_IGNORE_DEPRECATIONS
+     cairo_set_source_rgb (cr, 0, 0, 0);
+ 
+   cairo_set_operator (cr, CAIRO_OPERATOR_SOURCE);
++  /* Whole pixels: where the window's scale is not a whole number (Orbital's back end has 1.175 on a
++   * screen of 1920x1080) the region's edges fall inside pixels. Smoothed, such a pixel was cleared in
++   * part here and then painted in part (gdkdrawingcontext.c clips to the same region), the two parts
++   * not adding up to the whole: a line a little darker stayed around whatever had been painted again
++   * by itself, such as a field of the sign-in page. Unsmoothed, a pixel is in the region or out of
++   * it, in both places alike. */
++  cairo_set_antialias (cr, CAIRO_ANTIALIAS_NONE);
+   gdk_cairo_region (cr, window->current_paint.region);
+   cairo_fill (cr);
+ 

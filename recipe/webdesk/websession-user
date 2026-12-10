@@ -21,4 +21,7 @@ zone=""
 [ -r /etc/webdesk/timezone ] && zone="$(< /etc/webdesk/timezone)"
 lang=""
 [ -r /etc/webdesk/language ] && lang="$(< /etc/webdesk/language)"
-exec /usr/bin/websession-window "file:///usr/share/webdesk/index.html#token=$token${zone:+&tz=$zone}${lang:+&lang=$lang}"
+# The dock's icons are in colour; `echo neon > /etc/webdesk/dock-icons`, as root, brings the line icons back.
+icons=""
+[ -r /etc/webdesk/dock-icons ] && icons="$(< /etc/webdesk/dock-icons)"
+exec /usr/bin/websession-window "file:///usr/share/webdesk/index.html#token=$token${zone:+&tz=$zone}${lang:+&lang=$lang}${icons:+&icons=$icons}"

@@ -1,0 +1,18 @@
+--- a/src/sync/mod.rs
++++ b/src/sync/mod.rs
+@@ -99,8 +99,13 @@
+ }
+ 
+ pub unsafe fn futex_wake_ptr(ptr: *mut impl FutexTy, n: i32) -> usize {
+-    // TODO: unwrap_unchecked?
+-    unsafe { Sys::futex_wake(ptr.cast(), n as u32) }.unwrap() as usize
++    // A wake the kernel refuses has woken nobody, and that is all there is to say of it. It can be
++    // refused: a thread that ends sets its value for whoever joins it and then wakes them, and a
++    // joiner that saw the value before the wake has by then freed the page the value was in (the
++    // thread's own block). The wake then came back with EFAULT, this panicked, and the panic, reaching
++    // for that same freed block, died of a page fault: a thread of Firefox three times in a few
++    // minutes on a machine with many processors.
++    unsafe { Sys::futex_wake(ptr.cast(), n as u32) }.unwrap_or(0) as usize
+ }
+ pub unsafe fn futex_wait_ptr<T: FutexTy>(
+     ptr: *mut T,

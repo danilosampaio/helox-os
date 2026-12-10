@@ -155,7 +155,8 @@ guardada", "O que aconteceu? (opcional)") takes a few words about what went wron
 keeps them in a text file beside the picture or the recording, under the same name ending in `.txt`;
 "Pular", Escape, or leaving the panel alone for 45 seconds adds nothing; "Cancelar captura" is for one taken
 by mistake: the file is removed, and the log says under the event's number that it was cancelled (what
-was already written to the stick stays there). The panel is drawn over whatever
+was already written to the stick stays there). The sign-in screen has the two buttons and the panel as
+well: with nobody signed in the picture goes to the record only. The panel is drawn over whatever
 window is in use, which keeps the keyboard until the panel is clicked. The keys work wherever the keyboard is, with the desktop's
 page dead as well: Orbital counts them (`recipe/orbital/7-screen-capture.patch`) and gives the screen to
 `helox-logs`. The session tells it who is signed in (`/tmp/helox-session-user`); it tells the desktop

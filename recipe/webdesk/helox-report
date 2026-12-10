@@ -10,6 +10,22 @@ report() {
     date -u
     uname -a
     echo "processors: $(grep -c '^cpu[0-9]' /scheme/sys/stat 2>/dev/null)"
+    # Which machine this is, for a record read far from it: the processor by its maker's name, and the
+    # screen as the boot loader took it from the firmware. (Its cards are in the log from the start:
+    # pcid lists every one, and pcid-spawner says which driver each got, or that it got none.)
+    processor=""
+    while IFS= read -r line; do
+        case "$line" in "Vendor: "* | "Model: "*) processor+="${line#*: } " ;; esac
+    done < /scheme/sys/cpu
+    echo "processor: $processor"
+    wide="" high=""
+    while IFS='=' read -r name value; do
+        case "$name" in
+            FRAMEBUFFER_WIDTH) wide=$((16#$value)) ;;
+            FRAMEBUFFER_HEIGHT) high=$((16#$value)) ;;
+        esac
+    done < /scheme/sys/env
+    echo "screen: ${wide:-?} x ${high:-?}"
     free
     # What the boot loader says its copy of a live image took (our change to it): the seconds by the
     # firmware's clock, how many times it painted its picture, and the part of the time that went into that.
@@ -39,7 +55,8 @@ report() {
     if [ -r /scheme/wifi/status ]; then
         echo "wireless: $(tr '\n' ' ' < /scheme/wifi/status)"
     fi
-    echo "network adapters: $(ls /scheme 2>/dev/null | grep '^network\.' | tr '\n' ' ')"
+    adapters="$(ls /scheme 2>/dev/null | grep '^network\.' | tr '\n' ' ')"
+    echo "network adapters: ${adapters:-none (no card of this machine has a driver: see the lines of pcid-spawner at the start of the log)}"
 
     if [ -n "$router" ]; then
         echo "-- the router, $router"
