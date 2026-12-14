@@ -99,6 +99,15 @@ first line, tried 2026-12-04 with every package up to date). What it took to mak
   without a gap of 20 ms, and the video 100 s on after 100 s. `HELOX_PULSE_LOG=1` (or a path) in
   Firefox's environment makes the library say what it does. The mixer's volume, which the strip's
   control sets, is Firefox's too.
+- **Its first start.** It took 18 s to its window and 25 s to a page from an NVMe disk in a VM, and not for
+  the new profile it makes: each of its processes read 350 MB again from a disk read at 55 MB/s. See the
+  patches for the disk and the file system in `docs/redox/README.md` and `recipe/webdesk/helox-warm.c`;
+  4.4 s and 5.7 s after them. Then, about a minute after that first start, half a minute in which a video
+  stuttered: Firefox takes in some 1900 certificates (the "intermediates" that careless sites forget to
+  send), writing each to its database as a file of its own, reading it back and deleting it, some hundred
+  forced writes a second. `recipe/webdesk/firefox-helox.cfg`, which Firefox runs as its packager's script
+  (AutoConfig), keeps the bundle in memory for that time; the certificates are taken in as before. With a
+  local video in a VM: 831 frames dropped before, 36 after.
 - **Two things its package leaves out**, which the desktop's package adds: `/usr/lib/firefox/dummy`, the
   name under which the port starts its own helper processes (a link to `firefox`), and Helox's settings
   (`recipe/webdesk/firefox-helox.js`, installed where Firefox reads its packager's): few processes, no

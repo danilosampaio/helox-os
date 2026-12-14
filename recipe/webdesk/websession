@@ -112,6 +112,13 @@ set_setting() {
 # The picture behind everything, for the moments with no page on screen.
 webdesk-splash >> "$log" 2>&1 &
 
+# What the browser needs is read while the person signs in, once the sign-in screen is up (see helox-warm.c).
+(
+    sleep 15
+    helox-warm /usr/lib/firefox/libxul.so /usr/lib/firefox/omni.ja /usr/lib/firefox/browser/omni.ja \
+        /usr/lib/libicudata.so.*.* /usr/lib/libLLVM.so.*.* /usr/lib/dri/swrast_dri.so >> "$log" 2>&1
+) &
+
 while true; do
     # The sign-in screen. The bridge, as root and in a mode that reaches nothing but the check of a name and
     # a password, says on its output what was settled: "login NAME", "shutdown" or "reboot".
