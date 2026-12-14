@@ -3,15 +3,30 @@
 # live image as from a USB stick, through a copy-on-write overlay:  RIG=folder start.sh IMAGE
 # RIG is where its state goes (serial.log, the sockets, the overlay). SMP, MEM, NETDEV (default e1000:
 # virtio-net's driver does not listen to its interrupt), EXTRA (more QEMU arguments), KEEP=1 (same overlay).
+# FIRMWARE=flash gives it a firmware that keeps its variables (the boot list) in a file of RIG's, across
+# starts, as a machine does; FIRMWARE=smm one that also guards them in system management mode, as most
+# PCs' do. Without it the firmware forgets them when the VM ends.
 set -euo pipefail
-S="${RIG:?RIG: the folder for the state of the VM}"; img="${1:-}"
+S="${RIG:?RIG: the folder for the state of the VM}"; img="${1:+$(realpath "$1")}"
 mkdir -p "$S"
 [ -f "$S/qemu.pid" ] && kill "$(cat "$S/qemu.pid")" 2>/dev/null || true
 python3 -c 'import time; time.sleep(1)'
 rm -f "$S/serial.log" "$S/qmp.sock" "$S/serial.sock"
 if [ -n "$img" ] && [ "${KEEP:-}" != 1 ]; then rm -f "$S/stick.qcow2"; qemu-img create -q -f qcow2 -b "$img" -F raw "$S/stick.qcow2"; fi
-qemu-system-x86_64 -machine q35 -enable-kvm -cpu host -smp "${SMP:-24}" -m "${MEM:-8192}" \
-  -bios /usr/share/edk2/ovmf/OVMF_CODE.fd -device VGA,xres=1920,yres=1080,edid=on \
+ovmf=/usr/share/edk2/ovmf
+case "${FIRMWARE:-}" in
+    flash) machine=q35; code=$ovmf/OVMF_CODE.fd ;;
+    smm) machine=q35,smm=on; code=$ovmf/OVMF_CODE.secboot.fd ;;
+    *) machine=q35; code="" ;;
+esac
+firmware=(-bios "$ovmf/OVMF_CODE.fd")
+if [ -n "$code" ]; then
+    [ -f "$S/vars.fd" ] || cp "$ovmf/OVMF_VARS.fd" "$S/vars.fd"
+    firmware=(-global driver=cfi.pflash01,property=secure,value="$([ "$FIRMWARE" = smm ] && echo on || echo off)"
+        -drive if=pflash,format=raw,unit=0,readonly=on,file="$code" -drive if=pflash,format=raw,unit=1,file="$S/vars.fd")
+fi
+qemu-system-x86_64 -machine "$machine" -enable-kvm -cpu host -smp "${SMP:-24}" -m "${MEM:-8192}" \
+  "${firmware[@]}" -device VGA,xres=1920,yres=1080,edid=on \
   -device qemu-xhci -device usb-kbd -device usb-tablet \
   -device "${NETDEV:-e1000}",netdev=net0,addr=0x4 -netdev user,id=net0 \
   -drive file="$S/stick.qcow2",format=qcow2,if=none,id=stick -device usb-storage,drive=stick,bootindex=0 ${EXTRA:-} \

@@ -19,6 +19,7 @@ Inside the code the desktop is still called by its working name, "webdesk" (`web
 | `vmtest/` | For trying an image without a window: `boot.sh` starts a headless VM on a throwaway copy of the built image and signs in on its serial console, `ser.sh 'command'` runs a line there, `qmp.py shot NAME` / `click X Y` / `text '...'` / `key ret` take a screenshot and drive the mouse and keyboard (the default PS/2 keyboard and the "vmmouse" pointer; add `-device usb-kbd -device usb-tablet` to `start.sh` for USB ones), `killview.sh` kills the desktop's window again and again to see whether the system survives |
 | `images/` | Built images kept by hand under a dated name (`helox-live-DATE-HHMM.iso`), several gigabytes each; not kept in this repository |
 | `redox/` | Checkout of the Redox build system, not kept in this repository (see "What is not in the repository"). `build-image.sh` writes our recipes and configuration into it and leaves the image at `redox/build/x86_64/my-webdesk/harddrive.img` |
+| `test.sh` | Runs every test that needs no virtual machine, one line a part, and with `--vm IMAGE` the suite in a virtual machine as well (see "Tests") |
 | `make-stick.sh` | Writes the live image to a USB stick: finds the stick, asks before it writes, reads it back to compare (see "Put Helox on a USB stick" in `docs/real-hardware/`) |
 | `read-stick-logs.py` | Reads back, on Linux, what a session started from the stick recorded on it |
 | `theme/` | Helox's colours for the COSMIC apps and the pictures of Orbital's title-bar buttons |
@@ -44,7 +45,7 @@ xdg-open dist/index.html
 ## Run it on Redox
 
 ```bash
-./build-image.sh        # needs podman; WebKit and the rest come prebuilt; ours and the packages we patch are compiled
+./build-image.sh        # needs podman and tzdata; WebKit and the rest come prebuilt; ours and the packages we patch are compiled
 qemu-system-x86_64 -machine q35 -enable-kvm -cpu host -smp 4 -m 4096 \
   -bios /usr/share/edk2/ovmf/OVMF_CODE.fd -device qemu-xhci -vga std \
   -device e1000,netdev=net0 -netdev user,id=net0 \
@@ -83,3 +84,23 @@ the session's requests, and with `LINES=1` the window
 program's two connections, with `GREETER=1` the sign-in mode, with `ROOT=path/to/webdesk-bridge` what
 goes through root (passwords, settings), the script playing root. How to start the bridge for each is at
 the top of the file.
+
+## Tests
+
+`./test.sh` runs, on the build machine, every test that needs no virtual machine, and says a line for
+each part: the desktop (`shell/test/`, Node's own test runner on files esbuild bundles; `npm test`), the
+bridge, the installer (`installer/tests/install.rs` makes a disk in a file, with an EFI partition, another
+system's partition and free space, installs Helox there and checks that not a byte outside the new
+partition and the new loader changed, then reads the installed system's record back without writing to
+the disk), the Wayland host's arithmetic (`wayland/hosttest/`: the host itself needs Orbital's window
+library, which on Linux wants SDL), the wireless crates and driver (`wifi/`), and RedoxFS's own tests with
+our patches (when `redox/` is there).
+
+`./test.sh --vm IMAGE` adds `vmtest/suite.py`: a VM shaped like the PC started from a live image, the
+programs in `vmtest/*.c` built with Redox's compiler and fetched into it over the network, and a check for
+each change to Redox that a program can show (locks and fsync, the TCP port leak, futexes after fork,
+thread joins, timed waits), files written and read back, and signing in, judged by the users the desktop
+runs as and the icons of its dock. `vmtest/suite.py IMAGE --disk harddrive.img` also cuts an installed
+system's power three times while it writes files, and opens its disk on the host after each cut with
+RedoxFS's own tool to check every file: only the one being written at the instant of the cut may be cut
+short. It takes about ten minutes.

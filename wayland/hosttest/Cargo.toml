@@ -1,0 +1,16 @@
+# The parts of the host that are plain arithmetic (src/pure.rs), built for the machine at hand so that
+# their tests run with a plain `cargo test` here: the host itself needs Orbital's window library, which on
+# Linux wants SDL. Orbital's library without its "std" feature is only its constants.
+[package]
+name = "webdesk-wayland-hosttest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+orbclient = { version = "0.4.6", default-features = false }
+
+[workspace]

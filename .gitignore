@@ -21,3 +21,6 @@ __pycache__/
 /wayland/target/
 # What read-stick-logs.py takes off a stick
 /stick-logs/
+/wayland/hosttest/target/
+/wayland/target/
+/shell/.test-out/
