@@ -1,0 +1,24 @@
+# Icons the COSMIC theme of Redox lacks
+
+The COSMIC apps (file manager, terminal, text editor) ask for some icons that come from the "extra"
+set of COSMIC's icon theme. Redox's `cosmic-icons` package does not install that set. The extra icons
+live in libcosmic, in `cosmic-icons/extra/scalable`.
+
+A missing icon is expensive. The icon lookup does not remember names it failed to find, and it tries
+every folder of the theme and of the themes it inherits (Cosmic, Pop, hicolor: about 900 folders),
+with three extensions each. The file manager asks for `navbar-open-symbolic`, the button that shows
+and hides its sidebar, every time it draws its header. In a VM, clicking through folders for 30 s
+made 43 900 opens, and 40 600 of them were that one icon and its two fallbacks (`navbar-open`,
+`navbar`). On the real PC it was 18 000 to 40 000 opens every 10 s, and the file system's single
+queue was busy for half that time.
+
+This folder holds the extra icons that Redox's `Cosmic` theme lacks: 116 of the set, taken from
+libcosmic at revision `dd108aa`. Icons the package already has are left out, so no file is installed
+twice. `build-image.sh` copies them into the `webdesk` recipe, which installs them under
+`/usr/share/icons/Cosmic/scalable/`.
+
+To find which icons are still missing, look in the log for `redoxfs: icon NAME not found N times`
+lines (from `recipe/redoxfs/zz-t-open-paths.patch`).
+
+License: Creative Commons Attribution-ShareAlike 4.0 (`LICENSE`), as in COSMIC's icon theme by
+System76.

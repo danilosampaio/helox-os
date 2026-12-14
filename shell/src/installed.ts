@@ -3,30 +3,11 @@ import { useEffect, useState } from "react";
 
 import type { App } from "./apps";
 import { bridge } from "./system";
+import { guessIcon } from "./appicon";
 
 type Entry = { id: string; name: string; binary: string };
 
-/** The icon of the set an installed app gets until a person chooses one: by what its name says of it,
- *  else the set's picture of apps. */
-const GUESSES: [RegExp, string][] = [
-  [/ball|putt|doom|quake|duke|craft|mario|game|chess|puzzle|tetris|2048|sm64|jazz|tafl|cube/i, "puzzle-piece"],
-  [/periodic|chem|molecul|science/i, "molecule"],
-  [/play|video|movie|ffmpeg|mpv/i, "video"],
-  [/music|audio|sound|radio/i, "headphones"],
-  [/image|photo|picture|view|paint|draw|gimp/i, "image"],
-  [/edit|text|note|sodium|write/i, "document-edit"],
-  [/term|shell|console/i, "code-block"],
-  [/web|browser|surf|net/i, "globe"],
-  [/mail/i, "mail"],
-  [/chat|irc|talk/i, "chat"],
-  [/calc|number|math/i, "number-symbol-square"],
-  [/read|book|pdf|doc/i, "book-open"],
-  [/file|folder|disk/i, "document-folder"],
-  [/clock|time|calendar/i, "clock"],
-  [/dos|emul|box|vm/i, "laptop"],
-];
-
-const guess = (entry: Entry) => GUESSES.find(([about]) => about.test(`${entry.name} ${entry.binary}`))?.[1] ?? "apps";
+const guess = (entry: Entry) => guessIcon(entry.name, entry.binary);
 
 /**
  * The apps that packages installed, as the dock and the app list show them after the desktop's own: what

@@ -112,14 +112,21 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
   plays a video at its speed, silent.
 - The memory the System monitor shows for each process is what Redox says it has set aside, which for the
   engine's processes is more than the machine has.
-- Installing has only been done in a VM (see "Install Helox beside another system"): not on a real
-  machine, not on a machine that starts by BIOS, and never by shrinking another system's partition, which
-  nothing on Redox can do.
+- Now and then the page of the sign-in screen (or of the desktop) is read and then never loads: its
+  window program and the engine's two processes all wait, every thread, for something that does not come
+  (a wake-up lost between them; not found). Seen at one start in seven to ten of a system started from a
+  disk in a 24-processor VM, and twice running at the first start from the disk of a real machine. The
+  window program ends and is started again: two seconds after the page was read at the first try, six at
+  the second, twenty seconds after its own start otherwise (`recipe/webdesk/webdesk-view.c`, `end_without_page`).
+- The desktop's page stopped once in a VM, at a click on the browser's icon: its clock stood still and
+  nothing on it answered, while the pointer moved and the rest of the system went on. Not seen again in
+  some forty more clicks like it; perhaps the same lost wake-up.
+- Installing was done on one real machine only (a Beelink SER9, beside Fedora on an NVMe disk; see
+  "Install Helox beside another system"). Other firmware may keep boot entries differently. Not done: a
+  machine that starts by BIOS, and shrinking another system's partition, which nothing on Redox can do.
 - The screen's resolution cannot be chosen: it is the one the boot loader takes from the screen itself.
 - Time zone, language and (for the pages) keyboard layout set in Settings hold from the next sign-in.
 - A window closed with unsaved text in the editor closes without asking.
-- Command-line programs show UTC: the image has no time zone files, so a zone's name means nothing to
-  them (`TZ="<-03>3" date` does work). Only the pages show local time.
 - Programs that wait on sockets with `poll` can hang: Python did, with a time-out set on a socket (seen
   before the network stack's clock was mended, not tried since). A Python program that starts a thread
   dies there ("missing address", illegal instruction). Checks inside the guest are better written with

@@ -13,6 +13,7 @@ use smithay::{
 };
 
 use crate::state::Host;
+use crate::pure::key_number;
 
 /// The numbers of the mouse buttons as programs for Linux know them: left, middle, right.
 const BUTTONS: [u32; 3] = [0x110, 0x112, 0x111];
@@ -20,47 +21,6 @@ const BUTTONS: [u32; 3] = [0x110, 0x112, 0x111];
 /// How far one notch of the wheel scrolls, in the units Wayland counts in.
 const NOTCH: f64 = 15.0;
 
-/// A key's number as programs for Linux know it, from the number Orbital gives it. The two agree on
-/// the main block of the keyboard; Orbital has numbers of its own for the keypad and gives the arrows
-/// and their neighbours the numbers the keypad has on Linux.
-fn key_number(scancode: u8) -> u32 {
-    match scancode {
-        orbclient::K_HOME => 102,
-        orbclient::K_UP => 103,
-        orbclient::K_PGUP => 104,
-        orbclient::K_LEFT => 105,
-        orbclient::K_RIGHT => 106,
-        orbclient::K_END => 107,
-        orbclient::K_DOWN => 108,
-        orbclient::K_PGDN => 109,
-        orbclient::K_INS => 110,
-        orbclient::K_DEL => 111,
-        orbclient::K_NUM_0 => 82,
-        orbclient::K_NUM_1 => 79,
-        orbclient::K_NUM_2 => 80,
-        orbclient::K_NUM_3 => 81,
-        orbclient::K_NUM_4 => 75,
-        orbclient::K_NUM_5 => 76,
-        orbclient::K_NUM_6 => 77,
-        orbclient::K_NUM_7 => 71,
-        orbclient::K_NUM_8 => 72,
-        orbclient::K_NUM_9 => 73,
-        orbclient::K_NUM_PERIOD => 83,
-        orbclient::K_NUM_PLUS => 78,
-        orbclient::K_NUM_MINUS => 74,
-        orbclient::K_NUM_ASTERISK => 55,
-        orbclient::K_NUM_SLASH => 98,
-        orbclient::K_NUM_ENTER => 96,
-        orbclient::K_PRTSC => 99,
-        orbclient::K_LEFT_SUPER => 125,
-        orbclient::K_RIGHT_SUPER => 126,
-        orbclient::K_APP => 127,
-        orbclient::K_VOLUME_TOGGLE => 113,
-        orbclient::K_VOLUME_DOWN => 114,
-        orbclient::K_VOLUME_UP => 115,
-        same => same as u32,
-    }
-}
 
 impl Host {
     /// Everything Orbital has to say since the last time.

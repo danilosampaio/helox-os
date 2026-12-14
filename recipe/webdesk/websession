@@ -33,6 +33,9 @@ power() {
     # machine then stays on, the log shows that this point was reached.
     echo "websession: $1 asked for; telling the kernel now" >> "$log"
     helox-logs flush
+    # The file system keeps changes in memory for a tenth of a second before it writes them to the disk
+    # (our change to it): long enough for the last ones to be there.
+    sleep 0.5
     if [ "$1" = reboot ]; then shutdown -r; else shutdown; fi
     sleep 60
 }
@@ -50,6 +53,14 @@ zone_now() {
     local zone=""
     [ -r /etc/webdesk/timezone ] && zone="$(< /etc/webdesk/timezone)"
     printf '%s' "${zone:-UTC}"
+}
+
+# Runs a program started for the person and says in the session's log how it ended: status 0 by itself,
+# another small number with an error, 128 and more when a signal killed it (139 is a fault in memory, 134
+# an abort). A program that only vanishes from the screen leaves nothing else to go by.
+told_how() {
+    "$@"
+    echo "websession: ${*: -1} ended with status $?"
 }
 settings() {
     keymap=us
@@ -182,12 +193,12 @@ while true; do
                         dvorak) variant=dvorak ;;
                     esac
                     XDG_RUNTIME_DIR="$runtime" XKB_DEFAULT_LAYOUT="$layout" XKB_DEFAULT_VARIANT="$variant" GDK_BACKEND=wayland MOZ_DISABLE_WAYLAND_PROXY=1 LANG="$locale" TZ="$(zone_now)" \
-                        webdesk-as "$user" /usr/bin/webdesk-wayland /usr/bin/firefox >> "$log" 2>&1 &
+                        told_how webdesk-as "$user" /usr/bin/webdesk-wayland /usr/bin/firefox >> "$log" 2>&1 &
                     answer=ok
                 elif [ -n "$program" ] && [ -z "$value" ]; then
                     # For the terminal with bash as its shell, through webdesk-shell, which starts it the
                     # way bash needs here.
-                    SHELL=/usr/bin/webdesk-shell LANG="$locale" TZ="$(zone_now)" webdesk-as "$user" "/usr/bin/$program" >> "$log" 2>&1 &
+                    SHELL=/usr/bin/webdesk-shell LANG="$locale" TZ="$(zone_now)" told_how webdesk-as "$user" "/usr/bin/$program" >> "$log" 2>&1 &
                     answer=ok
                 fi
                 ;;
@@ -204,7 +215,7 @@ while true; do
                     if [[ "$program" == /* ]] && [[ "$program" != *[[:space:]]* ]] && [ -x "$program" ]; then
                         locale=en_US.UTF-8
                         [ -r /etc/webdesk/language ] && [ "$(< /etc/webdesk/language)" = pt ] && locale=pt_BR.UTF-8
-                        LANG="$locale" TZ="$(zone_now)" webdesk-as "$user" "$program" >> "$log" 2>&1 &
+                        LANG="$locale" TZ="$(zone_now)" told_how webdesk-as "$user" "$program" >> "$log" 2>&1 &
                         answer=ok
                     fi
                 fi

@@ -96,8 +96,10 @@ light: Microsoft's Fluent colour icons (MIT licence), kept in `shell/static/icon
 the whole set, each app naming its icon. The browser has the icon this build of Firefox carries (the fox
 itself is Mozilla's mark, for its own builds). A press of the right button on an icon opens the icons to
 choose another for that app from: that set (199) and Microsoft's Fluent Emoji, flat (1591, MIT licence,
-`shell/static/icons/emoji/`), narrowed down by the words typed in the search box (the names are in
-English: `game`, `music`, `cat`). The choice is kept for the person (`shell/src/icons.ts`).
+`shell/static/icons/emoji/`), narrowed down by the words typed in the search box: each word has to begin a
+word of the icon's name or one of the words kept for it in Portuguese and English
+(`shell/static/icons/words.js`), so `jogo`, `game`, `terminal` and `navegador` all find something, and
+`te` finds the telephone and not the battery. The choice is kept for the person (`shell/src/icons.ts`).
 
 After the desktop's own eight, behind a divider, come the apps that packages installed: what Redox's
 packages leave in `/usr/share/ui/apps` (a file for each program with a window: its name and the program

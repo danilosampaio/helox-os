@@ -10,6 +10,7 @@
 
 mod draw;
 mod input;
+mod pure;
 mod shell;
 mod state;
 

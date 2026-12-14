@@ -18,6 +18,15 @@ cp -r "$here/shell/dist" "$recipes/webdesk/shell"
 cp -r "$here/theme/cosmic" "$recipes/webdesk/cosmic"
 # The buttons of the title bars Orbital draws, in the same colours.
 cp -r "$here/theme/orbital" "$recipes/webdesk/orbital"
+# Icons of the COSMIC theme that its Redox package leaves out (see theme/cosmic-icons-extra/README.md).
+cp -r "$here/theme/cosmic-icons-extra" "$recipes/webdesk/cosmic-icons-extra"
+# The time zone database, taken from the build machine (Fedora's tzdata package; public domain), without
+# its "right" and "posix" copies. Redox has none, and programs that read it (the COSMIC apps, GLib, the
+# shell's `date`) took the zone set in Settings for UTC; the COSMIC apps also looked for the zone's name as
+# a file in the current folder each time they wrote a date.
+[ -f /usr/share/zoneinfo/America/Fortaleza ] || { echo "the build needs the time zone database (tzdata) in /usr/share/zoneinfo" >&2; exit 1; }
+mkdir -p "$recipes/webdesk/zoneinfo"
+(cd /usr/share/zoneinfo && tar --exclude=./right --exclude=./posix -cf - .) | tar -xf - -C "$recipes/webdesk/zoneinfo"
 # What cards need loaded into them to work (the wireless card's program, from its maker), with its licence.
 cp -r "$here/firmware" "$recipes/webdesk/firmware"
 

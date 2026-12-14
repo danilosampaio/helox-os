@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { EMOJI } from "./emoji";
 import { FLUENT } from "./fluent";
 import { chooseIcon, iconFile } from "./icons";
+import { searchIcons } from "./iconsearch";
 import { t } from "./messages";
 import { useVeil } from "./veil";
 
@@ -13,18 +14,37 @@ const ALL = [...FLUENT, ...EMOJI.map((name) => `emoji/${name}`)];
 const SHOWN = 320;
 
 /**
+ * More words to find each icon by than its name: Portuguese and English ones (static/icons/words.js, a file
+ * of its own so that the desktop does not carry it until someone opens this panel). It is a script and not
+ * fetched data because a page read from a file may not fetch another file.
+ */
+type Words = Record<string, string>;
+const given = () => (window as unknown as { __heloxIconWords?: Words }).__heloxIconWords ?? null;
+function useWords(): Words | null {
+  const [words, setWords] = useState(given);
+  useEffect(() => {
+    if (words) return;
+    const script = document.createElement("script");
+    script.src = "icons/words.js";
+    script.onload = () => setWords(given());
+    document.head.append(script);
+  }, []);
+  return words;
+}
+
+/**
  * The icons of the two sets, to choose one for an app of the dock (a press of the right button on its icon
  * opens this): a panel over the dock, drawn over whatever window is in use. What is typed narrows them
- * down, by the words of their names (which are in English); a press on an icon takes it, "the usual one"
+ * down: every word typed has to begin a word of the icon's name (which is in English) or one of the words
+ * kept for it, in Portuguese or English ("te" finds the telephone and not the battery; "jogo", "game" and
+ * "terminal" all find something). Those found by their name come first. A press on an icon takes it, "the usual one"
  * gives the app back the icon it came with, and Escape or a press anywhere else closes the panel.
  */
 export function IconPicker({ app, title, now, onClose }: { app: string; title: string; now: string; onClose: () => void }) {
   useVeil(true, onClose);
   const [asked, setAsked] = useState("");
-  const found = useMemo(() => {
-    const words = asked.toLowerCase().split(/[\s-]+/).filter(Boolean);
-    return words.length ? ALL.filter((icon) => words.every((word) => icon.includes(word))) : ALL;
-  }, [asked]);
+  const words = useWords();
+  const found = useMemo(() => searchIcons(ALL, asked, words), [asked, words]);
   return (
     <div data-over-windows className="fixed inset-0 z-50" onPointerDown={(pressed) => pressed.target === pressed.currentTarget && onClose()} onContextMenu={(wanted) => wanted.preventDefault()}>
       <div role="dialog" aria-label={t.dockIcon.title(title)} className="hud-corners absolute bottom-32 left-1/2 grid w-[44rem] -translate-x-1/2 gap-2 border border-primary/50 bg-card p-3 shadow-[0_0_14px_-8px_var(--primary)]">

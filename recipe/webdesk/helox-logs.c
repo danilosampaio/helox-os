@@ -24,6 +24,12 @@
 //   media.tar    an archive that members are added to: the screenshots and the recordings, each in a
 //                folder named after the start of the system.
 //
+// The record of a system installed on a disk. Such a system has no stick to write to, unless one with
+// that partition is plugged in at its start (it is then used as above). Without one, the same two
+// streams are kept in a file of the system's own, /var/helox-record, made at the first start that needs
+// it: a sector that says where the two lie (as helox.map does), 32 MB for the text and 256 MB for the
+// archive. From Linux, `helox-install record` reads it out of the partition without writing to the disk.
+//
 // There, every picture and recording is an event with a number (E012, or A012 when nobody asked for
 // it), which is in its file's name, drawn in its corner with the time, and in the line the log has for
 // it at that moment: so a moment of the log leads to its picture, and a picture to its moment of the
@@ -59,6 +65,9 @@
 #define STATUS "/tmp/helox-logs.status"
 #define EVENT "/tmp/helox-logs.event"
 #define CONSOLE (1 << 20)
+#define OWN "/var/helox-record"
+#define OWN_TEXT (32LL << 20)
+#define OWN_MEDIA (256LL << 20)
 
 static int disk = -1;
 // Whether the stick's log is kept (1), is still looked for (0), or is not to be had (-1); and whether
@@ -166,6 +175,42 @@ static int find_log_partition(char *found, size_t size) {
     }
     closedir(schemes);
     return disk >= 0;
+}
+
+// The record in a file of the system's own (a system installed on a disk): opened, or made first. It is
+// laid out as the stick's two files one after the other, behind a sector that says where they are.
+static int own_record(void) {
+    static unsigned char lines[64 * SECTOR];
+    text.start = 1, text.sectors = OWN_TEXT / SECTOR;
+    media.start = 1 + text.sectors, media.sectors = OWN_MEDIA / SECTOR;
+    disk = open(OWN, O_RDWR | O_CLOEXEC);
+    if (disk >= 0) {
+        unsigned char block[SECTOR];
+        if (read_at(0, block, SECTOR) == 0 && memcmp(block, "HELOX-MAP-1 ", 12) == 0) return 1;
+        close(disk);
+    }
+    // Not there, or not whole (the system ended while it was being made): made anew.
+    disk = open(OWN, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (disk < 0) return 0;
+    memset(lines, '\n', sizeof lines);
+    int ok = 1;
+    for (long long sector = 1; ok && sector < media.start; sector += 64) {
+        long long count = media.start - sector < 64 ? media.start - sector : 64;
+        ok = write_at(sector * SECTOR, lines, count * SECTOR) == 0;
+    }
+    // The archive: nothing in it yet, and its last sector written so that the file has its whole length.
+    unsigned char zeros[SECTOR] = { 0 };
+    ok = ok && write_at(media.start * SECTOR, zeros, SECTOR) == 0 && write_at((media.start + media.sectors - 1) * SECTOR, zeros, SECTOR) == 0;
+    // The map last: a file with it is a whole one.
+    int said = snprintf((char *)lines, SECTOR, "HELOX-MAP-1 \nlog %lld %lld\nmedia %lld %lld\n", text.start, OWN_TEXT, media.start, OWN_MEDIA);
+    memset(lines + said, '\n', SECTOR - said);
+    ok = ok && write_at(0, lines, SECTOR) == 0 && fsync(disk) == 0;
+    if (!ok) {
+        close(disk);
+        disk = -1;
+        unlink(OWN);
+    }
+    return ok;
 }
 
 // Puts bytes at the end of a stream: the sectors that are full, and the one being filled, with the
@@ -968,11 +1013,14 @@ static void look_at_orbital(void) {
     }
 }
 
-// Looks for the stick's partition and, when it is there, makes its two files ready to be added to.
-// Says whether the log is kept from now on.
-static int open_stick(void) {
+// Looks for the stick's partition, or with `own` takes the file of a system installed on a disk, and,
+// when it is there, makes its two streams ready to be added to. Says whether the log is kept from now on.
+static int open_stick(int own) {
     char path[1024];
-    if (!find_log_partition(path, sizeof path)) return 0;
+    if (own) {
+        if (!own_record()) return 0;
+        snprintf(path, sizeof path, "%s", OWN);
+    } else if (!find_log_partition(path, sizeof path)) return 0;
 
     // The end of what earlier starts wrote: the first sector that is still all empty lines.
     long long low = 1, high = text.sectors;
@@ -1009,7 +1057,7 @@ static int open_stick(void) {
              utc->tm_mon + 1, utc->tm_mday, utc->tm_hour, utc->tm_min, utc->tm_sec, start_name);
     if (!put(&text, (unsigned char *)line, strlen(line))) {
         // Found and read, and yet it takes nothing: said on the console, where a serial line shows it.
-        printf("helox-logs: the stick was found but could not be written to; no log is kept\n");
+        printf("helox-logs: %s was found but could not be written to; no log is kept\n", path);
         fflush(stdout);
         archive = 0;
         stick = -1;
@@ -1049,9 +1097,19 @@ int main(int argc, char **argv) {
             int ok = 1, crash = 0;
             // The stick's driver starts when the stick is found, which may be a while after this
             // program does: it is looked for during the first minute and a half.
+            // A system installed on a disk (its disk is not the copy in memory that a start from the
+            // stick runs from) waits a quarter of a minute for a stick, and then keeps the record in a
+            // file of its own.
             if (stick == 0) {
-                if (open_stick()) stick = 1;
-                else if (stick == 0 && ++tries == 90) {
+                if (open_stick(0)) stick = 1;
+                else if (stick == 0 && ++tries >= 15 && access("/scheme/disk.live", F_OK) != 0) {
+                    if (open_stick(1)) stick = 1;
+                    else if (stick == 0) {
+                        stick = -1;
+                        printf("helox-logs: no stick, and %s could not be made; no log is kept\n", OWN);
+                        fflush(stdout);
+                    }
+                } else if (stick == 0 && tries >= 90) {
                     stick = -1;
                     printf("helox-logs: no stick with a place for logs; no log is kept\n");
                     fflush(stdout);

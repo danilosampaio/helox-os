@@ -13,6 +13,7 @@ use smithay::{
 };
 
 use crate::state::Host;
+use crate::pure::blend;
 
 /// What shows where the program has drawn nothing: the darkest of Helox's colours.
 const EMPTY: u32 = 0xFF03_0B12;
@@ -140,14 +141,4 @@ impl Canvas<'_> {
             }
         });
     }
-}
-
-/// `over`, whose colours are already multiplied by its alpha, on top of `under`.
-fn blend(over: u32, under: u32, alpha: u32) -> u32 {
-    let rest = 255 - alpha;
-    let red_blue = (under & 0x00FF_00FF) * rest + 0x0080_0080;
-    let red_blue = ((red_blue + ((red_blue >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF;
-    let green = ((under >> 8) & 0xFF) * rest + 0x80;
-    let green = ((green + (green >> 8)) >> 8) & 0xFF;
-    0xFF00_0000 | ((over & 0x00FF_FFFF).wrapping_add(red_blue | (green << 8)) & 0x00FF_FFFF)
 }

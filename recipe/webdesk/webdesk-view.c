@@ -547,6 +547,9 @@ static gboolean on_load_failed(WebKitWebView *view, WebKitLoadEvent event, const
 /* The page is told which windows there are when the list changes. A page that has only now finished
    loading was not there to be told: the list is forgotten, so that the next look at it tells the page. */
 
+/* When the page was read (by the clock that only goes forward; 0 before that): see `end_without_page`. */
+static gint64 page_read_at;
+
 static void on_page_loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
     (void)data;
     /* Said in the session's log, without what follows the "#" of the address: the token is there. */
@@ -556,6 +559,7 @@ static void on_page_loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer 
     g_printerr("webdesk-view: %s %s\n", address,
                event == WEBKIT_LOAD_STARTED ? "is being fetched" : event == WEBKIT_LOAD_COMMITTED ? "is being read" : event == WEBKIT_LOAD_FINISHED ? "is loaded" : "was sent elsewhere");
     g_free(address);
+    if (event == WEBKIT_LOAD_COMMITTED) page_read_at = g_get_monotonic_time();
     if (event != WEBKIT_LOAD_FINISHED) return;
     page_loaded = TRUE;
     g_clear_pointer(&windows_seen, g_free);
@@ -565,11 +569,28 @@ static void on_page_loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer 
 /* Now and then, more often on a machine with many processors, the engine's helper for the page starts
    and then stops for good before the page is there: the window stays see-through, and what is on screen
    is the picture behind it, for ever. Whoever keeps this window (websession-window) starts this program
-   again when it ends: so it ends, when the page has not loaded after a while. */
+   again when it ends: so it ends, when the page has not loaded after a while.
+
+   How long a while. Looked at four times a second. A page that loads is there within a second of being read;
+   one that stops does so after it was read, with this program and the engine's two processes all
+   waiting, every thread of them, for something that does not come (seen so on a real machine, twice
+   running at the first start of a system installed on its disk; saying something new to them did not
+   wake them: tried, in a VM). So the first try waits two seconds from the moment the page was read, the
+   second six, and both twenty from the program's start for a page that is not even read. From the third
+   try on (the number comes from websession-window, in HELOX_VIEW_TRY) only the twenty seconds hold: a
+   machine so slow that a sound page needs more than six is not kept starting over for ever. */
 static gboolean end_without_page(gpointer data) {
+    static gint64 began;
     (void)data;
     if (page_loaded) return G_SOURCE_REMOVE;
-    g_printerr("webdesk-view: the page did not load; ending, to be started again\n");
+    const char *said = g_getenv("HELOX_VIEW_TRY");
+    int try = said ? atoi(said) : 3;
+    int patience = try == 1 ? 2 : 6;
+    gint64 now = g_get_monotonic_time();
+    if (!began) began = now;
+    gboolean read_long_ago = page_read_at && try <= 2 && now - page_read_at > patience * G_USEC_PER_SEC;
+    if (now - began < 20 * G_USEC_PER_SEC && !read_long_ago) return G_SOURCE_CONTINUE;
+    g_printerr("webdesk-view: the page did not load (%s %d seconds ago, try %d); ending, to be started again\n", read_long_ago ? "read" : "this began", read_long_ago ? patience : 20, try);
     _exit(1);
 }
 
@@ -634,7 +655,7 @@ int main(int argc, char **argv) {
     g_signal_connect(view, "load-failed", G_CALLBACK(on_load_failed), NULL);
     g_signal_connect(view, "web-process-terminated", G_CALLBACK(on_web_process_terminated), NULL);
     g_signal_connect(view, "load-changed", G_CALLBACK(on_page_loaded), NULL);
-    g_timeout_add_seconds(20, end_without_page, NULL);
+    g_timeout_add(250, end_without_page, NULL);
     g_signal_connect(view, "context-menu", G_CALLBACK(on_context_menu), NULL);
     g_signal_connect(view, "query-tooltip", G_CALLBACK(on_hint), NULL);
     gtk_container_add(GTK_CONTAINER(window), view);

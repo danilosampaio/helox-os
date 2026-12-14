@@ -15,6 +15,7 @@ import { shortcutOf, type Shortcut } from "./shortcuts";
 import { Toasts } from "./Toasts";
 import { notify } from "./notices";
 import { openApp, useOpenedApps, useOutsideWindows } from "./outside";
+import { isCovered } from "./windowlist";
 import { hasProgram, program } from "./program";
 import { useVeiled } from "./veil";
 import { bridge, broker } from "./system";
@@ -52,8 +53,20 @@ export function App() {
   const installed = useInstalledApps();
   const offered = useMemo(() => [...own, ...installed], [own, installed]);
 
+  // Asked again until the bridge answers: at sign-in the page can be up before the bridge listens, and a
+  // call then fails at once (the installer's icon was missing for the whole session).
   useEffect(() => {
-    void bridge.call<{ live?: boolean }>("sys.info").then((info) => setLive(info.live === true), () => undefined);
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = () =>
+      void bridge.call<{ live?: boolean }>("sys.info").then(
+        (info) => setLive(info.live === true),
+        () => {
+          if (++tries < 30) timer = setTimeout(ask, 2000);
+        },
+      );
+    ask();
+    return () => clearTimeout(timer);
   }, []);
   const desktop = useRef<HTMLElement>(null);
   const active = activeWindow(state.windows);
@@ -72,7 +85,7 @@ export function App() {
   // seven tenths of a processor for a picture no one could see. The top strip is always in sight and goes
   // on; so does everything while the desktop shows something over the windows (the dock called up, a
   // panel, the windows to choose among).
-  const covered = !veiled && outside.some((win) => win.maximized && !win.seeThrough && !win.hidden);
+  const covered = isCovered(outside, veiled);
   useEffect(() => void document.documentElement.classList.toggle("covered", covered), [covered]);
   const backdrop = useRef({ reading, network });
   if (!covered) backdrop.current = { reading, network };
