@@ -1,0 +1,34 @@
+diff --git a/src/mount/redox/mod.rs b/src/mount/redox/mod.rs
+--- a/src/mount/redox/mod.rs
++++ b/src/mount/redox/mod.rs
+@@ -138,8 +138,8 @@
+ }
+ 
+ impl Tally {
+-    const KINDS: usize = 9;
+-    const OTHER: usize = 8;
++    const KINDS: usize = 10;
++    const OTHER: usize = 9;
+     const NAMES: [&'static str; Tally::KINDS] = [
+         "open",
+         "read",
+@@ -149,6 +149,7 @@
+         "fsync",
+         "close-like",
+         "path",
++        "map",
+         "other",
+     ];
+ 
+@@ -170,9 +171,10 @@
+             Op::Dup(_)
+             | Op::Fcntl { .. }
+             | Op::Fevent { .. }
+-            | Op::MmapPrep { .. }
+             | Op::Munmap { .. } => 6,
+             Op::Fpath(_) => 7,
++            // Reads all that is mapped before it answers.
++            Op::MmapPrep { .. } => 8,
+             _ => Tally::OTHER,
+         }
+     }

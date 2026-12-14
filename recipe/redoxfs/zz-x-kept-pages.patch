@@ -1,0 +1,196 @@
+diff --git a/src/mount/redox/mod.rs b/src/mount/redox/mod.rs
+--- a/src/mount/redox/mod.rs
++++ b/src/mount/redox/mod.rs
+@@ -41,6 +41,8 @@
+     // Opened before the callback, which leaves the namespace: nothing can be opened after it.
+     let waiting = Waiting::new(&socket)?;
+ 
++    resource::watch_memory();
++
+     let res = callback(Path::new(&mounted_path));
+ 
+     let mut tally = Tally::default();
+diff --git a/src/mount/redox/resource.rs b/src/mount/redox/resource.rs
+--- a/src/mount/redox/resource.rs
++++ b/src/mount/redox/resource.rs
+@@ -436,12 +436,11 @@
+     }
+ }
+ 
+-/// Lets go of the pages kept for a file that nobody has open or mapped any more.
++/// Lets go of the pages kept for a file.
+ ///
+-/// They used to stay, as a cache for the next reader, under the file's number. A file's number is where
+-/// its node is on the disk, and once the file is deleted the next file made can be given the same one:
+-/// that file was then read, and mapped, as the bytes of the deleted one, and a mapping that could be
+-/// written put those bytes into it on the disk.
++/// A file's number is where its node is on the disk, and once the file is deleted the next file made can
++/// be given the same one: that file was then read, and mapped, as the bytes of the deleted one, and a
++/// mapping that could be written put those bytes into it on the disk.
+ pub fn forget_pages(fmaps: &mut Fmaps, id: u32) {
+     if let Some(info) = fmaps.remove(&id) {
+         if !info.base.is_null() {
+@@ -452,6 +451,72 @@
+     }
+ }
+ 
++/// The memory of the machine, asked of the kernel: opened while something can still be opened (see `mount`).
++static MEMORY: std::sync::OnceLock<libredox::Fd> = std::sync::OnceLock::new();
++
++pub fn watch_memory() {
++    match libredox::Fd::open("/scheme/memory", libredox::flag::O_PATH, 0) {
++        Ok(fd) => drop(MEMORY.set(fd)),
++        Err(err) => log::error!("the memory cannot be watched, no pages are kept: {err}"),
++    }
++}
++
++/// How many bytes of files that nobody uses are kept in memory at most: a sixteenth of the machine's, a
++/// gigabyte at most, and nothing when less than a quarter of it is free.
++fn keep_at_most() -> usize {
++    let Some(Ok(stat)) = MEMORY.get().map(|fd| fd.statvfs()) else {
++        return 0;
++    };
++    let total = stat.f_blocks as usize * stat.f_bsize as usize;
++    let free = stat.f_bfree as usize * stat.f_bsize as usize;
++    if free < total / 4 {
++        0
++    } else {
++        (total / 16).min(1 << 30)
++    }
++}
++
++/// Called when a file has no more users: what was read of it to map it stays in memory for the next one,
++/// within bounds, the longest unused leaving first.
++///
++/// A program that starts maps each of its libraries whole, copies what it needs and unmaps them, so that
++/// every process of Firefox read 350 MB from the disk again, and the simplest command 12 MB. What is kept
++/// is right for as long as it is the same file: a write makes it out of date (`FileMmapInfo::version`),
++/// and a new file that gets the number of a deleted one starts with nothing (`FileScheme::is_new`). A
++/// file that a program could write to through its mapping is not kept.
++pub fn let_go(fmaps: &mut Fmaps, id: u32) {
++    static TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
++    let Some(info) = fmaps.get_mut(&id) else {
++        return;
++    };
++    let written_through = info
++        .ranges
++        .iter()
++        .any(|(_, fmap)| fmap.flags.contains(PROT_WRITE | syscall::MAP_SHARED));
++    if info.base.is_null() || written_through || info.stale() {
++        forget_pages(fmaps, id);
++        return;
++    }
++    info.unused_since = Some(TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
++
++    let most = keep_at_most();
++    loop {
++        let unused = || {
++            fmaps
++                .iter()
++                .filter_map(|(id, info)| Some((info.unused_since?, *id, info.size)))
++        };
++        if unused().map(|(_, _, size)| size).sum::<usize>() <= most {
++            return;
++        }
++        let Some((_, oldest, _)) = unused().min() else {
++            return;
++        };
++        forget_pages(fmaps, oldest);
++    }
++}
++
+ pub struct FileResource {
+     path: String,
+     parent_ptr_opt: Option<TreePtr<Node>>,
+@@ -467,6 +532,8 @@
+     pub ranges: RangeTree<Fmap>,
+     pub open_fds: usize,
+     pub version: u64,
++    /// Set while nobody has the file open or mapped and its pages are kept (see `let_go`).
++    pub unused_since: Option<u64>,
+ }
+ 
+ impl FileMmapInfo {
+@@ -477,6 +544,7 @@
+             ranges: RangeTree::new(),
+             open_fds: 0,
+             version: 0,
++            unused_since: None,
+         }
+     }
+ 
+@@ -779,7 +847,7 @@
+             // Notify filesystem of close
+             tx.on_close_node(self.node_ptr)?;
+ 
+-            forget_pages(fmaps, self.node_ptr.id());
++            let_go(fmaps, self.node_ptr.id());
+         }
+ 
+         Ok(())
+diff --git a/src/mount/redox/scheme.rs b/src/mount/redox/scheme.rs
+--- a/src/mount/redox/scheme.rs
++++ b/src/mount/redox/scheme.rs
+@@ -355,6 +355,9 @@
+                         self.fs.tx_deferred(|tx| {
+                             tx.truncate_node(node_ptr, 0, mtime.as_secs(), mtime.subsec_nanos())
+                         })?;
++                        if let Some(fmap_info) = self.fmap.get_mut(&node_ptr.id()) {
++                            fmap_info.version += 1;
++                        }
+                     }
+ 
+                     if flags & O_STAT != O_STAT
+@@ -416,6 +419,7 @@
+                     }
+                     Ok(node_ptr)
+                 })?;
++                self.is_new(node_ptr);
+ 
+                 if dir {
+                     Handle::ResourceDir((
+@@ -442,6 +446,7 @@
+                 self.fs.tx_deferred(|tx| tx.on_open_node(node_ptr))?;
+             }
+             fmap_info.open_fds += 1;
++            fmap_info.unused_since = None;
+         }
+ 
+         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+@@ -453,6 +458,17 @@
+         })
+     }
+ 
++    /// A file was just made: pages kept under its number are of a file that is no more.
++    fn is_new(&mut self, node_ptr: TreePtr<Node>) {
++        if self
++            .fmap
++            .get(&node_ptr.id())
++            .is_some_and(|fmap_info| !fmap_info.in_use())
++        {
++            super::resource::forget_pages(&mut self.fmap, node_ptr.id());
++        }
++    }
++
+     fn open_external(&mut self, redox_path: RedoxPath<'_>, flags: usize) -> Result<OpenResult> {
+         if flags & syscall::O_SYMLINK == 0 || flags & syscall::O_CREAT != 0 {
+             // Handle::ResourceExternal is relibc internal behavior which relibc should resolve
+@@ -1190,8 +1206,7 @@
+                 log::error!("failed to close node {}: {}", node_ptr.id(), err);
+             }
+ 
+-            // Nothing is kept of a file that nobody uses (see `forget_pages`).
+-            super::resource::forget_pages(&mut self.fmap, node_ptr.id());
++            super::resource::let_go(&mut self.fmap, node_ptr.id());
+         }
+     }
+ 
+@@ -1263,6 +1278,7 @@
+                 }
+                 Ok(node_ptr)
+             })?;
++            self.is_new(node_ptr);
+ 
+             node_ptr.id()
+         };

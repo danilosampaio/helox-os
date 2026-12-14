@@ -1,0 +1,135 @@
+diff --git a/drivers/storage/driver-block/src/lib.rs b/drivers/storage/driver-block/src/lib.rs
+index b2bf0ef..025f4e5 100644
+--- a/drivers/storage/driver-block/src/lib.rs
++++ b/drivers/storage/driver-block/src/lib.rs
+@@ -90,6 +90,14 @@ pub trait Disk {
+     async fn read(&mut self, block: u64, buffer: &mut [u8]) -> syscall::Result<usize>;
+     async fn write(&mut self, block: u64, buffer: &[u8]) -> syscall::Result<usize>;
+ 
++    /// Makes everything written so far last: a disk that keeps writes in a cache of its own writes them
++    /// out before this returns. Asked for by `fsync` on the disk or one of its partitions, as a file
++    /// system does before and after it writes its header; without it a power cut can keep a header and
++    /// lose the blocks it points to. Disks without such a cache need not do anything.
++    async fn flush(&mut self) -> syscall::Result<()> {
++        Ok(())
++    }
++
+     #[allow(unused_variables)]
+     async unsafe fn read_dma(
+         &mut self,
+@@ -127,6 +135,10 @@ impl<T: Disk + ?Sized> Disk for Box<T> {
+     async fn write(&mut self, block: u64, buffer: &[u8]) -> syscall::Result<usize> {
+         (**self).write(block, buffer).await
+     }
++
++    async fn flush(&mut self) -> syscall::Result<()> {
++        (**self).flush().await
++    }
+ }
+ 
+ pub struct DiskWrapper<T> {
+@@ -671,6 +683,16 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
+         }
+     }
+ 
++    async fn fsync(&mut self, id: usize, _ctx: &CallerCtx) -> Result<()> {
++        match *self.handles.get_mut(id)? {
++            Handle::Disk(number) | Handle::Partition(number, _) => {
++                let disk = self.disks.get_mut(&number).ok_or(Error::new(EBADF))?;
++                disk.disk_mut().flush().await
++            }
++            Handle::List(_) | Handle::SchemeRoot => Ok(()),
++        }
++    }
++
+     async fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
+         Ok(match *self.handles.get_mut(id)? {
+             Handle::List(ref handle) => handle.len() as u64,
+diff --git a/drivers/storage/driver-block/src/ring.rs b/drivers/storage/driver-block/src/ring.rs
+index 68d3675..bf47625 100644
+--- a/drivers/storage/driver-block/src/ring.rs
++++ b/drivers/storage/driver-block/src/ring.rs
+@@ -876,6 +876,22 @@ impl<T: Disk + Clone + 'static, Hw: Hardware> SchemeAsync for RingDiskSchemeInne
+         }
+     }
+ 
++    /// On a disk or partition, its disk's cache is written out; on a ring, the caches of the disks in its
++    /// file table (what was written through the ring and completed before this was asked).
++    async fn fsync(&mut self, id: usize, _ctx: &CallerCtx) -> Result<()> {
++        let mut disks: Vec<T> = match self.handles.get(id)? {
++            Handle::Disk { num, .. } => vec![self.disks.get(num).ok_or(Error::new(EBADF))?.disk().clone()],
++            Handle::Ring(RingState::Active { fixed_ftbl, .. }) => {
++                fixed_ftbl.read().unwrap().iter().map(|resource| resource.disk.disk().clone()).collect()
++            }
++            Handle::Ring(RingState::Inactive) | Handle::List(_) | Handle::SchemeRoot => Vec::new(),
++        };
++        for disk in &mut disks {
++            disk.flush().await?;
++        }
++        Ok(())
++    }
++
+     async fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
+         match *self.handles.get_mut(id)? {
+             Handle::List(ref handle) => Ok(handle.len() as u64),
+diff --git a/drivers/storage/nvmed/src/main.rs b/drivers/storage/nvmed/src/main.rs
+index 1556add..ae72170 100644
+--- a/drivers/storage/nvmed/src/main.rs
++++ b/drivers/storage/nvmed/src/main.rs
+@@ -37,6 +37,10 @@ impl Disk for NvmeDisk {
+         self.nvme.namespace_write(&self.ns, block, buffer).await
+     }
+ 
++    async fn flush(&mut self) -> syscall::Result<()> {
++        self.nvme.namespace_flush(&self.ns).await
++    }
++
+     async unsafe fn write_dma(
+         &mut self,
+         start_lba: u64,
+diff --git a/drivers/storage/nvmed/src/nvme/cmd.rs b/drivers/storage/nvmed/src/nvme/cmd.rs
+index 7c09e94..a5d310d 100644
+--- a/drivers/storage/nvmed/src/nvme/cmd.rs
++++ b/drivers/storage/nvmed/src/nvme/cmd.rs
+@@ -143,6 +143,17 @@ impl NvmeCmd {
+         }
+     }
+ 
++    /// Flush: whatever the namespace's volatile write cache holds of commands completed before this one
++    /// is written to the medium before this completes.
++    pub fn io_flush(cid: u16, nsid: u32) -> Self {
++        Self {
++            opcode: 0,
++            cid,
++            nsid,
++            ..Default::default()
++        }
++    }
++
+     pub fn io_write(cid: u16, nsid: u32, lba: u64, blocks_1: u16, ptr0: u64, ptr1: u64) -> Self {
+         Self {
+             opcode: 1,
+diff --git a/drivers/storage/nvmed/src/nvme/mod.rs b/drivers/storage/nvmed/src/nvme/mod.rs
+index 34ceef2..5d0433a 100644
+--- a/drivers/storage/nvmed/src/nvme/mod.rs
++++ b/drivers/storage/nvmed/src/nvme/mod.rs
+@@ -537,6 +537,19 @@ impl Nvme {
+         Ok(buf.len())
+     }
+ 
++    pub async fn namespace_flush(&self, namespace: &NvmeNamespace) -> Result<()> {
++        let comp = self
++            .submit_and_complete_command(1, |cid| NvmeCmd::io_flush(cid, namespace.id))
++            .await;
++        let status = comp.status >> 1;
++        if status == 0 {
++            Ok(())
++        } else {
++            log::error!("flush of namespace {} failed with status {:#x}", namespace.id, status);
++            Err(Error::new(EIO))
++        }
++    }
++
+     async fn namespace_rw_zerocopy(
+         &self,
+         namespace: &NvmeNamespace,

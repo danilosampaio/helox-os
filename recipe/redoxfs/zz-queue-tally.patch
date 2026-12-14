@@ -1,0 +1,135 @@
+--- a/src/mount/redox/mod.rs
++++ b/src/mount/redox/mod.rs
+@@ -1,6 +1,6 @@
+ use redox_scheme::{
+     RequestKind, Response, SignalBehavior, Socket,
+-    scheme::{SchemeState, SchemeSync},
++    scheme::{Op, SchemeState, SchemeSync},
+ };
+ use std::io;
+ use std::path::Path;
+@@ -39,6 +39,7 @@
+ 
+     let res = callback(Path::new(&mounted_path));
+ 
++    let mut tally = Tally::default();
+     while IS_UMT.load(Ordering::SeqCst) == 0 {
+         let req = match socket.next_request(SignalBehavior::Restart)? {
+             None => break,
+@@ -75,7 +76,18 @@
+                 }
+             }
+         };
+-        let response = req.handle_sync(&mut scheme, &mut state);
++        // Helox: what each kind of request costs (see `Tally`): the request is taken apart here, as
++        // `handle_sync` would do, so that its kind is known and its time measured.
++        let caller = req.caller();
++        let began = std::time::Instant::now();
++        let (kind, response) = match req.op() {
++            Ok(op) => {
++                let kind = Tally::kind(&op);
++                (kind, op.handle_sync(caller, &mut scheme, &mut state))
++            }
++            Err(req) => (Tally::OTHER, Response::new(Err(syscall::Error::new(syscall::ENOSYS)), req)),
++        };
++        tally.add(kind, began.elapsed());
+ 
+         if !socket.write_response(response, SignalBehavior::Restart)? {
+             break;
+@@ -87,3 +99,56 @@
+ 
+     Ok(res)
+ }
++
++
++/// Helox: how the file system spends its one queue. Every request waits for the one before it, so what
++/// matters is how many of each kind come and how long each kind holds the queue. Said in the log every
++/// ten seconds in which anything was asked: the requests and milliseconds of each kind since the last
++/// line, and the transactions written to the disk (see `crate::transaction::COMMITS`).
++#[derive(Default)]
++struct Tally {
++    count: [u64; Tally::KINDS],
++    micros: [u64; Tally::KINDS],
++    said: Option<std::time::Instant>,
++}
++
++impl Tally {
++    const KINDS: usize = 9;
++    const OTHER: usize = 8;
++    const NAMES: [&'static str; Tally::KINDS] = ["open", "read", "write", "stat", "list", "fsync", "close-like", "path", "other"];
++
++    fn kind(op: &Op) -> usize {
++        match op {
++            Op::OpenAt(_) => 0,
++            Op::Read(_) => 1,
++            Op::Write(_) | Op::Ftruncate { .. } | Op::Futimens(_) | Op::UnlinkAt(_) | Op::Frename(_) | Op::Frenameat(_) | Op::Fchmod { .. } | Op::Fchown { .. } => 2,
++            Op::Fstat(_) | Op::FstatVfs(_) | Op::Fsize { .. } => 3,
++            Op::Getdents(_) => 4,
++            Op::Fsync { .. } => 5,
++            Op::Dup(_) | Op::Fcntl { .. } | Op::Fevent { .. } | Op::MmapPrep { .. } | Op::Munmap { .. } => 6,
++            Op::Fpath(_) => 7,
++            _ => Tally::OTHER,
++        }
++    }
++
++    fn add(&mut self, kind: usize, took: std::time::Duration) {
++        self.count[kind] += 1;
++        self.micros[kind] += took.as_micros() as u64;
++        let now = std::time::Instant::now();
++        let due = self.said.map_or(true, |at| now.duration_since(at).as_secs() >= 10);
++        if !due {
++            return;
++        }
++        let total: u64 = self.micros.iter().sum();
++        let mut line = format!("redoxfs: in the last {} s the queue was busy {} ms;", self.said.map_or(0, |at| now.duration_since(at).as_secs()), total / 1000);
++        for k in 0..Tally::KINDS {
++            if self.count[k] > 0 {
++                line.push_str(&format!(" {} {} ({} ms, {}% of the busy time)", Tally::NAMES[k], self.count[k], self.micros[k] / 1000, self.micros[k] * 100 / total.max(1)));
++            }
++        }
++        let (commits, blocks) = crate::transaction::commits_since_asked();
++        line.push_str(&format!("; {} transactions written to the disk, {} blocks", commits, blocks));
++        eprintln!("{}", line);
++        *self = Tally { said: Some(now), ..Tally::default() };
++    }
++}
+--- a/src/transaction.rs
++++ b/src/transaction.rs
+@@ -266,6 +266,14 @@
+ 
+     /// Write all changes cached in this [`Transaction`] to disk.
+     pub fn sync(&mut self, force_squash: bool) -> Result<bool> {
++        let written = self.sync_counted(force_squash)?;
++        if written {
++            COMMITS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
++        }
++        Ok(written)
++    }
++
++    fn sync_counted(&mut self, force_squash: bool) -> Result<bool> {
+         // Make sure alloc is synced
+         self.sync_allocator(force_squash)?;
+ 
+@@ -283,6 +291,7 @@
+             // if we have any blocks to write
+             assert!(self.header_changed);
+ 
++            BLOCKS.fetch_add(batch.len() as u64, core::sync::atomic::Ordering::Relaxed);
+             let written = unsafe { self.fs.disk.write_at_batched(&batch)? };
+             if written != expected_written {
+                 // Wrote wrong number of bytes
+@@ -2054,3 +2063,14 @@
+         Ok(buf.len())
+     }
+ }
++
++
++/// Helox: transactions written to the disk, and blocks written by them, for the log line of the scheme's
++/// queue (`mount::redox::Tally`).
++pub(crate) static COMMITS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
++pub(crate) static BLOCKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
++
++/// The two counts since the last time they were asked for.
++pub(crate) fn commits_since_asked() -> (u64, u64) {
++    (COMMITS.swap(0, core::sync::atomic::Ordering::Relaxed), BLOCKS.swap(0, core::sync::atomic::Ordering::Relaxed))
++}

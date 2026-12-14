@@ -1,0 +1,225 @@
+--- a/src/disk/mod.rs
++++ b/src/disk/mod.rs
+@@ -52,6 +52,12 @@
+ 
+     /// Get size of disk in bytes
+     fn size(&mut self) -> Result<u64>;
++
++    /// Make everything written so far last, through the disk's own write cache: until this returns, a
++    /// power cut may keep any of the writes before it and lose any other, in whatever order.
++    fn flush(&mut self) -> Result<()> {
++        Ok(())
++    }
+ }
+ 
+ impl Disk for Box<dyn Disk> {
+@@ -70,4 +76,8 @@
+     fn size(&mut self) -> Result<u64> {
+         (**self).size()
+     }
++
++    fn flush(&mut self) -> Result<()> {
++        (**self).flush()
++    }
+ }
+--- a/src/disk/file.rs
++++ b/src/disk/file.rs
+@@ -75,6 +75,10 @@
+     fn size(&mut self) -> Result<u64> {
+         self.file.seek(SeekFrom::End(0)).or_eio()
+     }
++
++    fn flush(&mut self) -> Result<()> {
++        self.file.sync_all().or_eio()
++    }
+ }
+ 
+ impl From<File> for DiskFile {
+--- a/src/disk/cache.rs
++++ b/src/disk/cache.rs
+@@ -132,4 +132,8 @@
+     fn size(&mut self) -> Result<u64> {
+         self.inner.size()
+     }
++
++    fn flush(&mut self) -> Result<()> {
++        self.inner.flush()
++    }
+ }
+--- a/src/disk/ring.rs
++++ b/src/disk/ring.rs
+@@ -305,6 +305,12 @@
+     fn size(&mut self) -> Result<u64> {
+         Ok(self.disk_size)
+     }
++
++    /// The driver flushes the disks of the ring's file table; every write before this has completed.
++    fn flush(&mut self) -> Result<()> {
++        self.ring_fd.fsync()?;
++        Ok(())
++    }
+ }
+ 
+ impl Drop for DiskRing {
+--- a/src/transaction.rs
++++ b/src/transaction.rs
+@@ -393,6 +393,10 @@
+             return Ok(false);
+         }
+ 
++        // The blocks the new header points to must be on the medium before it, or a power cut could
++        // keep the header and lose them.
++        self.fs.disk.flush()?;
++
+         // Update header to next generation
+         let generation = self.header.update(self.fs.cipher_opt.as_ref());
+         let gen_block = generation % HEADER_RING;
+@@ -410,6 +414,9 @@
+             return Err(Error::new(EIO));
+         }
+ 
++        // And the header itself, before whoever asked hears that it lasts.
++        self.fs.disk.flush()?;
++
+         self.header_changed = false;
+         Ok(true)
+     }
+--- a/src/tests.rs
++++ b/src/tests.rs
+@@ -1094,3 +1094,136 @@
+     }
+     fs::remove_file(disk_path).unwrap();
+ }
++
++/// A disk with a volatile write cache, as an NVMe drive has: writes wait in the cache, `flush` puts them
++/// on the medium, and when the power goes the medium keeps any subset of what was still in the cache.
++struct Volatile {
++    state: std::sync::Arc<std::sync::Mutex<VolatileState>>,
++}
++
++struct VolatileState {
++    medium: Vec<u8>,
++    cache: Vec<(u64, Vec<u8>)>,
++    writes_left: usize,
++    dead: bool,
++}
++
++impl crate::Disk for Volatile {
++    unsafe fn read_at(&mut self, block: u64, buffer: &mut [u8]) -> syscall::Result<usize> {
++        let state = self.state.lock().unwrap();
++        let start = (block * BLOCK_SIZE) as usize;
++        buffer.copy_from_slice(&state.medium[start..start + buffer.len()]);
++        // The cache answers for what it holds, newest last.
++        for (at, bytes) in &state.cache {
++            let (at, end) = ((*at * BLOCK_SIZE) as usize, (*at * BLOCK_SIZE) as usize + bytes.len());
++            let (from, to) = (at.max(start), end.min(start + buffer.len()));
++            if from < to {
++                buffer[from - start..to - start].copy_from_slice(&bytes[from - at..to - at]);
++            }
++        }
++        Ok(buffer.len())
++    }
++
++    unsafe fn write_at(&mut self, block: u64, buffer: &[u8]) -> syscall::Result<usize> {
++        let mut state = self.state.lock().unwrap();
++        if state.writes_left == 0 {
++            state.dead = true;
++        }
++        if !state.dead {
++            state.writes_left -= 1;
++            state.cache.push((block, buffer.to_vec()));
++        }
++        Ok(buffer.len())
++    }
++
++    fn size(&mut self) -> syscall::Result<u64> {
++        Ok(self.state.lock().unwrap().medium.len() as u64)
++    }
++
++    fn flush(&mut self) -> syscall::Result<()> {
++        let mut state = self.state.lock().unwrap();
++        if !state.dead {
++            for (at, bytes) in std::mem::take(&mut state.cache) {
++                let at = (at * BLOCK_SIZE) as usize;
++                state.medium[at..at + bytes.len()].copy_from_slice(&bytes);
++            }
++        }
++        Ok(())
++    }
++}
++
++/// The medium as a power cut leaves it: what was flushed, and of what was still in the cache, the
++/// writes a pseudo-random choice keeps.
++struct Medium(Vec<u8>);
++
++impl crate::Disk for Medium {
++    unsafe fn read_at(&mut self, block: u64, buffer: &mut [u8]) -> syscall::Result<usize> {
++        let start = (block * BLOCK_SIZE) as usize;
++        buffer.copy_from_slice(&self.0[start..start + buffer.len()]);
++        Ok(buffer.len())
++    }
++
++    unsafe fn write_at(&mut self, block: u64, buffer: &[u8]) -> syscall::Result<usize> {
++        let start = (block * BLOCK_SIZE) as usize;
++        self.0[start..start + buffer.len()].copy_from_slice(buffer);
++        Ok(buffer.len())
++    }
++
++    fn size(&mut self) -> syscall::Result<u64> {
++        Ok(self.0.len() as u64)
++    }
++}
++
++#[test]
++fn power_cut_with_a_volatile_disk_cache_keeps_what_was_committed() {
++    let root = TreePtr::<Node>::root();
++    let content = |i: u32| vec![(i % 251) as u8; 3000 + (i as usize * 37) % 9000];
++    for cut in [3usize, 10, 25, 40, 77, 120, 200, 333, 500, 800] {
++        for seed in 0..4u64 {
++            let state = std::sync::Arc::new(std::sync::Mutex::new(VolatileState {
++                medium: vec![0; 64 * 1024 * 1024],
++                cache: Vec::new(),
++                writes_left: usize::MAX,
++                dead: false,
++            }));
++            let mut fs = FileSystem::create(Volatile { state: state.clone() }, None, 1, 0).unwrap();
++            crate::Disk::flush(&mut fs.disk).unwrap();
++            state.lock().unwrap().writes_left = cut;
++            // Files written one transaction each; a transaction that returned while the disk was
++            // alive must survive the cut.
++            let mut lasting = 0;
++            for i in 0..200u32 {
++                let made = fs.tx(|tx| {
++                    let node = tx.create_node(root, &format!("f{i}"), Node::MODE_FILE | 0o644, 1, 0)?;
++                    tx.write_node(node.ptr(), 0, &content(i), 1, 0)?;
++                    Ok(())
++                });
++                if made.is_err() || state.lock().unwrap().dead {
++                    break;
++                }
++                lasting = i + 1;
++            }
++            drop(fs);
++            let mut state = state.lock().unwrap();
++            let mut medium = std::mem::take(&mut state.medium);
++            let mut pick = seed.wrapping_mul(6364136223846793005).wrapping_add(cut as u64);
++            for (at, bytes) in std::mem::take(&mut state.cache) {
++                pick = pick.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++                if (pick >> 33) % 2 == 0 {
++                    let at = (at * BLOCK_SIZE) as usize;
++                    medium[at..at + bytes.len()].copy_from_slice(&bytes);
++                }
++            }
++            let mut fs = FileSystem::open(Medium(medium), None, None, false)
++                .unwrap_or_else(|error| panic!("cut after {cut} writes, choice {seed}: the file system does not open: {error}"));
++            for i in 0..lasting {
++                let node = fs
++                    .tx(|tx| tx.find_node(root, &format!("f{i}")))
++                    .unwrap_or_else(|error| panic!("cut after {cut} writes, choice {seed}: f{i} of {lasting} lost: {error}"));
++                let mut back = vec![0u8; 16000];
++                let got = fs.tx(|tx| tx.read_node(node.ptr(), 0, &mut back, 0, 0)).unwrap();
++                assert_eq!(back[..got], content(i)[..], "cut after {cut} writes, choice {seed}: f{i} changed");
++            }
++        }
++    }
++}

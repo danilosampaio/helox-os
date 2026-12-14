@@ -1,0 +1,148 @@
+--- a/src/mount/redox/mod.rs
++++ b/src/mount/redox/mod.rs
+@@ -101,7 +101,9 @@
+                     Response::new(Err(syscall::Error::new(syscall::ENOSYS)), req),
+                 ),
+             };
+-            tally.add(kind, began.elapsed());
++            if tally.add(kind, began.elapsed()) {
++                say_opens(&mut scheme.opens);
++            }
+ 
+             if !socket.write_response(response, SignalBehavior::Restart)? {
+                 break 'serve;
+@@ -175,7 +177,8 @@
+         }
+     }
+ 
+-    fn add(&mut self, kind: usize, took: std::time::Duration) {
++    /// True when it has just said its line.
++    fn add(&mut self, kind: usize, took: std::time::Duration) -> bool {
+         self.count[kind] += 1;
+         self.micros[kind] += took.as_micros() as u64;
+         let now = std::time::Instant::now();
+@@ -183,7 +186,7 @@
+             .said
+             .map_or(true, |at| now.duration_since(at).as_secs() >= 10);
+         if !due {
+-            return;
++            return false;
+         }
+         let total: u64 = self.micros.iter().sum();
+         let mut line = format!(
+@@ -212,6 +215,79 @@
+             said: Some(now),
+             ..Tally::default()
+         };
++        true
++    }
++}
++
++/// Helox: who opened what since the last tally line, said only when the opens were many (a program
++/// looking for an icon that is not there tried some 2700 paths each time: see
++/// theme/cosmic-icons-extra/README.md in Helox). The opens of each caller, the folders where most
++/// opens found nothing, the icons not found, and the paths opened most.
++fn say_opens(opens: &mut std::collections::HashMap<(usize, String, bool), u64>) {
++    const MANY: u64 = 5000;
++    if opens.values().sum::<u64>() < MANY {
++        opens.clear();
++        return;
++    }
++    let mut by_pid: std::collections::BTreeMap<usize, (u64, u64)> = Default::default();
++    for ((pid, _, there), n) in opens.iter() {
++        let e = by_pid.entry(*pid).or_default();
++        e.0 += n;
++        if !there {
++            e.1 += n;
++        }
++    }
++    let mut callers: Vec<_> = by_pid.into_iter().collect();
++    callers.sort_by(|a, b| b.1.0.cmp(&a.1.0));
++    let mut line = String::from("redoxfs: opens by caller:");
++    for (pid, (n, missing)) in callers.iter().take(8) {
++        line.push_str(&format!(" pid {} {} ({} missing);", pid, n, missing));
++    }
++    eprintln!("{}", line);
++    // Missing paths are many and each asked for a few times: they are gathered by their folder.
++    let mut missing_in: std::collections::HashMap<String, (u64, String)> = Default::default();
++    for ((pid, path, there), n) in opens.iter() {
++        if !there {
++            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
++            let e = missing_in
++                .entry(format!("pid {} {}", pid, folder))
++                .or_insert((0, name.to_string()));
++            e.0 += n;
++        }
++    }
++    let mut folders: Vec<_> = missing_in.into_iter().collect();
++    folders.sort_by(|a, b| b.1.0.cmp(&a.1.0));
++    for (folder, (n, example)) in folders.iter().take(5) {
++        eprintln!(
++            "redoxfs: missing {} times in {}/ (one of them: {})",
++            n, folder, example
++        );
++    }
++    // Icons looked for and not found are said by name: a name found nowhere is looked for in every
++    // folder of every theme.
++    let mut icons: std::collections::HashMap<String, u64> = Default::default();
++    for ((_, path, there), n) in opens.iter() {
++        if !there && path.starts_with("usr/share/icons/") {
++            let name = path.rsplit('/').next().unwrap_or("");
++            let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
++            *icons.entry(stem.to_string()).or_default() += n;
++        }
++    }
++    let mut icons: Vec<_> = icons.into_iter().collect();
++    icons.sort_by(|a, b| b.1.cmp(&a.1));
++    for (name, n) in icons.iter().take(10) {
++        eprintln!("redoxfs: icon {} not found {} times", name, n);
++    }
++    let mut paths: Vec<_> = opens.drain().collect();
++    paths.sort_by(|a, b| b.1.cmp(&a.1));
++    for ((pid, path, there), n) in paths.iter().take(10) {
++        eprintln!(
++            "redoxfs: opened {} times by pid {}{}: {}",
++            n,
++            pid,
++            if *there { "" } else { ", missing" },
++            path
++        );
+     }
+ }
+ 
+--- a/src/mount/redox/scheme.rs
++++ b/src/mount/redox/scheme.rs
+@@ -97,6 +97,10 @@
+     other_scheme_fd_map: BTreeMap<u32, Fd>,
+ 
+     proc_creds_capability: Fd,
++
++    /// Helox: the opens since the queue's tally last spoke, by caller, path and whether the path was
++    /// there (see `Tally` in `mod.rs`).
++    pub(crate) opens: std::collections::HashMap<(usize, String, bool), u64>,
+ }
+ 
+ impl<'sock, D: Disk> FileScheme<'sock, D> {
+@@ -116,6 +120,7 @@
+             handles: BTreeMap::new(),
+             fmap: BTreeMap::new(),
+             other_scheme_fd_map: BTreeMap::new(),
++            opens: std::collections::HashMap::new(),
+             proc_creds_capability: {
+                 libredox::Fd::open(
+                     "/scheme/proc/proc-creds-capability",
+@@ -902,7 +907,13 @@
+             Some(res) if path.is_relative() => resolve_path(res, path)?,
+             _ => path.canonical(),
+         };
+-        self.open_internal(TreePtr::root(), path_to_open.to_relative(), flags, ctx)
++        let named = path_to_open.to_string();
++        let res = self.open_internal(TreePtr::root(), path_to_open.to_relative(), flags, ctx);
++        *self
++            .opens
++            .entry((ctx.pid, named, !matches!(res, Err(ref e) if e.errno == ENOENT)))
++            .or_default() += 1;
++        res
+     }
+ 
+     fn unlinkat(&mut self, dirfd: usize, path: &str, flags: usize, ctx: &CallerCtx) -> Result<()> {

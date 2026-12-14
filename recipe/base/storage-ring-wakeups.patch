@@ -1,0 +1,82 @@
+diff --git a/drivers/storage/driver-block/src/ring.rs b/drivers/storage/driver-block/src/ring.rs
+--- a/drivers/storage/driver-block/src/ring.rs
++++ b/drivers/storage/driver-block/src/ring.rs
+@@ -5,6 +5,7 @@
+ use std::io::{self, Read, Seek, SeekFrom};
+ use std::pin::{pin, Pin};
+ use std::rc::Rc;
++use std::sync::atomic::{fence, AtomicU32, Ordering};
+ use std::sync::{Mutex, RwLock};
+ 
+ use common::dma::Dma;
+@@ -16,8 +17,10 @@
+     DiskOpCqe, DiskOpKind, DiskOpSqe, RingCallVerb, RingSetupFlags, RingSetupParams,
+     RING_MAX_CQ_ENTRIES, RING_MAX_SQ_ENTRIES,
+ };
+-use redox_rings::raw::RingPushError;
+-use redox_rings::sync::{BlockingConsumer, BlockingProducer, FutexWaitResult, WaitNotifyAsync};
++use redox_rings::raw::{RingPushError, INDEX_MASK};
++use redox_rings::sync::{
++    BlockingConsumer, BlockingProducer, FutexWaitResult, WaitNotify, WaitNotifyAsync,
++};
+ use redox_scheme::scheme::{register_scheme_inner, SchemeAsync, SchemeState};
+ use redox_scheme::{
+     CallerCtx, OpenResult, RecvFdRequest, RequestKind, Response, SignalBehavior, Socket,
+@@ -34,14 +37,25 @@
+ use super::Disk;
+ use crate::{EventSource, PhysAddr};
+ 
+-struct RingEventSource<'a, Ev: EventSource>(Mutex<Pin<&'a mut Ev>>);
++/// The end of a ring that requests are taken from, waiting on a pipe, with the ring's own word for how far
++/// it has been filled.
++struct RingEventSource<'a, Ev: EventSource>(Mutex<Pin<&'a mut Ev>>, &'a AtomicU32);
+ 
+ impl<'a, Ev: EventSource> WaitNotifyAsync for RingEventSource<'a, Ev> {
+     async fn wait_on_tail(
+         &self,
+-        _expected_tail: u32,
++        expected_tail: u32,
+         _deadline_opt: Option<&TimeSpec>,
+     ) -> FutexWaitResult {
++        // The ring has just said that it waits, and looked whether something came meanwhile; but the
++        // processor may do the looking before the saying is seen by others, and whoever filled the ring
++        // at that moment did the same the other way round: neither saw the other, and the request lay
++        // there until its sender's patience ended (15 seconds, with every file of the system waiting).
++        // With this between the two, one of them always sees the other; so it looks once more.
++        fence(Ordering::SeqCst);
++        if self.1.load(Ordering::Acquire) & INDEX_MASK != expected_tail {
++            return FutexWaitResult::Stale;
++        }
+         self.0.lock().unwrap().as_mut().next().await;
+         FutexWaitResult::Waited
+     }
+@@ -953,7 +967,7 @@
+     let mut queue = Vec::<DiskOpSqe>::with_capacity(BATCH_LIMIT);
+     let cq = Rc::new(Mutex::new(cq));
+     let ev_handle = pin!(executor.register_external_event(pipe_fd.raw(), EventFlags::READ));
+-    let source = RingEventSource(Mutex::new(ev_handle));
++    let source = RingEventSource(Mutex::new(ev_handle), &sq.inner.inner.header.tail);
+     let wq = WorkQueue::<Hw>::new();
+     let mut tmp_buf = [0; 1];
+ 
+@@ -1104,9 +1118,18 @@
+         };
+ 
+         loop {
+-            match self.cq.lock().unwrap().try_push(cqe) {
+-                Ok(_) => break,
++            let mut cq = self.cq.lock().unwrap();
++            match cq.try_push(cqe) {
++                Ok(_) => {
++                    // As above, for the answer: looked at again whether the other end waits for it.
++                    fence(Ordering::SeqCst);
++                    if cq.inner.header.is_wait_head() {
++                        cq.inner.waiter.notify_on_tail();
++                    }
++                    break;
++                }
+                 Err(RingPushError::Full(entry)) => {
++                    drop(cq);
+                     yield_now().await;
+                     cqe = entry;
+                 }

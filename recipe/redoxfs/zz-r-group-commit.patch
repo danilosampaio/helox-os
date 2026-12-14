@@ -1,0 +1,922 @@
+--- a/src/filesystem.rs
++++ b/src/filesystem.rs
+@@ -28,6 +28,8 @@
+     pub(crate) allocator: Allocator,
+     pub(crate) cipher_opt: Option<Xts128<Aes128>>,
+     pub(crate) compress_cache: Vec<u8>,
++    /// Helox: changes made in memory and not yet written to the disk (see `tx_deferred`).
++    pub(crate) pending: Option<Pending>,
+     pub node_usages: BTreeMap<u32, u64>,
+ }
+ 
+@@ -95,6 +97,7 @@
+                 cipher_opt,
+                 compress_cache: compress_cache(),
+                 node_usages: BTreeMap::new(),
++                pending: None,
+             };
+ 
+             unsafe { fs.reset_allocator()? };
+@@ -178,6 +181,7 @@
+             cipher_opt,
+             compress_cache: compress_cache(),
+             node_usages: BTreeMap::new(),
++            pending: None,
+         };
+ 
+         // Write header generation zero
+@@ -233,6 +237,7 @@
+ 
+     /// Release unused nodes and squash allocation log, happens on mount (with cleanup) and unmount
+     pub fn cleanup(&mut self) -> Result<()> {
++        self.flush()?;
+         let mut tx = Transaction::new(self);
+         tx.release_unused_nodes()?;
+         tx.commit(true)
+@@ -240,12 +245,47 @@
+ 
+     /// start a filesystem transaction, required for making any changes
+     pub fn tx<F: FnOnce(&mut Transaction<D>) -> Result<T>, T>(&mut self, f: F) -> Result<T> {
++        // Helox: what was kept in memory goes to the disk first, in its own transaction.
++        self.flush()?;
+         let mut tx = Transaction::new(self);
+         let t = f(&mut tx)?;
+         tx.commit(false)?;
+         Ok(t)
+     }
+ 
++    /// Helox: a transaction whose changes are kept in memory with those of the transactions before it,
++    /// and written to the disk together, as one, by `flush` (the scheme calls it a tenth of a second
++    /// after the first change, and at once for an fsync). A program writing a database a page at a
++    /// time otherwise had every page made a whole transaction on the disk: the blocks of the page, of
++    /// every tree node above it, of the allocator's log, and a new header. Thousands a second, each
++    /// holding the one queue of the file system while the other programs' requests waited (seen as a
++    /// file manager whose clicks took seconds while a browser played a video).
++    ///
++    /// What is kept is read back by later transactions before the disk is; a transaction that fails
++    /// leaves it as it was. Nothing on the disk changes before `flush`, so a power cut loses the
++    /// changes of that moment and leaves the file system as it was at the last flush: blocks that a
++    /// written header points to are never reused before the next header is written (blocks freed by
++    /// the kept transactions are freed for good only at the flush, as in a single transaction).
++    pub fn tx_deferred<F: FnOnce(&mut Transaction<D>) -> Result<T>, T>(&mut self, f: F) -> Result<T> {
++        let mut tx = Transaction::new_layered(self);
++        let t = f(&mut tx)?;
++        tx.keep();
++        Ok(t)
++    }
++
++    /// Helox: writes what `tx_deferred` kept to the disk, as one transaction.
++    pub fn flush(&mut self) -> Result<()> {
++        match self.pending.take() {
++            Some(pending) => Transaction::from_pending(self, pending).commit(false),
++            None => Ok(()),
++        }
++    }
++
++    /// Helox: how many bytes of blocks are kept in memory, and none when nothing is.
++    pub fn pending_bytes(&self) -> Option<usize> {
++        self.pending.as_ref().map(|pending| pending.write_cache.values().map(|raw| raw.len()).sum())
++    }
++
+     pub fn allocator(&self) -> &Allocator {
+         &self.allocator
+     }
+@@ -330,3 +370,13 @@
+         }
+     }
+ }
++
++/// Helox: the part of a transaction that `tx_deferred` keeps between transactions (the header and the
++/// allocator are kept in the file system itself, as they would be after a commit).
++#[derive(Default)]
++pub(crate) struct Pending {
++    pub(crate) header_changed: bool,
++    pub(crate) allocator_log: VecDeque<crate::AllocEntry>,
++    pub(crate) deallocate: alloc::vec::Vec<BlockAddr>,
++    pub(crate) write_cache: BTreeMap<BlockAddr, alloc::vec::Vec<u8>>,
++}
+--- a/src/transaction.rs
++++ b/src/transaction.rs
+@@ -73,6 +73,15 @@
+     allocator_log: VecDeque<AllocEntry>,
+     deallocate: Vec<BlockAddr>,
+     pub(crate) write_cache: BTreeMap<BlockAddr, Vec<u8>>,
++    /// Helox: a transaction over the changes `FileSystem::tx_deferred` keeps in memory: it reads them
++    /// where it has not written itself, and `removed` holds what it freed of them.
++    layered: bool,
++    removed: alloc::collections::BTreeSet<BlockAddr>,
++    /// Whether the allocator and the allocation logs of what is kept were copied in: only when this
++    /// transaction allocates or frees, so that the many that only read (a path looked up, a file read)
++    /// copy nothing. The allocator's lists of free blocks grow long on a disk long in use, and every
++    /// request used to copy them.
++    logs_owned: bool,
+ }
+ 
+ impl<'a, D: Disk> Transaction<'a, D> {
+@@ -87,10 +96,79 @@
+             allocator_log: VecDeque::new(),
+             deallocate: Vec::new(),
+             write_cache: BTreeMap::new(),
++            layered: false,
++            removed: alloc::collections::BTreeSet::new(),
++            logs_owned: true,
++        }
++    }
++
++    /// Helox: the allocation logs of what is kept, copied in before this transaction changes them.
++    fn own_logs(&mut self) {
++        if self.logs_owned {
++            return;
++        }
++        self.logs_owned = true;
++        self.allocator = self.fs.allocator.clone();
++        if let Some(pending) = &self.fs.pending {
++            self.allocator_log = pending.allocator_log.clone();
++            self.deallocate = pending.deallocate.clone();
++        }
++    }
++
++    /// Helox: a transaction made of what `tx_deferred` kept, to be committed (`FileSystem::flush`).
++    pub(crate) fn from_pending(fs: &'a mut FileSystem<D>, pending: crate::filesystem::Pending) -> Self {
++        let mut tx = Self::new(fs);
++        tx.header_changed = pending.header_changed;
++        tx.allocator_log = pending.allocator_log;
++        tx.deallocate = pending.deallocate;
++        tx.write_cache = pending.write_cache;
++        tx
++    }
++
++    /// Helox: a transaction over what `tx_deferred` keeps (see `layered`).
++    pub(crate) fn new_layered(fs: &'a mut FileSystem<D>) -> Self {
++        let header_changed = fs.pending.as_ref().is_some_and(|pending| pending.header_changed);
++        let header = fs.header;
++        Self {
++            fs,
++            header,
++            header_changed,
++            allocator: Allocator::default(),
++            allocator_log: VecDeque::new(),
++            deallocate: Vec::new(),
++            write_cache: BTreeMap::new(),
++            layered: true,
++            removed: alloc::collections::BTreeSet::new(),
++            logs_owned: false,
++        }
++    }
++
++    /// Helox: adds this layered transaction's changes to what the file system keeps in memory, in
++    /// place of a commit.
++    pub(crate) fn keep(self) {
++        debug_assert!(self.layered);
++        let changed = self.header_changed || !self.write_cache.is_empty() || self.logs_owned;
++        if !changed && self.fs.pending.is_none() {
++            return;
++        }
++        let pending = self.fs.pending.get_or_insert_with(Default::default);
++        for addr in &self.removed {
++            pending.write_cache.remove(addr);
++        }
++        pending.write_cache.extend(self.write_cache);
++        pending.header_changed = self.header_changed;
++        if self.logs_owned {
++            pending.allocator_log = self.allocator_log;
++            pending.deallocate = self.deallocate;
++        }
++        self.fs.header = self.header;
++        if self.logs_owned {
++            self.fs.allocator = self.allocator;
+         }
+     }
+ 
+     pub fn commit(mut self, squash: bool) -> Result<()> {
++        debug_assert!(!self.layered, "a layered transaction is kept, not committed");
+         self.sync(squash)?;
+         self.fs.header = self.header;
+         self.fs.allocator = self.allocator;
+@@ -109,6 +187,7 @@
+         ctx: &mut dyn AllocCtx,
+         meta: BlockMeta,
+     ) -> Result<BlockAddr> {
++        self.own_logs();
+         match self.allocator.allocate(meta) {
+             Some(addr) => {
+                 self.allocator_log.push_back(AllocEntry::allocate(addr));
+@@ -124,10 +203,14 @@
+     pub(crate) unsafe fn deallocate(&mut self, ctx: &mut dyn AllocCtx, addr: BlockAddr) {
+         //TODO: should we use some sort of not-null abstraction?
+         assert!(!addr.is_null());
++        self.own_logs();
+ 
+         // Remove from write_cache if it is there, since it no longer needs to be written
+         //TODO: for larger blocks do we need to check for sub-blocks in here?
+         self.write_cache.remove(&addr);
++        if self.layered && self.fs.pending.as_ref().is_some_and(|pending| pending.write_cache.contains_key(&addr)) {
++            self.removed.insert(addr);
++        }
+ 
+         // Search and remove the last matching entry in allocator_log
+         let mut found = false;
+@@ -350,7 +433,12 @@
+                 return Err(Error::new(ENOENT));
+             }
+         };
+-        if let Some(raw) = self.write_cache.get(&ptr.addr()) {
++        let kept = if self.layered && !self.removed.contains(&ptr.addr()) {
++            self.fs.pending.as_ref().and_then(|pending| pending.write_cache.get(&ptr.addr()))
++        } else {
++            None
++        };
++        if let Some(raw) = self.write_cache.get(&ptr.addr()).or(kept) {
+             data.copy_from_slice(raw);
+         } else {
+             let count = unsafe {
+@@ -501,6 +589,7 @@
+ 
+         self.write_cache
+             .insert(block.addr(), block.data().deref().to_vec());
++        self.removed.remove(&block.addr());
+ 
+         Ok(block.create_ptr())
+     }
+--- a/src/mount/redox/mod.rs
++++ b/src/mount/redox/mod.rs
+@@ -23,7 +23,8 @@
+     F: FnOnce(&Path) -> T,
+ {
+     let mountpoint = mountpoint.as_ref();
+-    let socket = Socket::create()?;
++    // Helox: the socket does not block, so that the loop can also wait for the clock (see `Pending`).
++    let socket = Socket::nonblock()?;
+ 
+     let scheme_name = format!("{}", mountpoint.display());
+     let mounted_path = format!("/scheme/{}", mountpoint.display());
+@@ -37,60 +38,83 @@
+         &mut scheme,
+     )?;
+ 
++    // Opened before the callback, which leaves the namespace: nothing can be opened after it.
++    let waiting = Waiting::new(&socket)?;
++
+     let res = callback(Path::new(&mounted_path));
+ 
+     let mut tally = Tally::default();
+-    while IS_UMT.load(Ordering::SeqCst) == 0 {
+-        let req = match socket.next_request(SignalBehavior::Restart)? {
+-            None => break,
+-            Some(req) => {
+-                match req.kind() {
+-                    RequestKind::Call(r) => r,
+-                    RequestKind::SendFd(sendfd_request) => {
+-                        let result = scheme.on_sendfd(&sendfd_request);
+-                        let response = Response::new(result, sendfd_request);
+-
+-                        if !socket.write_response(response, SignalBehavior::Restart)? {
+-                            break;
++    let mut kept_since: Option<std::time::Instant> = None;
++    'serve: while IS_UMT.load(Ordering::SeqCst) == 0 {
++        // Every request there is now; then, with none left, a wait for the next one or for the clock.
++        loop {
++            let req = match socket.next_request(SignalBehavior::Restart) {
++                Ok(None) => break 'serve,
++                Err(err) if err.errno == syscall::EAGAIN || err.errno == syscall::EWOULDBLOCK => {
++                    break;
++                }
++                Err(err) => return Err(err.into()),
++                Ok(Some(req)) => {
++                    match req.kind() {
++                        RequestKind::Call(r) => r,
++                        RequestKind::SendFd(sendfd_request) => {
++                            let result = scheme.on_sendfd(&sendfd_request);
++                            let response = Response::new(result, sendfd_request);
++
++                            if !socket.write_response(response, SignalBehavior::Restart)? {
++                                break 'serve;
++                            }
++                            continue;
+                         }
+-                        continue;
+-                    }
+-                    RequestKind::OnClose { id } => {
+-                        scheme.on_close(id);
+-                        state.on_close(id);
+-                        continue;
+-                    }
+-                    RequestKind::OnDetach { id, pid } => {
+-                        let Ok(inode) = scheme.inode(id) else {
+-                            log::warn!("RequestKind::OnDetach with invalid `id`");
++                        RequestKind::OnClose { id } => {
++                            scheme.on_close(id);
++                            state.on_close(id);
+                             continue;
+-                        };
+-                        state.on_detach(id, inode, pid);
+-                        continue;
+-                    }
+-                    _ => {
+-                        // TODO: Redoxfs does not yet support asynchronous file IO. It might still make
+-                        // sense to implement cancellation for huge buffers, e.g. dd bs=1G
+-                        continue;
++                        }
++                        RequestKind::OnDetach { id, pid } => {
++                            let Ok(inode) = scheme.inode(id) else {
++                                log::warn!("RequestKind::OnDetach with invalid `id`");
++                                continue;
++                            };
++                            state.on_detach(id, inode, pid);
++                            continue;
++                        }
++                        _ => {
++                            // TODO: Redoxfs does not yet support asynchronous file IO. It might still make
++                            // sense to implement cancellation for huge buffers, e.g. dd bs=1G
++                            continue;
++                        }
+                     }
+                 }
+-            }
+-        };
+-        // Helox: what each kind of request costs (see `Tally`): the request is taken apart here, as
+-        // `handle_sync` would do, so that its kind is known and its time measured.
+-        let caller = req.caller();
+-        let began = std::time::Instant::now();
+-        let (kind, response) = match req.op() {
+-            Ok(op) => {
+-                let kind = Tally::kind(&op);
+-                (kind, op.handle_sync(caller, &mut scheme, &mut state))
+-            }
+-            Err(req) => (Tally::OTHER, Response::new(Err(syscall::Error::new(syscall::ENOSYS)), req)),
+-        };
+-        tally.add(kind, began.elapsed());
++            };
++            // Helox: what each kind of request costs (see `Tally`): the request is taken apart here, as
++            // `handle_sync` would do, so that its kind is known and its time measured.
++            let caller = req.caller();
++            let began = std::time::Instant::now();
++            let (kind, response) = match req.op() {
++                Ok(op) => {
++                    let kind = Tally::kind(&op);
++                    (kind, op.handle_sync(caller, &mut scheme, &mut state))
++                }
++                Err(req) => (
++                    Tally::OTHER,
++                    Response::new(Err(syscall::Error::new(syscall::ENOSYS)), req),
++                ),
++            };
++            tally.add(kind, began.elapsed());
+ 
+-        if !socket.write_response(response, SignalBehavior::Restart)? {
+-            break;
++            if !socket.write_response(response, SignalBehavior::Restart)? {
++                break 'serve;
++            }
++            flush_when_due(&mut scheme.fs, &mut kept_since);
++        }
++        // Also what a request that is not a call (a close) kept: the clock is set from its first change.
++        flush_when_due(&mut scheme.fs, &mut kept_since);
++        if let Some(since) = kept_since {
++            waiting.arm(since + KEEP_AT_MOST)?;
++        }
++        if waiting.next()? == Waiting::CLOCK {
++            flush_when_due(&mut scheme.fs, &mut kept_since);
+         }
+     }
+ 
+@@ -100,7 +124,6 @@
+     Ok(res)
+ }
+ 
+-
+ /// Helox: how the file system spends its one queue. Every request waits for the one before it, so what
+ /// matters is how many of each kind come and how long each kind holds the queue. Said in the log every
+ /// ten seconds in which anything was asked: the requests and milliseconds of each kind since the last
+@@ -115,17 +138,38 @@
+ impl Tally {
+     const KINDS: usize = 9;
+     const OTHER: usize = 8;
+-    const NAMES: [&'static str; Tally::KINDS] = ["open", "read", "write", "stat", "list", "fsync", "close-like", "path", "other"];
++    const NAMES: [&'static str; Tally::KINDS] = [
++        "open",
++        "read",
++        "write",
++        "stat",
++        "list",
++        "fsync",
++        "close-like",
++        "path",
++        "other",
++    ];
+ 
+     fn kind(op: &Op) -> usize {
+         match op {
+             Op::OpenAt(_) => 0,
+             Op::Read(_) => 1,
+-            Op::Write(_) | Op::Ftruncate { .. } | Op::Futimens(_) | Op::UnlinkAt(_) | Op::Frename(_) | Op::Frenameat(_) | Op::Fchmod { .. } | Op::Fchown { .. } => 2,
++            Op::Write(_)
++            | Op::Ftruncate { .. }
++            | Op::Futimens(_)
++            | Op::UnlinkAt(_)
++            | Op::Frename(_)
++            | Op::Frenameat(_)
++            | Op::Fchmod { .. }
++            | Op::Fchown { .. } => 2,
+             Op::Fstat(_) | Op::FstatVfs(_) | Op::Fsize { .. } => 3,
+             Op::Getdents(_) => 4,
+             Op::Fsync { .. } => 5,
+-            Op::Dup(_) | Op::Fcntl { .. } | Op::Fevent { .. } | Op::MmapPrep { .. } | Op::Munmap { .. } => 6,
++            Op::Dup(_)
++            | Op::Fcntl { .. }
++            | Op::Fevent { .. }
++            | Op::MmapPrep { .. }
++            | Op::Munmap { .. } => 6,
+             Op::Fpath(_) => 7,
+             _ => Tally::OTHER,
+         }
+@@ -135,20 +179,157 @@
+         self.count[kind] += 1;
+         self.micros[kind] += took.as_micros() as u64;
+         let now = std::time::Instant::now();
+-        let due = self.said.map_or(true, |at| now.duration_since(at).as_secs() >= 10);
++        let due = self
++            .said
++            .map_or(true, |at| now.duration_since(at).as_secs() >= 10);
+         if !due {
+             return;
+         }
+         let total: u64 = self.micros.iter().sum();
+-        let mut line = format!("redoxfs: in the last {} s the queue was busy {} ms;", self.said.map_or(0, |at| now.duration_since(at).as_secs()), total / 1000);
++        let mut line = format!(
++            "redoxfs: in the last {} s the queue was busy {} ms;",
++            self.said.map_or(0, |at| now.duration_since(at).as_secs()),
++            total / 1000
++        );
+         for k in 0..Tally::KINDS {
+             if self.count[k] > 0 {
+-                line.push_str(&format!(" {} {} ({} ms, {}% of the busy time)", Tally::NAMES[k], self.count[k], self.micros[k] / 1000, self.micros[k] * 100 / total.max(1)));
++                line.push_str(&format!(
++                    " {} {} ({} ms, {}% of the busy time)",
++                    Tally::NAMES[k],
++                    self.count[k],
++                    self.micros[k] / 1000,
++                    self.micros[k] * 100 / total.max(1)
++                ));
+             }
+         }
+         let (commits, blocks) = crate::transaction::commits_since_asked();
+-        line.push_str(&format!("; {} transactions written to the disk, {} blocks", commits, blocks));
++        line.push_str(&format!(
++            "; {} transactions written to the disk, {} blocks",
++            commits, blocks
++        ));
+         eprintln!("{}", line);
+-        *self = Tally { said: Some(now), ..Tally::default() };
++        *self = Tally {
++            said: Some(now),
++            ..Tally::default()
++        };
++    }
++}
++
++/// Helox: how long changes are kept in memory before they are written to the disk as one transaction
++/// (see `FileSystem::tx_deferred`), and how much of them at most.
++const KEEP_AT_MOST: std::time::Duration = std::time::Duration::from_millis(100);
++const KEEP_BYTES_AT_MOST: usize = 32 << 20;
++
++/// Writes what the file system keeps in memory when it has been kept long enough or is large.
++fn flush_when_due<D: Disk>(fs: &mut FileSystem<D>, since: &mut Option<std::time::Instant>) {
++    let Some(bytes) = fs.pending_bytes() else {
++        *since = None;
++        return;
++    };
++    let first = *since.get_or_insert_with(std::time::Instant::now);
++    if first.elapsed() < KEEP_AT_MOST && bytes < KEEP_BYTES_AT_MOST {
++        return;
++    }
++    match fs.flush() {
++        Ok(()) => *since = None,
++        // Tried again at the next request or the next look of the clock.
++        Err(err) => {
++            eprintln!("redoxfs: what was kept in memory could not be written to the disk: {err}")
++        }
++    }
++}
++
++/// Helox: a wait for whichever comes first, a request on the scheme's socket or the clock, through an
++/// event queue of the C library (as redox_event does, without that crate).
++struct Waiting {
++    queue: usize,
++    clock: std::fs::File,
++}
++
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct RawEvent {
++    fd: usize,
++    user_data: usize,
++    flags: u32,
++}
++
++unsafe extern "C" {
++    fn redox_event_queue_create_v1(flags: u32) -> usize;
++    fn redox_event_queue_ctl_v1(queue: usize, fd: usize, flags: u32, user_data: usize) -> usize;
++    fn redox_event_queue_get_events_v1(
++        queue: usize,
++        buf: *mut RawEvent,
++        count: usize,
++        flags: u32,
++        timeout: *const u8,
++        sigset: *const u8,
++    ) -> usize;
++}
++
++impl Waiting {
++    const SOCKET: usize = 0;
++    const CLOCK: usize = 1;
++    const READ: u32 = 1;
++
++    fn new(socket: &Socket) -> io::Result<Self> {
++        use std::os::fd::AsRawFd;
++        let queue = syscall::Error::demux(unsafe { redox_event_queue_create_v1(0) })?;
++        let clock = std::fs::OpenOptions::new()
++            .read(true)
++            .write(true)
++            .open(format!("/scheme/time/{}", syscall::CLOCK_MONOTONIC))?;
++        syscall::Error::demux(unsafe {
++            redox_event_queue_ctl_v1(queue, socket.inner().raw(), Waiting::READ, Waiting::SOCKET)
++        })?;
++        syscall::Error::demux(unsafe {
++            redox_event_queue_ctl_v1(
++                queue,
++                clock.as_raw_fd() as usize,
++                Waiting::READ,
++                Waiting::CLOCK,
++            )
++        })?;
++        Ok(Waiting { queue, clock })
++    }
++
++    /// Has the clock wake the loop at that moment.
++    fn arm(&self, at: std::time::Instant) -> io::Result<()> {
++        use std::io::{Read, Write};
++        let mut time = syscall::TimeSpec::default();
++        (&self.clock).read_exact(&mut time)?;
++        let after = at.saturating_duration_since(std::time::Instant::now());
++        let nanos = i64::from(time.tv_nsec) + i64::from(after.subsec_nanos());
++        time.tv_sec += after.as_secs() as i64 + nanos / 1_000_000_000;
++        time.tv_nsec = (nanos % 1_000_000_000) as i32;
++        (&self.clock).write_all(&time)?;
++        Ok(())
++    }
++
++    /// Waits, and says which it was.
++    fn next(&self) -> io::Result<usize> {
++        use std::io::Read;
++        let mut event = RawEvent::default();
++        loop {
++            match syscall::Error::demux(unsafe {
++                redox_event_queue_get_events_v1(
++                    self.queue,
++                    &mut event,
++                    1,
++                    0,
++                    core::ptr::null(),
++                    core::ptr::null(),
++                )
++            }) {
++                Ok(_) => break,
++                Err(err) if err.errno == syscall::EINTR => continue,
++                Err(err) => return Err(err.into()),
++            }
++        }
++        if event.user_data == Waiting::CLOCK {
++            let mut time = syscall::TimeSpec::default();
++            let _ = (&self.clock).read(&mut time);
++        }
++        Ok(event.user_data)
+     }
+ }
+--- a/src/mount/redox/scheme.rs
++++ b/src/mount/redox/scheme.rs
+@@ -225,7 +225,7 @@
+         let mut nodes = SmallVec::new();
+         let node_opt = self
+             .fs
+-            .tx(|tx| Self::path_nodes(scheme_name, tx, start_ptr, &path, uid, gid, &mut nodes))?;
++            .tx_deferred(|tx| Self::path_nodes(scheme_name, tx, start_ptr, &path, uid, gid, &mut nodes))?;
+         let parent_ptr_opt = nodes.last().map(|x| x.0.ptr());
+         let handle: Handle<D> = match node_opt {
+             ResolveResult::External(path) => return self.open_external(path, flags),
+@@ -240,7 +240,8 @@
+                         }
+ 
+                         let mut children = Vec::new();
+-                        self.fs.tx(|tx| tx.child_nodes(node.ptr(), &mut children))?;
++                        self.fs
++                            .tx_deferred(|tx| tx.child_nodes(node.ptr(), &mut children))?;
+ 
+                         let mut data = Vec::new();
+                         for child in children.iter() {
+@@ -284,7 +285,7 @@
+                 {
+                     // Without O_NOFOLLOW, we have to continue traversing symlink
+                     let mut resolve_nodes = SmallVec::new();
+-                    let resolved = self.fs.tx(|tx| {
++                    let resolved = self.fs.tx_deferred(|tx| {
+                         Self::resolve_symlink(
+                             scheme_name,
+                             tx,
+@@ -346,7 +347,7 @@
+                         }
+ 
+                         let mtime = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+-                        self.fs.tx(|tx| {
++                        self.fs.tx_deferred(|tx| {
+                             tx.truncate_node(node_ptr, 0, mtime.as_secs(), mtime.subsec_nanos())
+                         })?;
+                     }
+@@ -393,7 +394,7 @@
+                     Node::MODE_FILE
+                 };
+ 
+-                let node_ptr = self.fs.tx(|tx| {
++                let node_ptr = self.fs.tx_deferred(|tx| {
+                     let ctime = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+                     let mut node = tx.create_node(
+                         parent.ptr(),
+@@ -433,7 +434,7 @@
+                 .or_insert_with(FileMmapInfo::new);
+             if !fmap_info.in_use() {
+                 // Notify filesystem of open
+-                self.fs.tx(|tx| tx.on_open_node(node_ptr))?;
++                self.fs.tx_deferred(|tx| tx.on_open_node(node_ptr))?;
+             }
+             fmap_info.open_fds += 1;
+         }
+@@ -475,7 +476,7 @@
+ 
+         let scheme_name = &self.scheme_name;
+ 
+-        let unlink_result = self.fs.tx(|tx| {
++        let unlink_result = self.fs.tx_deferred(|tx| {
+             let mut nodes = SmallVec::new();
+ 
+             let Some((child, child_name)) =
+@@ -725,7 +726,7 @@
+         let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
+ 
+         let scheme_name = &self.scheme_name;
+-        self.fs.tx(|tx| {
++        self.fs.tx_deferred(|tx| {
+             let (_, orig_node, new_parent, new_name) =
+                 Self::validate_new_link(scheme_name, file, start_ptr, &new_path, uid, gid, tx)?;
+ 
+@@ -790,7 +791,7 @@
+ 
+         let scheme_name = &self.scheme_name;
+         let old_name = old_name.as_ref();
+-        self.fs.tx(|tx| {
++        self.fs.tx_deferred(|tx| {
+             let mut old_nodes = SmallVec::new();
+             let Some((orig_node, _)) = Self::path_nodes(
+                 scheme_name,
+@@ -928,7 +929,8 @@
+     ) -> Result<usize> {
+         // println!("Read {}, {:X} {}", id, buf.as_ptr() as usize, buf.len());
+         let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
+-        self.fs.tx(|tx| file.read(&mut self.fmap, buf, offset, tx))
++        self.fs
++            .tx_deferred(|tx| file.read(&mut self.fmap, buf, offset, tx))
+     }
+ 
+     fn write(
+@@ -941,23 +943,24 @@
+     ) -> Result<usize> {
+         // println!("Write {}, {:X} {}", id, buf.as_ptr() as usize, buf.len());
+         let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
+-        self.fs.tx(|tx| file.write(&mut self.fmap, buf, offset, tx))
++        self.fs
++            .tx_deferred(|tx| file.write(&mut self.fmap, buf, offset, tx))
+     }
+ 
+     fn fsize(&mut self, id: usize, _ctx: &CallerCtx) -> Result<u64> {
+         // println!("Seek {}, {} {}", id, pos, whence);
+         let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
+-        self.fs.tx(|tx| file.fsize(tx))
++        self.fs.tx_deferred(|tx| file.fsize(tx))
+     }
+ 
+     fn fchmod(&mut self, id: usize, mode: u16, _ctx: &CallerCtx) -> Result<()> {
+         let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
+-        self.fs.tx(|tx| file.fchmod(mode, tx))
++        self.fs.tx_deferred(|tx| file.fchmod(mode, tx))
+     }
+ 
+     fn fchown(&mut self, id: usize, new_uid: u32, new_gid: u32, _ctx: &CallerCtx) -> Result<()> {
+         let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
+-        self.fs.tx(|tx| file.fchown(new_uid, new_gid, tx))
++        self.fs.tx_deferred(|tx| file.fchown(new_uid, new_gid, tx))
+     }
+ 
+     fn fcntl(&mut self, id: usize, cmd: usize, arg: usize, _ctx: &CallerCtx) -> Result<usize> {
+@@ -1071,7 +1074,7 @@
+     fn fstat(&mut self, id: usize, stat: &mut Stat, _ctx: &CallerCtx) -> Result<()> {
+         // println!("Fstat {}, {:X}", id, stat as *mut Stat as usize);
+         let file = Handle::get_resource(self.handles.get(&id))?;
+-        self.fs.tx(|tx| file.stat(stat, tx))
++        self.fs.tx_deferred(|tx| file.stat(stat, tx))
+     }
+ 
+     fn fstatvfs(&mut self, id: usize, stat: &mut StatVfs, _ctx: &CallerCtx) -> Result<()> {
+@@ -1089,7 +1092,10 @@
+         let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
+         let fmaps = &mut self.fmap;
+ 
+-        self.fs.tx(|tx| file.sync(fmaps, tx))
++        // An fsync is a program asking for what it wrote to be on the disk: this and what was kept in
++        // memory (see `FileSystem::tx_deferred`) go there as one transaction, before the answer.
++        self.fs.tx_deferred(|tx| file.sync(fmaps, tx))?;
++        self.fs.flush()
+     }
+ 
+     fn ftruncate(&mut self, id: usize, len: u64, _ctx: &CallerCtx) -> Result<()> {
+@@ -1099,13 +1105,13 @@
+         if let Some(fmap_info) = self.fmap.get_mut(&file.node_ptr().id()) {
+             fmap_info.version += 1;
+         }
+-        self.fs.tx(|tx| file.truncate(len, tx))
++        self.fs.tx_deferred(|tx| file.truncate(len, tx))
+     }
+ 
+     fn futimens(&mut self, id: usize, times: &[TimeSpec], _ctx: &CallerCtx) -> Result<()> {
+         // println!("Futimens {}, {}", id, times.len());
+         let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
+-        self.fs.tx(|tx| file.utimens(times, tx))
++        self.fs.tx_deferred(|tx| file.utimens(times, tx))
+     }
+ 
+     fn getdents<'buf>(
+@@ -1115,7 +1121,8 @@
+         opaque_offset: u64,
+     ) -> Result<DirentBuf<&'buf mut [u8]>> {
+         let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
+-        self.fs.tx(|tx| file.getdents(buf, opaque_offset, tx))
++        self.fs
++            .tx_deferred(|tx| file.getdents(buf, opaque_offset, tx))
+     }
+ 
+     fn mmap_prep(
+@@ -1129,7 +1136,8 @@
+         let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
+         let fmaps = &mut self.fmap;
+ 
+-        self.fs.tx(|tx| file.fmap(fmaps, flags, size, offset, tx))
++        self.fs
++            .tx_deferred(|tx| file.fmap(fmaps, flags, size, offset, tx))
+     }
+     fn munmap(
+         &mut self,
+@@ -1142,7 +1150,8 @@
+         let file = Handle::get_resource_mut(self.handles.get_mut(&id))?;
+         let fmaps = &mut self.fmap;
+ 
+-        self.fs.tx(|tx| file.funmap(fmaps, offset, size, tx))
++        self.fs
++            .tx_deferred(|tx| file.funmap(fmaps, offset, size, tx))
+     }
+ 
+     fn on_close(&mut self, id: usize) {
+@@ -1166,7 +1175,7 @@
+         // Check if node no longer in use
+         if !file_info.in_use() {
+             // Notify filesystem of close
+-            if let Err(err) = self.fs.tx(|tx| tx.on_close_node(node_ptr)) {
++            if let Err(err) = self.fs.tx_deferred(|tx| tx.on_close_node(node_ptr)) {
+                 log::error!("failed to close node {}: {}", node_ptr.id(), err);
+             }
+ 
+@@ -1194,7 +1203,9 @@
+ 
+         let parent_resource_ptr = parent_resource.node_ptr();
+ 
+-        let parent_node = self.fs.tx(|tx| tx.read_tree(parent_resource_ptr))?;
++        let parent_node = self
++            .fs
++            .tx_deferred(|tx| tx.read_tree(parent_resource_ptr))?;
+         if !parent_node.data().is_dir() {
+             return Err(Error::new(ENOTDIR));
+         }
+@@ -1216,7 +1227,7 @@
+             let mode_type = stat.st_mode as u16 & Node::MODE_TYPE;
+ 
+             let flags = 0o777;
+-            let node_ptr = self.fs.tx(|tx| {
++            let node_ptr = self.fs.tx_deferred(|tx| {
+                 if tx
+                     .find_node(parent_resource_ptr, last_part.as_ref())
+                     .is_ok()
+diff --git a/src/tests.rs b/src/tests.rs
+index 2f327fe..0c65287 100644
+--- a/src/tests.rs
++++ b/src/tests.rs
+@@ -994,3 +994,103 @@ fn split_htree_with_multiple_levels_using_duplicates() {
+         .unwrap();
+     });
+ }
++
++// Helox: the changes `tx_deferred` keeps in memory (group commit).
++
++/// Writes many small pieces to files as a database does, each its own deferred transaction, reading
++/// them back between writes, and checks what a reader sees before and after the flush and after the
++/// file system is opened again from the disk.
++#[test]
++fn deferred_writes_read_back_and_last() {
++    let disk_path = format!("image-deferred-{}.bin", IMAGE_SEQ.fetch_add(1, Relaxed));
++    let root = TreePtr::<Node>::root();
++    let mut expected: Vec<Vec<u8>> = vec![Vec::new(); 4];
++    {
++        let disk = DiskSparse::create(&disk_path, 256 * 1024 * 1024).unwrap();
++        let mut fs = FileSystem::create(disk, None, 1, 0).unwrap();
++        let mut nodes = Vec::new();
++        for f in 0..4 {
++            nodes.push(fs.tx_deferred(|tx| tx.create_node(root, &format!("db{f}"), Node::MODE_FILE | 0o644, 1, 0)).unwrap().ptr());
++        }
++        let free_at_start = fs.allocator().free();
++        for round in 0..400u32 {
++            let f = (round % 4) as usize;
++            let page = (round * 7 % 50) as u64;
++            let piece: Vec<u8> = (0..4096u32).map(|i| (i ^ round) as u8).collect();
++            fs.tx_deferred(|tx| tx.write_node(nodes[f], page * 4096, &piece, 2, 0)).unwrap();
++            let want = &mut expected[f];
++            let end = page as usize * 4096 + 4096;
++            if want.len() < end {
++                want.resize(end, 0);
++            }
++            want[page as usize * 4096..end].copy_from_slice(&piece);
++            // What was written, read back while it is only in memory.
++            let mut back = vec![0u8; 4096];
++            fs.tx_deferred(|tx| tx.read_node(nodes[f], page * 4096, &mut back, 0, 0)).unwrap();
++            assert_eq!(back, piece, "round {round}: a kept write did not read back");
++            // A transaction that fails leaves what is kept as it was.
++            let failed: syscall::error::Result<()> = fs.tx_deferred(|tx| {
++                tx.write_node(nodes[f], page * 4096, &[0xEE; 4096], 3, 0)?;
++                Err(syscall::error::Error::new(syscall::error::EIO))
++            });
++            assert!(failed.is_err());
++            fs.tx_deferred(|tx| tx.read_node(nodes[f], page * 4096, &mut back, 0, 0)).unwrap();
++            assert_eq!(back, piece, "round {round}: a failed transaction changed what is kept");
++            if round % 37 == 36 {
++                fs.flush().unwrap();
++            }
++        }
++        fs.flush().unwrap();
++        assert!(fs.pending_bytes().is_none());
++        // Overwriting the same pages over and over must not eat the disk.
++        assert!(free_at_start - fs.allocator().free() < 4 * 60 * 4, "{} blocks used", free_at_start - fs.allocator().free());
++    }
++    {
++        let disk = DiskSparse::create(&disk_path, 256 * 1024 * 1024).unwrap();
++        let mut fs = FileSystem::open(disk, None, None, true).unwrap();
++        for f in 0..4 {
++            let node = fs.tx(|tx| tx.find_node(root, &format!("db{f}"))).unwrap();
++            let mut back = vec![0u8; expected[f].len()];
++            fs.tx(|tx| tx.read_node(node.ptr(), 0, &mut back, 0, 0)).unwrap();
++            assert!(back == expected[f], "file db{f} differs after opening the disk again");
++        }
++    }
++    fs::remove_file(disk_path).unwrap();
++}
++
++/// A power cut while changes are kept: the disk has the file system as it was at the last flush,
++/// sound, and it can be written to again.
++#[test]
++fn deferred_writes_lost_at_power_cut_leave_the_last_flush() {
++    let disk_path = format!("image-deferred-{}.bin", IMAGE_SEQ.fetch_add(1, Relaxed));
++    let root = TreePtr::<Node>::root();
++    {
++        let disk = DiskSparse::create(&disk_path, 256 * 1024 * 1024).unwrap();
++        let mut fs = FileSystem::create(disk, None, 1, 0).unwrap();
++        let node = fs.tx_deferred(|tx| tx.create_node(root, "kept", Node::MODE_FILE | 0o644, 1, 0)).unwrap().ptr();
++        fs.tx_deferred(|tx| tx.write_node(node, 0, &[1u8; 10000], 2, 0)).unwrap();
++        fs.flush().unwrap();
++        // After the flush: overwrite, free and make things, all only in memory, then the power goes.
++        for i in 0..200u32 {
++            fs.tx_deferred(|tx| tx.write_node(node, (i as u64 % 3) * 4096, &[(i % 251) as u8; 4096], 3, 0)).unwrap();
++        }
++        fs.tx_deferred(|tx| tx.create_node(root, "lost", Node::MODE_FILE | 0o644, 1, 0)).unwrap();
++        fs.tx_deferred(|tx| tx.truncate_node(node, 100, 4, 0)).unwrap();
++        assert!(fs.pending_bytes().is_some());
++        drop(fs);
++    }
++    {
++        let disk = DiskSparse::create(&disk_path, 256 * 1024 * 1024).unwrap();
++        let mut fs = FileSystem::open(disk, None, None, true).unwrap();
++        let node = fs.tx(|tx| tx.find_node(root, "kept")).unwrap();
++        let mut back = vec![0u8; 10000];
++        let got = fs.tx(|tx| tx.read_node(node.ptr(), 0, &mut back, 0, 0)).unwrap();
++        assert_eq!(got, 10000);
++        assert!(back.iter().all(|b| *b == 1), "the flushed content was not intact");
++        assert!(fs.tx(|tx| tx.find_node(root, "lost")).is_err(), "a file made after the flush survived");
++        // And the file system goes on working.
++        let again = fs.tx(|tx| tx.create_node(root, "after", Node::MODE_FILE | 0o644, 1, 0)).unwrap().ptr();
++        fs.tx(|tx| tx.write_node(again, 0, &[9u8; 5000], 5, 0)).unwrap();
++    }
++    fs::remove_file(disk_path).unwrap();
++}

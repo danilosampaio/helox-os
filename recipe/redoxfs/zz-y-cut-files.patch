@@ -1,0 +1,135 @@
+diff --git a/src/mount/redox/resource.rs b/src/mount/redox/resource.rs
+--- a/src/mount/redox/resource.rs
++++ b/src/mount/redox/resource.rs
+@@ -423,6 +423,13 @@
+         // program's own copy; its pages here were never changed, and writing them back (every library
+         // mapped by a program was, when the program ended) could only put older bytes over newer ones.
+         if self.flags.contains(PROT_WRITE | syscall::MAP_SHARED) {
++            // Helox: up to the end of the file and no further. The last page of a mapping goes beyond it,
++            // and writing the page whole made the file longer.
++            let node_size = tx.read_tree(node_ptr)?.data().size();
++            let size = size.min(node_size.saturating_sub(offset) as usize);
++            if size == 0 {
++                return Ok(());
++            }
+             let mtime = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+             tx.write_node(
+                 node_ptr,
+diff --git a/src/tests.rs b/src/tests.rs
+--- a/src/tests.rs
++++ b/src/tests.rs
+@@ -1323,3 +1323,77 @@
+         fs::remove_file(disk_path).unwrap();
+     }
+ }
++
++/// One file written over in the middle and past its end, cut short, made longer and emptied, in no order:
++/// it always holds what a plain piece of memory that went through the same holds.
++#[test]
++fn a_file_changed_in_every_way_holds_what_it_should() {
++    let root = TreePtr::<Node>::root();
++    for seed in 1..40u64 {
++        let disk_path = format!("image-model-{}.bin", IMAGE_SEQ.fetch_add(1, Relaxed));
++        let mut state = seed;
++        let mut random = |most: usize| {
++            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++            (state >> 33) as usize % most
++        };
++        let mut fs = FileSystem::create(DiskSparse::create(&disk_path, 256 << 20).unwrap(), None, 1, 0).unwrap();
++        let node = fs.tx(|tx| tx.create_node(root, "model", Node::MODE_FILE | 0o644, 1, 0)).unwrap().ptr();
++        let mut want: Vec<u8> = Vec::new();
++        const MOST: usize = 900 * 1024;
++        let mut did = Vec::new();
++        for _ in 0..80 {
++            if random(3) > 0 {
++                let at = random(want.len() + 1);
++                let len = random(MOST - at) / (random(20) + 1);
++                let (kind, byte) = (random(3), random(256));
++                let piece: Vec<u8> = (0..len).map(|i| match kind { 0 => byte as u8, 1 => (byte + i / 700) as u8, _ => random(256) as u8 }).collect();
++                did.push(format!("write {len} at {at}, kind {kind}"));
++                fs.tx_deferred(|tx| tx.write_node(node, at as u64, &piece, 2, 0)).unwrap();
++                want.resize(want.len().max(at + len), 0);
++                want[at..at + len].copy_from_slice(&piece);
++            } else {
++                let now = if random(4) == 0 { 0 } else { random(MOST) };
++                did.push(format!("cut from {} to {now}", want.len()));
++                fs.tx_deferred(|tx| tx.truncate_node(node, now as u64, 2, 0)).unwrap();
++                want.resize(now, 0);
++            }
++            let mut back = vec![0xAAu8; want.len() + 10];
++            let read = fs.tx_deferred(|tx| tx.read_node(node, 0, &mut back, 0, 0)).unwrap();
++            assert_eq!(read, want.len(), "seed {seed}: {:#?}", &did[did.len().saturating_sub(6)..]);
++            if let Some(at) = (0..read).find(|at| back[*at] != want[*at]) {
++                panic!("seed {seed}: byte {at} is {}, not {}, after {:#?}", back[at], want[at], &did[did.len().saturating_sub(6)..]);
++            }
++        }
++        fs::remove_file(disk_path).unwrap();
++    }
++}
++
++/// Files written, written again and deleted give back every block they had.
++#[test]
++fn deleted_and_rewritten_files_give_back_their_space() {
++    let disk_path = format!("image-space-{}.bin", IMAGE_SEQ.fetch_add(1, Relaxed));
++    let root = TreePtr::<Node>::root();
++    let mut fs = FileSystem::create(DiskSparse::create(&disk_path, 1 << 30).unwrap(), None, 1, 0).unwrap();
++    // What the folder and the allocation's own blocks take settles in the first rounds.
++    let mut free = Vec::new();
++    for round in 0..6 {
++        for size in [300usize, 5_000, 20_000, 131_072, 200_000, 1_000_000] {
++            for n in 0..20 {
++                let name = format!("file{n}");
++                let content: Vec<u8> = (0..size as u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
++                let node = fs.tx(|tx| tx.create_node(root, &name, Node::MODE_FILE | 0o644, 1, 0)).unwrap().ptr();
++                fs.tx(|tx| tx.write_node(node, 0, &content, 1, 0)).unwrap();
++                fs.tx(|tx| tx.truncate_node(node, 0, 1, 0)).unwrap();
++                fs.tx(|tx| tx.write_node(node, 0, &content, 1, 0)).unwrap();
++                fs.tx(|tx| tx.truncate_node(node, size as u64 / 2, 1, 0)).unwrap();
++            }
++            for n in 0..20 {
++                fs.tx(|tx| tx.remove_node(root, &format!("file{n}"), Node::MODE_FILE)).unwrap();
++            }
++        }
++        free.push(fs.allocator().free());
++        println!("round {round}: {} blocks free", free[round]);
++    }
++    fs::remove_file(disk_path).unwrap();
++    assert!(free[1] - free[5].min(free[1]) < 20, "blocks free after each round: {free:?}");
++}
+diff --git a/src/transaction.rs b/src/transaction.rs
+--- a/src/transaction.rs
++++ b/src/transaction.rs
+@@ -2037,13 +2037,31 @@
+                 self.write_node_inner(node, &mut offset, &zeroes[start as usize..end as usize])?;
+             }
+             assert_eq!(offset, size);
+-        } else if !node.data().has_inline_data() {
++        } else if let Some(inline_data) = node.data_mut().inline_data_mut() {
++            // Helox: what is cut off is gone: it must not come back when the file grows again.
++            let length = inline_data.len() as u64;
++            inline_data[min(size, length) as usize..min(old_size, length) as usize].fill(0);
++        } else {
+             // Deallocate records
++            // Helox: the last one too when the file does not fill it. It used to stay: its blocks were
++            // lost to the disk for good, at every file deleted or emptied, and its bytes came back when
++            // the file grew again.
+             for record in
+-                (size.div_ceil(record_level.bytes())..old_size / record_level.bytes()).rev()
++                (size.div_ceil(record_level.bytes())..old_size.div_ceil(record_level.bytes())).rev()
+             {
+                 self.remove_node_record_ptr(node, record)?;
+             }
++            // Helox: and what is cut off the last record that stays, for the same reason.
++            let start = size % record_level.bytes();
++            if start != 0 {
++                let end = min(record_level.bytes(), start + old_size - size);
++                let zeroes = RecordRaw::empty(record_level).unwrap();
++                self.write_node_inner_records(
++                    node,
++                    &mut size.clone(),
++                    &zeroes[start as usize..end as usize],
++                )?;
++            }
+         }
+ 
+         // Update size

@@ -1,0 +1,24 @@
+diff --git a/src/disk/ring.rs b/src/disk/ring.rs
+--- a/src/disk/ring.rs
++++ b/src/disk/ring.rs
+@@ -189,6 +189,9 @@
+         };
+ 
+         let notify_on_tail = |notified: &mut bool, cq: &mut BlockingProducer<DiskOpSqe>| {
++            // Helox: the requests are seen by the driver before it is looked at whether it waits; without
++            // this each could miss the other, and the request lay there until the deadline below.
++            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+             if cq.inner.header.is_wait_head() {
+                 self.pipe.notify_on_tail();
+             }
+@@ -261,7 +264,9 @@
+ fn deadline_from_now() -> Option<TimeSpec> {
+     let mut ts = TimeSpec::default();
+     syscall::clock_gettime(syscall::CLOCK_MONOTONIC, &mut ts).ok()?;
+-    ts.tv_sec += 15; // 15 seconds
++    // Helox: was 15 seconds. When it passes the driver is woken again and the wait goes on, so a short
++    // one costs nothing, and bounds what a lost notice can cost.
++    ts.tv_sec += 1;
+     Some(ts)
+ }
+ 
