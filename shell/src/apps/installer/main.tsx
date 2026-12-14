@@ -13,7 +13,7 @@ type DiskInfo = { path: string; bytes?: number; partitions?: Partition[]; free?:
 type Disks = { live: boolean; disks: DiskInfo[] };
 /** Where Helox is to go: a stretch of free space, of which so many sectors are taken, or a partition that is there. */
 type Place = { disk: DiskInfo; free?: Free; partition?: Partition };
-type Status = { started: boolean; step: string | null; percent: number | null; error: string | null; done: boolean; ended: boolean };
+type Status = { started: boolean; step: string | null; percent: number | null; error: string | null; entry?: string | null; noEntry?: string | null; next?: boolean; done: boolean; ended: boolean };
 
 const SECTOR = 512;
 const GB = 1024 * 1024 * 1024;
@@ -64,7 +64,7 @@ function Installer() {
   };
 
   if (status) {
-    const steps = ["partition", "system", "loader"];
+    const steps = ["partition", "system", "loader", "entry"];
     const at = status.done ? steps.length : Math.max(steps.indexOf(status.step ?? ""), 0);
     const failed = status.error ?? (status.ended && !status.done ? t.install.stopped : null);
     return (
@@ -77,11 +77,22 @@ function Installer() {
           </p>
         )}
         {status.done && (
-          <ol className="grid list-decimal gap-2 pl-5">
-            {t.install.next.map((step) => (
-              <li key={step}>{step}</li>
-            ))}
-          </ol>
+          <>
+            {!status.entry && (
+              <p className="border border-primary/40 p-3">
+                {t.install.noEntry} {status.noEntry && <span className="font-mono text-xs">{status.noEntry}</span>}
+              </p>
+            )}
+            <ol className="grid list-decimal gap-2 pl-5">
+              {(!status.entry ? t.install.nextByStick : status.next ? t.install.next : t.install.next.slice(1)).map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+            <div>
+              <Button onClick={() => void call("session.reboot").catch((failure) => setError(errorText(failure)))}>{t.install.restart}</Button>
+            </div>
+            {error && <p role="alert" className="text-destructive">{error}</p>}
+          </>
         )}
         {!status.done && !failed && <p className="text-muted-foreground">{t.install.wait}</p>}
       </div>

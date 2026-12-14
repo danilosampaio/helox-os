@@ -1,0 +1,514 @@
+diff --git a/src/arch/x86_64/efi.rs b/src/arch/x86_64/efi.rs
+new file mode 100644
+--- /dev/null
++++ b/src/arch/x86_64/efi.rs
+@@ -0,0 +1,312 @@
++//! The firmware's variables, through the runtime services UEFI leaves behind.
++//!
++//! The boot loader has told the firmware that its addresses stay what they are (SetVirtualAddressMap, every
++//! region where it was), and tells us where its two services for variables are (`UEFI_GET_VARIABLE` and
++//! `UEFI_SET_VARIABLE` in the environment, absent when the machine was not started by UEFI, or when the
++//! firmware keeps something beyond what is mapped here). They are called with page tables made for that:
++//! the kernel's half as it is, and memory's first 512 GiB at their own addresses, as the firmware itself
++//! runs. One call at a time, with interrupts off. A fault in the firmware's code ends the call and not the
++//! system; nothing is asked of the firmware after that.
++
++use alloc::vec::Vec;
++use core::{
++    arch::naked_asm,
++    slice, str,
++    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
++};
++
++use spin::{Mutex, Once};
++
++use super::{interrupt, interrupt::InterruptStack};
++use crate::{
++    memory::{allocate_p2frame, Frame, PhysicalAddress, RmmA, RmmArch, TableKind},
++    syscall::error::{Error, Result, E2BIG, EINVAL, EIO, ENODEV, ENOENT, ENOSPC, EPERM, EROFS},
++};
++
++/// What the first 512 GiB of addresses are to a page table: one entry of its top level.
++const REACH: usize = 1 << 39;
++/// The memory a call's arguments are put in, at an address the firmware sees as the memory's own.
++const ARGS_ORDER: u32 = 2;
++const NAME: usize = 0;
++const GUID: usize = 2048;
++const ATTRIBUTES: usize = 2064;
++const SIZE: usize = 2072;
++const DATA: usize = 4096;
++/// The longest name (its zero included, in letters) and the most data that fit there.
++const MOST_NAME: usize = (GUID - NAME) / 2;
++const MOST_DATA: usize = (4096 << ARGS_ORDER) - DATA;
++
++const PRESENT_AND_WRITABLE: u64 = 0b11;
++const HUGE: u64 = 1 << 7;
++
++struct Firmware {
++    get_variable: usize,
++    set_variable: usize,
++    top: PhysicalAddress,
++    args: PhysicalAddress,
++}
++
++static FIRMWARE: Once<Option<Mutex<Firmware>>> = Once::new();
++static BROKEN: AtomicBool = AtomicBool::new(false);
++
++static CALLING: AtomicBool = AtomicBool::new(false);
++static CALLER_CPU: AtomicUsize = AtomicUsize::new(0);
++static CALLER_STACK: AtomicUsize = AtomicUsize::new(0);
++static CALLER_TABLE: AtomicUsize = AtomicUsize::new(0);
++
++fn at(address: PhysicalAddress) -> *mut u8 {
++    unsafe { RmmA::phys_to_virt(address) }.data() as *mut u8
++}
++
++fn set_up() -> Option<Mutex<Firmware>> {
++    let env = str::from_utf8(crate::startup::init_env()).ok()?;
++    let told = |name| {
++        let value = env.lines().find_map(|line| line.strip_prefix(name))?;
++        let address = usize::from_str_radix(value.trim(), 16).ok()?;
++        (address != 0 && address < REACH).then_some(address)
++    };
++    let get_variable = told("UEFI_GET_VARIABLE=")?;
++    let set_variable = told("UEFI_SET_VARIABLE=")?;
++    // Pages of 1 GiB: every processor that came with a UEFI of 64 bits worth the name has them.
++    let huge = super::cpuid::cpuid()
++        .get_extended_processor_and_feature_identifiers()
++        .is_some_and(|features| features.has_1gib_pages());
++    if !huge {
++        return None;
++    }
++
++    let allocate = |order| allocate_p2frame(order, true).map(|frame: Frame| frame.base());
++    let top = allocate(0)?;
++    let low = allocate(0)?;
++    let args = allocate(ARGS_ORDER)?;
++    if args.data() >= REACH {
++        return None;
++    }
++    unsafe {
++        for gib in 0..512_u64 {
++            *(at(low) as *mut u64).add(gib as usize) = (gib << 30) | HUGE | PRESENT_AND_WRITABLE;
++        }
++        *(at(top) as *mut u64) = low.data() as u64 | PRESENT_AND_WRITABLE;
++    }
++    Some(Mutex::new(Firmware {
++        get_variable,
++        set_variable,
++        top,
++        args,
++    }))
++}
++
++/// Whether there is a firmware here that can be asked.
++pub fn available() -> bool {
++    !BROKEN.load(Ordering::Relaxed) && FIRMWARE.call_once(set_up).is_some()
++}
++
++/// Calls `service` with the page tables at `table` and five arguments, in the firmware's convention, and
++/// puts everything back. A fault on the way goes on at `efi_call_fault`, by `recover`.
++#[unsafe(naked)]
++unsafe extern "sysv64" fn efi_call(service: usize, args: *const [usize; 5], table: usize) -> usize {
++    naked_asm!(
++        "
++        push rbp
++        push rbx
++        push r12
++        push r13
++        push r14
++        push r15
++        mov rax, cr3
++        mov [rip + {stack}], rsp
++        mov [rip + {table}], rax
++        mov cr3, rdx
++        sub rsp, 40
++        mov rax, rdi
++        mov rcx, [rsi]
++        mov rdx, [rsi + 8]
++        mov r8, [rsi + 16]
++        mov r9, [rsi + 24]
++        mov r10, [rsi + 32]
++        mov [rsp + 32], r10
++        call rax
++        .global efi_call_fault
++        efi_call_fault:
++        cli
++        cld
++        mov rsp, [rip + {stack}]
++        mov rcx, [rip + {table}]
++        mov cr3, rcx
++        pop r15
++        pop r14
++        pop r13
++        pop r12
++        pop rbx
++        pop rbp
++        ret
++        ",
++        stack = sym CALLER_STACK,
++        table = sym CALLER_TABLE,
++    )
++}
++
++unsafe extern "C" {
++    fn efi_call_fault();
++}
++
++/// For the handlers of faults: when the fault is the firmware's, in a call of ours, has the processor go
++/// on where the call ends, and says so.
++pub fn recover(stack: &mut InterruptStack) -> bool {
++    if !CALLING.load(Ordering::Relaxed)
++        || CALLER_CPU.load(Ordering::Relaxed) != crate::cpu_id().get() as usize
++    {
++        return false;
++    }
++    BROKEN.store(true, Ordering::Relaxed);
++    println!(
++        "efi: the firmware faulted at {:#x}: no more of it is asked",
++        { stack.iret.rip }
++    );
++    stack.iret.rip = efi_call_fault as *const () as usize;
++    true
++}
++
++impl Firmware {
++    fn call(&mut self, service: usize, args: [usize; 5]) -> Result<usize> {
++        unsafe {
++            // The kernel's half, as it is now: nothing of it is missing from the table in use.
++            let now = at(RmmA::table(TableKind::User)) as *const u64;
++            let own = at(self.top) as *mut u64;
++            core::ptr::copy_nonoverlapping(now.add(256), own.add(256), 256);
++
++            CALLER_CPU.store(crate::cpu_id().get() as usize, Ordering::Relaxed);
++            CALLING.store(true, Ordering::SeqCst);
++            let status = efi_call(service, &args, self.top.data());
++            CALLING.store(false, Ordering::SeqCst);
++            if BROKEN.load(Ordering::Relaxed) {
++                return Err(Error::new(EIO));
++            }
++            Ok(status)
++        }
++    }
++
++    fn put(&mut self, offset: usize, bytes: &[u8]) -> usize {
++        unsafe { slice::from_raw_parts_mut(at(self.args).add(offset), bytes.len()) }
++            .copy_from_slice(bytes);
++        self.args.data() + offset
++    }
++
++    fn get(&self, offset: usize, length: usize) -> &[u8] {
++        unsafe { slice::from_raw_parts(at(self.args).add(offset), length) }
++    }
++
++    fn put_name(&mut self, variable: &Variable) -> (usize, usize) {
++        for (nth, letter) in variable.name.iter().chain(&[0]).enumerate() {
++            self.put(NAME + nth * 2, &letter.to_le_bytes());
++        }
++        (
++            self.args.data() + NAME,
++            self.put(GUID, &variable.guid),
++        )
++    }
++}
++
++fn outcome(status: usize) -> Result<()> {
++    const ERROR: usize = 1 << 63;
++    if status & ERROR == 0 {
++        return Ok(());
++    }
++    Err(Error::new(match status & !ERROR {
++        2 => EINVAL,
++        3 => ENODEV,
++        5 => E2BIG,
++        8 => EROFS,
++        9 => ENOSPC,
++        14 => ENOENT,
++        15 | 26 => EPERM,
++        _ => EIO,
++    }))
++}
++
++/// Does `what` with the firmware to itself and interrupts off.
++fn with_firmware<T>(what: impl FnOnce(&mut Firmware) -> Result<T>) -> Result<T> {
++    if !available() {
++        return Err(Error::new(ENODEV));
++    }
++    let firmware = FIRMWARE
++        .get()
++        .and_then(|firmware| firmware.as_ref())
++        .ok_or(Error::new(ENODEV))?;
++    let flags: usize;
++    unsafe {
++        core::arch::asm!("pushfq", "pop {}", out(reg) flags);
++        interrupt::disable();
++    }
++    let result = what(&mut firmware.lock());
++    if flags & (1 << 9) != 0 {
++        unsafe { interrupt::enable_and_nop() };
++    }
++    result
++}
++
++/// A variable of the firmware, by the name Linux gives it as a file: `BootOrder-8be4df61-93ca-...`.
++pub struct Variable {
++    name: Vec<u16>,
++    guid: [u8; 16],
++}
++
++impl Variable {
++    pub fn parse(file: &str) -> Option<Self> {
++        const GUID_LETTERS: usize = 36;
++        let (name, guid) = file.split_at_checked(file.len().checked_sub(GUID_LETTERS)?)?;
++        let name: Vec<u16> = name.strip_suffix('-')?.encode_utf16().collect();
++        if name.is_empty() || name.len() >= MOST_NAME {
++            return None;
++        }
++        let mut bytes = [0; 16];
++        let mut digits = guid.bytes().filter(|letter| *letter != b'-');
++        for byte in &mut bytes {
++            let mut digit = || (digits.next()? as char).to_digit(16);
++            *byte = (digit()? << 4 | digit()?) as u8;
++        }
++        if digits.next().is_some() {
++            return None;
++        }
++        // The first three numbers of a GUID are kept low byte first.
++        bytes[0..4].reverse();
++        bytes[4..6].reverse();
++        bytes[6..8].reverse();
++        Some(Variable { name, guid: bytes })
++    }
++
++    /// Its attributes, four bytes, and then what it holds.
++    pub fn read(&self) -> Result<Vec<u8>> {
++        // Memory is taken before the firmware is: the allocator is not for a place with interrupts off.
++        let mut held = Vec::with_capacity(4 + MOST_DATA);
++        with_firmware(|firmware| {
++            let (name, guid) = firmware.put_name(self);
++            let attributes = firmware.put(ATTRIBUTES, &[0; 4]);
++            let size = firmware.put(SIZE, &MOST_DATA.to_le_bytes());
++            let data = firmware.args.data() + DATA;
++            outcome(firmware.call(firmware.get_variable, [name, guid, attributes, size, data])?)?;
++            let size = usize::from_le_bytes(firmware.get(SIZE, 8).try_into().unwrap());
++            held.extend_from_slice(firmware.get(ATTRIBUTES, 4));
++            held.extend_from_slice(firmware.get(DATA, size.min(MOST_DATA)));
++            Ok(())
++        })?;
++        Ok(held)
++    }
++
++    /// Sets it: its attributes, four bytes, and then what it is to hold. Nothing after them removes it.
++    pub fn write(&self, bytes: &[u8]) -> Result<()> {
++        let (attributes, data) = bytes.split_at_checked(4).ok_or(Error::new(EINVAL))?;
++        if data.len() > MOST_DATA {
++            return Err(Error::new(E2BIG));
++        }
++        let attributes = u32::from_le_bytes(attributes.try_into().unwrap()) as usize;
++        with_firmware(|firmware| {
++            let (name, guid) = firmware.put_name(self);
++            let place = firmware.put(DATA, data);
++            outcome(firmware.call(firmware.set_variable, [name, guid, attributes, data.len(), place])?)
++        })
++    }
++}
++
++/// The most a write to a variable can bring: its attributes and its data.
++pub const MOST_WRITTEN: usize = 4 + MOST_DATA;
+diff --git a/src/arch/x86_64/mod.rs b/src/arch/x86_64/mod.rs
+--- a/src/arch/x86_64/mod.rs
++++ b/src/arch/x86_64/mod.rs
+@@ -12,6 +12,9 @@
+ #[macro_use]
+ pub mod interrupt;
+ 
++/// The firmware's variables
++pub mod efi;
++
+ /// Miscellaneous processor features
+ pub mod misc;
+ 
+diff --git a/src/arch/x86_shared/interrupt/exception.rs b/src/arch/x86_shared/interrupt/exception.rs
+--- a/src/arch/x86_shared/interrupt/exception.rs
++++ b/src/arch/x86_shared/interrupt/exception.rs
+@@ -112,6 +112,10 @@
+ });
+ 
+ interrupt_stack!(invalid_opcode, |stack| {
++    #[cfg(target_arch = "x86_64")]
++    if crate::arch::efi::recover(stack) {
++        return;
++    }
+     println!("Invalid opcode fault");
+     stack.trace();
+     excp_handler(Exception {
+@@ -171,6 +175,10 @@
+ });
+ 
+ interrupt_error!(protection, |stack, code| {
++    #[cfg(target_arch = "x86_64")]
++    if crate::arch::efi::recover(stack) {
++        return;
++    }
+     let was_failing_msr;
+ 
+     // TODO: maybe consider just forcing userspace to handle this, but our exception handling is
+@@ -205,6 +213,10 @@
+ });
+ 
+ interrupt_error!(page, |stack, code| {
++    #[cfg(target_arch = "x86_64")]
++    if crate::arch::efi::recover(stack) {
++        return;
++    }
+     let cr2 = VirtualAddress::new(unsafe { x86::controlregs::cr2() });
+     let arch_flags = PageFaultError::from_bits_truncate(code as u32);
+     let mut generic_flags = GenericPfFlags::empty();
+diff --git a/src/scheme/sys/mod.rs b/src/scheme/sys/mod.rs
+--- a/src/scheme/sys/mod.rs
++++ b/src/scheme/sys/mod.rs
+@@ -5,7 +5,7 @@
+ 
+ use ::syscall::{
+     dirent::{DirEntry, DirentBuf, DirentKind},
+-    EINVAL, EIO, EISDIR, ENOTDIR, EPERM,
++    EINVAL, EIO, EISDIR, ENODEV, ENOTDIR, EPERM,
+ };
+ use alloc::{string::String, sync::Arc, vec::Vec};
+ use core::str;
+@@ -47,6 +47,9 @@
+         kind: Kind,
+         data: Arc<RwLock<L1, Option<Vec<u8>>>>,
+     },
++    /// One of the firmware's variables, opened as `efivar/NAME-GUID`.
++    #[cfg(target_arch = "x86_64")]
++    Variable(Arc<crate::arch::efi::Variable>),
+     SchemeRoot,
+ }
+ 
+@@ -112,6 +115,18 @@
+     ),
+ ];
+ 
++/// The firmware's variable a handle stands for, when it stands for one.
++#[cfg(target_arch = "x86_64")]
++fn variable(
++    id: usize,
++    token: &mut CleanLockToken,
++) -> Result<Option<Arc<crate::arch::efi::Variable>>> {
++    Ok(match HANDLES.read(token.token()).get(id)? {
++        Handle::Variable(variable) => Some(variable.clone()),
++        _ => None,
++    })
++}
++
+ impl KernelScheme for SysScheme {
+     fn scheme_root(&self, token: &mut CleanLockToken) -> Result<usize> {
+         let id = HANDLES.write(token.token()).insert(Handle::SchemeRoot);
+@@ -136,6 +151,23 @@
+ 
+             Ok(OpenResult::SchemeLocal(id, InternalFlags::POSITIONED))
+         } else {
++            // What the firmware keeps is root's, to read as to write. Reading gives the attributes (four
++            // bytes) and the data, and one write sets both, as in Linux's efivarfs.
++            #[cfg(target_arch = "x86_64")]
++            if let Some(file) = path.strip_prefix("efivar/") {
++                if ctx.uid != 0 {
++                    return Err(Error::new(EPERM));
++                }
++                if !crate::arch::efi::available() {
++                    return Err(Error::new(ENODEV));
++                }
++                let variable = crate::arch::efi::Variable::parse(file).ok_or(Error::new(EINVAL))?;
++                let id = HANDLES
++                    .write(token.token())
++                    .insert(Handle::Variable(Arc::new(variable)));
++                return Ok(OpenResult::SchemeLocal(id, InternalFlags::POSITIONED));
++            }
++
+             //Have to iterate to get the path without allocation
+             let entry = FILES
+                 .iter()
+@@ -161,6 +193,8 @@
+             match HANDLES.read(token.token()).get(id)? {
+                 Handle::TopLevel => return Ok(0),
+                 Handle::Resource { kind, data, .. } => (*kind, data.clone()),
++                #[cfg(target_arch = "x86_64")]
++                Handle::Variable(_) => return Ok(0),
+                 Handle::SchemeRoot => return Err(Error::new(EBADF)),
+             }
+         };
+@@ -189,6 +223,8 @@
+         let path = match HANDLES.read(token.token()).get(id)? {
+             Handle::TopLevel => "",
+             Handle::Resource { path, .. } => path,
++            #[cfg(target_arch = "x86_64")]
++            Handle::Variable(_) => "efivar",
+             Handle::SchemeRoot => return Err(Error::new(EBADF)),
+         };
+ 
+@@ -214,6 +250,12 @@
+             return Ok(0);
+         };
+ 
++        #[cfg(target_arch = "x86_64")]
++        if let Some(variable) = variable(id, token)? {
++            let held = variable.read()?;
++            return buffer.copy_common_bytes_from_slice(held.get(pos..).unwrap_or(&[]));
++        }
++
+         let (kind, data_lock) = {
+             match HANDLES.read(token.token()).get(id)? {
+                 Handle::Resource { kind, data, .. } => (*kind, data.clone()),
+@@ -244,6 +286,17 @@
+         _stored_flags: u32,
+         token: &mut CleanLockToken,
+     ) -> Result<usize> {
++        #[cfg(target_arch = "x86_64")]
++        if let Some(variable) = variable(id, token)? {
++            if buffer.len() > crate::arch::efi::MOST_WRITTEN {
++                return Err(Error::new(EINVAL));
++            }
++            let mut bytes = vec![0_u8; buffer.len()];
++            buffer.copy_to_slice(&mut bytes)?;
++            variable.write(&bytes)?;
++            return Ok(bytes.len());
++        }
++
+         let handler = match *HANDLES.read(token.token()).get(id)? {
+             Handle::TopLevel
+             | Handle::Resource {
+@@ -253,6 +306,8 @@
+                 kind: Kind::Wr(handler),
+                 ..
+             } => handler,
++            #[cfg(target_arch = "x86_64")]
++            Handle::Variable(_) => return Err(Error::new(EBADF)),
+             Handle::SchemeRoot => return Err(Error::new(EBADF)),
+         };
+         let mut intermediate = [0_u8; 256];
+@@ -272,6 +327,8 @@
+         };
+         match HANDLES.read(token.token()).get(id)? {
+             Handle::Resource { .. } => return Err(Error::new(ENOTDIR)),
++            #[cfg(target_arch = "x86_64")]
++            Handle::Variable(_) => return Err(Error::new(ENOTDIR)),
+             Handle::SchemeRoot => return Err(Error::new(EBADF)),
+             Handle::TopLevel => {}
+         }
+@@ -293,6 +350,15 @@
+             match handles.get(id)? {
+                 Handle::Resource { kind, data, .. } => Some((*kind, data.clone())),
+                 Handle::TopLevel => None,
++                // Its size is not known before it is read: the firmware is asked when it is read.
++                #[cfg(target_arch = "x86_64")]
++                Handle::Variable(_) => {
++                    buf.copy_exactly(&Stat {
++                        st_mode: 0o600 | MODE_FILE,
++                        ..Default::default()
++                    })?;
++                    return Ok(());
++                }
+                 Handle::SchemeRoot => return Err(Error::new(EBADF)),
+             }
+         };

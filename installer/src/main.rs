@@ -1,23 +1,26 @@
 //! Puts Helox on a disk beside what is already there.
 //!
-//! It writes in three places and nowhere else: the disk's partition table, when a partition has to be made
-//! in free space; the partition that is to hold Helox; and one new file in the disk's EFI partition, the
-//! boot loader, in a folder of its own. The system is copied from the one that is running (the live image,
+//! It writes in three places of the disk and nowhere else: its partition table, when a partition has to be
+//! made in free space; the partition that is to hold Helox; and one new file in its EFI partition, the
+//! boot loader, in a folder of its own. Then it adds that loader to the firmware's list of what to start. The system is copied from the one that is running (the live image,
 //! which Redox keeps in memory), or, for trying this program on another system, from an image file.
 //!
 //!     helox-install list
-//!     helox-install install --disk DISK (--free FIRST:SECTORS | --partition NUMBER) [--source FILE[@OFFSET]] [--loader FILE] [--dry-run]
+//!     helox-install install --disk DISK (--free FIRST:SECTORS | --partition NUMBER) [--source FILE[@OFFSET]] [--loader FILE] [--variables FOLDER] [--dry-run]
 //!
 //! `list` prints, as JSON, every disk with its partitions and its free stretches. `install` prints a line for
 //! each step, `copy N` with the percentage while the system is copied, and `done` at the end; anything wrong
 //! is a line that begins with `error:` and a status other than zero. Nothing is asked: whoever runs this has
 //! asked the person already.
 //!
-//! The boot entry is not made here. Redox cannot reach the firmware's variables; Helox's boot loader, started
-//! once more from the USB stick, finds the loader this program leaves in the EFI partition and tells the
-//! firmware of it.
+//! The boot entry comes last, when all the rest is on the disk, and a firmware that refuses it does not undo
+//! the rest: the line is then `no-entry` and why, instead of `entry` and its number (and `next`, when the
+//! next start is to be through it). Helox's boot loader,
+//! started once more from the USB stick, makes the entry in that case. Off Redox the firmware is left
+//! alone, unless `--variables` names the folder its variables are in.
 
 mod blocks;
+mod entry;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -50,7 +53,8 @@ fn main() {
     let outcome = match args.first().map(String::as_str) {
         Some("list") => list().map(|disks| println!("{disks}")),
         Some("install") => install(&args[1..]),
-        _ => Err(anyhow!("usage: helox-install list | install --disk DISK (--free FIRST:SECTORS | --partition NUMBER) [--source FILE[@OFFSET]] [--loader FILE] [--dry-run]")),
+        Some("record") => record(&args[1..]),
+        _ => Err(anyhow!("usage: helox-install list | record --disk DISK [--partition NUMBER] --to FOLDER | install --disk DISK (--free FIRST:SECTORS | --partition NUMBER) [--source FILE[@OFFSET]] [--loader FILE] [--variables FOLDER] [--dry-run]")),
     };
     if let Err(error) = outcome {
         println!("error: {error:#}");
@@ -246,7 +250,8 @@ fn install(args: &[String]) -> Result<()> {
 
     // Everything that can be found wrong is looked for before the first byte is written.
     let (partitions, stretches) = read_table(&disk).context("the disk cannot be installed to")?;
-    let (_, efi) = partitions.iter().find(|(_, partition)| partition.part_type_guid == partition_types::EFI).context("the disk has no EFI partition: its firmware starts systems another way, which this program does not set up")?;
+    let (efi_number, efi) = partitions.iter().find(|(_, partition)| partition.part_type_guid == partition_types::EFI).context("the disk has no EFI partition: its firmware starts systems another way, which this program does not set up")?;
+    let esp = entry::Esp { number: *efi_number, first: efi.first_lba, sectors: efi.last_lba - efi.first_lba + 1, guid: efi.part_guid };
     let efi = (efi.first_lba * SECTOR, (efi.last_lba + 1) * SECTOR);
 
     let (first, sectors, make) = match (flag(args, "--free"), flag(args, "--partition")) {
@@ -328,6 +333,113 @@ fn install(args: &[String]) -> Result<()> {
         drop(folder);
         esp.unmount()?;
     }
+    // Everything is on the disk before the firmware is asked for anything.
+    Blocks::open(&disk, true)?.flush()?;
+
+    if let Some(variables) = entry::variables(flag(args, "--variables")) {
+        println!("step entry");
+        match entry::register(&variables, &esp) {
+            Ok((number, next)) => {
+                println!("entry Boot{number:04X}");
+                match next {
+                    Ok(()) => println!("next"),
+                    Err(error) => println!("no-next {error:#}"),
+                }
+            }
+            Err(error) => println!("no-entry {error:#}"),
+        }
+    }
     println!("done");
+    Ok(())
+}
+
+// ---- the record of an installed system, read from another system ---------------------------------------
+
+/// A disk that is only read. Opening a file system writes to it (a new header, at the least); what is
+/// written here is kept in memory and read back from there, and the disk itself is never written to.
+struct Untouched<D: Disk> {
+    disk: D,
+    written: BTreeMap<u64, Vec<u8>>,
+}
+
+impl<D: Disk> Disk for Untouched<D> {
+    unsafe fn read_at(&mut self, block: u64, buffer: &mut [u8]) -> syscall::error::Result<usize> {
+        let read = unsafe { self.disk.read_at(block, buffer)? };
+        for (nth, part) in buffer.chunks_mut(redoxfs::BLOCK_SIZE as usize).enumerate() {
+            if let Some(kept) = self.written.get(&(block + nth as u64)) {
+                let length = part.len().min(kept.len());
+                part[..length].copy_from_slice(&kept[..length]);
+            }
+        }
+        Ok(read)
+    }
+
+    unsafe fn write_at(&mut self, block: u64, buffer: &[u8]) -> syscall::error::Result<usize> {
+        for (nth, part) in buffer.chunks(redoxfs::BLOCK_SIZE as usize).enumerate() {
+            self.written.insert(block + nth as u64, part.to_vec());
+        }
+        Ok(buffer.len())
+    }
+
+    fn size(&mut self) -> syscall::error::Result<u64> {
+        self.disk.size()
+    }
+}
+
+/// Takes the record that a Helox installed on a disk keeps of its sessions (`/var/helox-record`, see
+/// helox-logs.c) out of its partition, as the two files the stick has: `helox.log` and `media.tar` in the
+/// folder named, for `read-stick-logs.py FOLDER`. The partition is the one named "Helox", or the one
+/// numbered. Run on another system (Linux, as root: a disk is root's to read), while Helox is not running;
+/// the disk is opened for reading only.
+fn record(args: &[String]) -> Result<()> {
+    let disk = PathBuf::from(flag(args, "--disk").ok_or_else(|| anyhow!("which disk? --disk DISK"))?);
+    let to = PathBuf::from(flag(args, "--to").ok_or_else(|| anyhow!("where to? --to FOLDER"))?);
+    let (table, _) = read_table(&disk)?;
+    let wanted = flag(args, "--partition").map(str::parse::<u32>).transpose().context("--partition takes a number")?;
+    let (number, partition) = table
+        .iter()
+        .find(|(number, partition)| wanted.map_or(partition.name == "Helox", |wanted| **number == wanted))
+        .ok_or_else(|| anyhow!("no partition named \"Helox\" on {} (name another with --partition NUMBER)", disk.display()))?;
+    let (first, end) = (partition.first_lba * SECTOR, (partition.last_lba + 1) * SECTOR);
+    let seen = Untouched { disk: DiskIo(StreamSlice::new(Blocks::open(&disk, false)?, first, end)?), written: BTreeMap::new() };
+    let mut system = FileSystem::open(seen, None, None, false).map_err(|error| anyhow!("partition {number} holds no RedoxFS file system: {error}"))?;
+
+    let file = system
+        .tx(|tx| {
+            let folder = tx.find_node(redoxfs::TreePtr::root(), "var")?;
+            tx.find_node(folder.ptr(), "helox-record")
+        })
+        .map_err(|error| anyhow!("no /var/helox-record in partition {number} (the system has kept no record there yet): {error}"))?;
+    let size = file.data().size();
+    let mut read = |from: u64, length: u64, name: &str| -> Result<Vec<u8>> {
+        let mut bytes = vec![0u8; length as usize];
+        let mut done = 0usize;
+        while done < bytes.len() {
+            let upto = (done + (4 << 20)).min(bytes.len());
+            let got = system.tx(|tx| tx.read_node(file.ptr(), from + done as u64, &mut bytes[done..upto], 0, 0)).map_err(|error| anyhow!("{name} could not be read: {error}"))?;
+            if got == 0 {
+                break;
+            }
+            done += got;
+        }
+        bytes.truncate(done);
+        Ok(bytes)
+    };
+    // The first sector says where the two lie, as the stick's helox.map does (helox-logs.c).
+    let map = String::from_utf8_lossy(&read(0, SECTOR, "the map")?).into_owned();
+    let place = |name: &str| -> Option<(u64, u64)> {
+        let mut words = map.lines().find(|line| line.starts_with(name))?.split_whitespace().skip(1);
+        Some((words.next()?.parse::<u64>().ok()? * SECTOR, words.next()?.parse().ok()?))
+    };
+    if !map.starts_with("HELOX-MAP-1 ") {
+        return Err(anyhow!("/var/helox-record is not a whole record (it was being made when the system ended)"));
+    }
+    fs::create_dir_all(&to)?;
+    for (name, file_name) in [("log ", "helox.log"), ("media ", "media.tar")] {
+        let (from, length) = place(name).ok_or_else(|| anyhow!("the record's map does not say where its {file_name} is"))?;
+        let bytes = read(from, length.min(size.saturating_sub(from)), file_name)?;
+        fs::write(to.join(file_name), bytes)?;
+    }
+    println!("the record of partition {number} is in {}: read-stick-logs.py takes it from there", to.display());
     Ok(())
 }

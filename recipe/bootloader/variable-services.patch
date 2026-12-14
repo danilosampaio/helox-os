@@ -1,0 +1,112 @@
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1247,6 +1247,12 @@
+             OsHwDesc::NotFound => {}
+         }
+ 
++        #[cfg(all(target_os = "uefi", target_arch = "x86_64"))]
++        if let Some((get, set)) = os::variable_services() {
++            writeln!(w, "UEFI_GET_VARIABLE={get:016x}").unwrap();
++            writeln!(w, "UEFI_SET_VARIABLE={set:016x}").unwrap();
++        }
++
+         if let Some(live) = live_opt {
+             writeln!(w, "DISK_LIVE_ADDR={:016x}", live.as_ptr() as usize).unwrap();
+             writeln!(w, "DISK_LIVE_SIZE={:016x}", live.len()).unwrap();
+diff --git a/src/os/uefi/helox.rs b/src/os/uefi/helox.rs
+--- a/src/os/uefi/helox.rs
++++ b/src/os/uefi/helox.rs
+@@ -1,8 +1,8 @@
+ //! Tells the firmware of a Helox that was installed beside another system.
+ //!
+-//! The installer runs under Redox, which cannot reach the firmware's variables: it leaves the boot loader
+-//! in the disk's EFI partition, as `\EFI\helox\bootx64.efi`, and nothing more. This program can reach them,
+-//! and it runs at every start, from the USB stick or from a disk: when it finds that file and no boot entry
++//! The installer leaves the boot loader in the disk's EFI partition, as `\EFI\helox\bootx64.efi`, and adds
++//! the boot entry itself, through the kernel. Where the firmware refuses it then, this program does it: it
++//! runs at every start, from the USB stick or from a disk, and when it finds that file and no boot entry
+ //! that names it, it adds one, called "Helox", at the end of the boot order. The system that started the
+ //! machine before goes on starting it; Helox is there to be chosen in the firmware's boot menu.
+ 
+@@ -50,6 +50,24 @@
+     path
+ }
+ 
++/// What of a path tells one loader from another: from the node of the partition (a hard disk of the media
++/// kind, which holds the partition's own number) to the end. The installer, and other systems, write
++/// entries that begin there, and the firmware looks for the partition on every disk.
++fn from_partition(path: &[u8]) -> &[u8] {
++    let mut at = 0;
++    while let Some(&[kind, sort, low, high]) = path.get(at..at + 4) {
++        if (kind, sort) == (4, 1) {
++            return &path[at..];
++        }
++        let length = u16::from_le_bytes([low, high]) as usize;
++        if length < 4 {
++            break;
++        }
++        at += length;
++    }
++    path
++}
++
+ /// The path a boot entry names: after its attributes, the length of the path and its description.
+ fn entry_path(entry: &[u8]) -> Option<&[u8]> {
+     let length = u16::from_le_bytes([*entry.get(4)?, *entry.get(5)?]) as usize;
+@@ -116,7 +134,7 @@
+         let mut known = false;
+         for number in 0..=0x00ff_u16 {
+             match vars::get_boot_item(number) {
+-                Ok(entry) => known |= entry_path(&entry) == Some(&wanted[..]),
++                Ok(entry) => known |= entry_path(&entry).map(from_partition) == Some(from_partition(&wanted)),
+                 Err(_) if free.is_none() && !order.contains(&number) => free = Some(number),
+                 Err(_) => {}
+             }
+diff --git a/src/os/uefi/memory_map.rs b/src/os/uefi/memory_map.rs
+--- a/src/os/uefi/memory_map.rs
++++ b/src/os/uefi/memory_map.rs
+@@ -252,6 +252,30 @@
+     }
+ }
+ 
++/// Where the firmware's two services for its variables are, for the kernel to call them once the system
++/// runs. It calls them with the first 512 GiB of memory at their own addresses and nothing else: a firmware
++/// that keeps something of its own beyond that is not told of.
++#[cfg(target_arch = "x86_64")]
++pub fn variable_services() -> Option<(usize, usize)> {
++    const EFI_MEMORY_RUNTIME: u64 = 1 << 63;
++    const REACH: u64 = 1 << 39;
++
++    let memory_map = MemoryMapIter::new();
++    for i in 0..memory_map.map.len() / memory_map.descriptor_size {
++        let descriptor_ptr = unsafe { memory_map.map.as_ptr().add(i * memory_map.descriptor_size) };
++        let descriptor = unsafe { ptr::read_unaligned(descriptor_ptr as *const MemoryDescriptor) };
++        let end = descriptor.PhysicalStart.0 + descriptor.NumberOfPages * UEFI_PAGE_SIZE;
++        if descriptor.Attribute & EFI_MEMORY_RUNTIME != 0 && end > REACH {
++            return None;
++        }
++    }
++    let services = &std::system_table().RuntimeServices;
++    Some((
++        services.GetVariable as usize,
++        services.SetVariable as usize,
++    ))
++}
++
+ pub unsafe fn memory_map() -> MemoryMapIter {
+     let mut iter = MemoryMapIter::new();
+ 
+diff --git a/src/os/uefi/mod.rs b/src/os/uefi/mod.rs
+--- a/src/os/uefi/mod.rs
++++ b/src/os/uefi/mod.rs
+@@ -34,6 +34,9 @@
+ #[cfg(target_arch = "riscv64")]
+ pub use arch::efi_get_boot_hartid;
+ 
++#[cfg(target_arch = "x86_64")]
++pub use memory_map::variable_services;
++
+ pub(crate) fn page_size() -> usize {
+     // EDK2 always uses 4096 as the page size
+     4096

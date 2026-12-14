@@ -114,16 +114,18 @@ fn processes() -> Vec<Value> {
     seen
 }
 
-/// Whether the system runs from a live image, kept in memory, as when started from a USB stick: the kernel
-/// tells where that image is to whoever reads its environment. Only such a system has itself to install.
 /// The apps installed on the system beyond the desktop's own: what Redox's packages leave in
 /// `/usr/share/ui/apps`, a file each ("name=", "binary=", "icon=" lines, as Redox's own launcher reads
 /// them), so that `pkg install` of a program with a window brings it to the dock. Not those the
 /// desktop shows by itself already, nor what the image brings that is no use on Helox's desktop.
 pub fn installed_apps() -> Value {
+    installed_apps_in("/usr/share/ui/apps")
+}
+
+fn installed_apps_in(folder: &str) -> Value {
     const NOT_SHOWN: [&str; 7] = ["cosmic-files", "cosmic-term", "cosmic-edit", "netsurf-fb", "viewer", "ffplay", "redox_installer_gui"];
     let mut apps = Vec::new();
-    for entry in fs::read_dir("/usr/share/ui/apps").into_iter().flatten().flatten() {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let Some(id) = entry.file_name().to_str().map(str::to_string) else { continue };
         if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)) {
             continue;
@@ -140,6 +142,8 @@ pub fn installed_apps() -> Value {
     Value::Array(apps)
 }
 
+/// Whether the system runs from a live image, kept in memory, as when started from a USB stick: the kernel
+/// tells where that image is to whoever reads its environment. Only such a system has itself to install.
 pub fn is_live() -> bool {
     fs::read_to_string("/scheme/sys/env").is_ok_and(|told| told.lines().any(|line| line.strip_prefix("DISK_LIVE_SIZE=").is_some_and(|size| u64::from_str_radix(size.trim(), 16).is_ok_and(|size| size != 0))))
 }
@@ -153,13 +157,9 @@ pub fn is_live() -> bool {
 pub fn network() -> io::Result<Value> {
     let kept = |name: &str| fs::read_to_string(format!("/etc/net/{name}")).ok().map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
     let routes = fs::read_to_string("/scheme/netcfg/route/list").unwrap_or_default();
-    let after = |line: &str, word: &str| line.split_whitespace().skip_while(|part| *part != word).nth(1).map(str::to_string);
-    let way_out = routes.lines().find(|line| line.starts_with("default via "));
-    let router = way_out.and_then(|line| after(line, "via"));
+    let (route_address, router, wireless) = from_routes(&routes);
     let address = if cfg!(target_os = "redox") {
-        way_out
-            .and_then(|line| after(line, "src"))
-            .or_else(|| routes.lines().filter(|line| !line.contains("dev loopback")).find_map(|line| after(line, "src")))
+        route_address
     } else {
         // Nothing is sent: a socket for datagrams only learns which address the system would send from.
         std::net::UdpSocket::bind("0.0.0.0:0").and_then(|socket| socket.connect("192.0.2.1:9").and_then(|()| socket.local_addr())).ok().map(|at| at.ip().to_string())
@@ -172,9 +172,21 @@ pub fn network() -> io::Result<Value> {
     let mut counts = traffic.iter().flat_map(|text| text.split_whitespace()).map(|count| count.parse::<u64>().ok());
     let (received, sent) = (counts.next().flatten(), counts.next().flatten());
     let router = if cfg!(target_os = "redox") { router } else { kept("ip_router") };
-    // Whether the way out is the wireless card (the stack names it wlan0), for the sign on the desktop.
-    let wireless = way_out.and_then(|line| after(line, "dev")).is_some_and(|device| device == "wlan0");
     Ok(json!({ "address": address, "router": router, "names": kept("dns"), "wireless": wireless, "received": received, "sent": sent }))
+}
+
+/// What Redox's table of routes says (`/scheme/netcfg/route/list`, a route a line as "default via ROUTER
+/// dev eth0 src ADDRESS"): the machine's address, its way out, and whether the way out is the wireless
+/// card (the stack names it wlan0), for the sign on the desktop. Without a way out, the address is the
+/// first of a network that is not the machine itself.
+fn from_routes(routes: &str) -> (Option<String>, Option<String>, bool) {
+    let after = |line: &str, word: &str| line.split_whitespace().skip_while(|part| *part != word).nth(1).map(str::to_string);
+    let way_out = routes.lines().find(|line| line.starts_with("default via "));
+    let address = way_out
+        .and_then(|line| after(line, "src"))
+        .or_else(|| routes.lines().filter(|line| !line.contains("dev loopback")).find_map(|line| after(line, "src")));
+    let wireless = way_out.and_then(|line| after(line, "dev")).is_some_and(|device| device == "wlan0");
+    (address, way_out.and_then(|line| after(line, "via")), wireless)
 }
 
 /// The wireless card as its driver describes it, in the two files of its scheme: `status`, a `name=value`
@@ -182,7 +194,10 @@ pub fn network() -> io::Result<Value> {
 /// `HELOX_WIFI` names another folder with the same two files, for trying the desktop where there is no
 /// such driver. Without the files there is no card the system knows.
 pub fn wifi() -> io::Result<Value> {
-    let folder = std::env::var("HELOX_WIFI").unwrap_or_else(|_| "/scheme/wifi".into());
+    wifi_in(&std::env::var("HELOX_WIFI").unwrap_or_else(|_| "/scheme/wifi".into()))
+}
+
+fn wifi_in(folder: &str) -> io::Result<Value> {
     let Ok(status) = fs::read_to_string(format!("{folder}/status")) else {
         return Ok(json!({ "present": false }));
     };
@@ -270,4 +285,71 @@ fn note(folder: &str) -> io::Result<()> {
     // The mixer drops what a program has not yet played when the program closes: wait it out.
     std::thread::sleep(std::time::Duration::from_millis(120));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let at = std::env::temp_dir().join(format!("helox-bridge-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&at);
+        fs::create_dir_all(&at).unwrap();
+        at
+    }
+
+    #[test]
+    fn routes_give_the_address_the_way_out_and_the_card() {
+        let cable = "default via 192.168.1.1 dev eth0 src 192.168.1.75\n127.0.0.0/8  dev loopback src 127.0.0.1\n192.168.1.0/24  dev eth0 src 192.168.1.75\n";
+        assert_eq!(from_routes(cable), (Some("192.168.1.75".into()), Some("192.168.1.1".into()), false));
+        let air = "default via 192.168.1.1 dev wlan0 src 192.168.1.68\n";
+        assert_eq!(from_routes(air), (Some("192.168.1.68".into()), Some("192.168.1.1".into()), true));
+    }
+
+    #[test]
+    fn without_a_way_out_the_address_is_one_that_is_not_the_machine_itself() {
+        let routes = "127.0.0.0/8  dev loopback src 127.0.0.1\n10.0.2.0/24  dev eth0 src 10.0.2.15\n";
+        assert_eq!(from_routes(routes), (Some("10.0.2.15".into()), None, false));
+        assert_eq!(from_routes("127.0.0.0/8  dev loopback src 127.0.0.1\n"), (None, None, false));
+        assert_eq!(from_routes(""), (None, None, false));
+    }
+
+    #[test]
+    fn installed_apps_are_read_and_the_desktops_own_left_out() {
+        let at = folder("apps");
+        fs::write(at.join("neverball"), "name=Neverball\nbinary=/usr/games/neverball/neverball\nicon=x\n").unwrap();
+        fs::write(at.join("a-game"), "name=A game\nbinary=/usr/bin/agame\n").unwrap();
+        fs::write(at.join("cosmic-files"), "name=Files\nbinary=/usr/bin/cosmic-files\n").unwrap();
+        fs::write(at.join("nameless"), "binary=/usr/bin/x\n").unwrap();
+        fs::write(at.join("bad name"), "name=Bad\nbinary=/usr/bin/bad\n").unwrap();
+        let apps = installed_apps_in(at.to_str().unwrap());
+        let ids: Vec<&str> = apps.as_array().unwrap().iter().map(|app| app["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["a-game", "neverball"], "sorted by name, without the file manager, an entry with no name, a file name with a space");
+        assert_eq!(installed_apps_in("/no/such/folder"), Value::Array(vec![]));
+        fs::remove_dir_all(at).unwrap();
+    }
+
+    #[test]
+    fn the_wireless_card_and_its_networks_are_read() {
+        let at = folder("wifi");
+        assert_eq!(wifi_in(at.to_str().unwrap()).unwrap()["present"], false);
+        // "HeloxNet" heard from two access points: the strongest stands for it. Broken lines are passed over.
+        fs::write(at.join("status"), "state=connected\nssid=48656c6f784e6574\nsignal=-40\nmac=02:00:00:12:34:56\nreason=\n").unwrap();
+        fs::write(
+            at.join("networks"),
+            "aa:bb:cc:00:00:01 -70 11 wpa2 48656c6f784e6574\naa:bb:cc:00:00:02 -40 6 wpa2 48656c6f784e6574\naa:bb:cc:00:00:03 -60 1 open 434146452d4c49565245\nbroken line\naa:bb:cc:00:00:04 -50 3 wpa2 zz\n",
+        )
+        .unwrap();
+        let told = wifi_in(at.to_str().unwrap()).unwrap();
+        assert_eq!(told["present"], true);
+        assert_eq!(told["state"], "connected");
+        assert_eq!(told["ssid"], "HeloxNet");
+        assert_eq!(told["signal"], -40);
+        assert_eq!(told["reason"], Value::Null);
+        let networks = told["networks"].as_array().unwrap();
+        assert_eq!(networks.len(), 2);
+        assert_eq!((networks[0]["ssid"].as_str(), networks[0]["signal"].as_i64(), networks[0]["channel"].as_u64()), (Some("HeloxNet"), Some(-40), Some(6)));
+        assert_eq!((networks[1]["ssid"].as_str(), networks[1]["security"].as_str()), (Some("CAFE-LIVRE"), Some("open")));
+        fs::remove_dir_all(at).unwrap();
+    }
 }

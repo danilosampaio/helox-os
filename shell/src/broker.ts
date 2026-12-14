@@ -14,6 +14,8 @@ const REQUIRED: Record<string, Permission | "any"> = {
   "install.disks": "install",
   "install.start": "install",
   "install.status": "install",
+  // What comes after an installation: the machine starts again, from the disk.
+  "session.reboot": "install",
   "settings.get": "settings",
   "wifi.status": "settings",
   "wifi.scan": "settings",

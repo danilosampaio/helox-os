@@ -123,7 +123,8 @@ archive.
   and stack included;
 - the log files of the session: `/tmp/webdesk-session.log` (the session script, the sign-in screen,
   Firefox, the apps), `/tmp/webdesk-NAME/session.log` and `bridge.log` (a person's desktop, with what its
-  page says on its console and each load of the page), and any other `/tmp/*.log`;
+  page says on its console and each load of the page), and any other `/tmp/*.log`. The session script also says how each program it started ended (`websession: /usr/bin/cosmic-files ended with
+  status 139`): 0 by itself, 137 killed at sign-out, another number an error, 128 and more a signal.
 - which programs started and which ended (`programs`), and the list of the windows on the screen whenever
   it changes (`windows`);
 - a line for every picture and recording (`capture`).
@@ -204,9 +205,20 @@ The stick then holds what the session printed and showed: names of the networks 
 addresses, titles of windows, what programs wrote to their error output, whatever was on the screen when a
 picture was taken. Passwords typed are not in the text, and the wireless passphrase is not either; a
 recording shows what the screen showed. Writing the image to the stick again empties it. On a system
-installed to a disk, or started from an image without that partition, `helox-logs` finds no such files and
-keeps no record, only the person's own screenshots and recordings; it only ever looks at USB disks, never
-at a disk inside the machine. For Helox to reach the stick it runs from, Redox's USB storage driver had to be
+installed to a disk, `helox-logs` waits a quarter of a minute for a stick with that partition (plugged in,
+it is used as above) and then keeps the same record in a file of the system's own, `/var/helox-record`
+(32 MB of text and 256 MB of pictures, started over when nearly full). To read it, from Linux on the same
+machine, with Helox not running (the disk is opened for reading only; root, because a disk is root's to
+read):
+
+```bash
+(cd installer && cargo build --release)
+sudo installer/target/release/helox-install record --disk /dev/nvme0n1 --to /tmp/helox-record
+./read-stick-logs.py /tmp/helox-record
+```
+
+Started from an image without the partition and not installed, it keeps no record, only the person's own
+screenshots and recordings. On a stick it only ever writes to USB disks, never to a disk inside the machine. For Helox to reach the stick it runs from, Redox's USB storage driver had to be
 switched on and mended (`usbscsid-real-sticks.patch` under "Changes we keep to Redox's own code"); as a
 side effect any USB stick now shows up as a disk scheme (`/scheme/disk.usb-...`), though nothing mounts it.
 
@@ -267,22 +279,33 @@ The steps:
 3. **Install**. A partition is made in the free space, the system is copied into it, and Helox's boot
    loader is put in the disk's EFI partition as `\EFI\helox\bootx64.efi`, beside the others. It takes
    under a minute on an SSD.
-4. **Restart with the stick still in**, and start from the stick once more. At that start Helox's boot
-   loader finds the loader that was installed and adds a boot entry named "Helox" to the firmware, at the
-   end of its list. (Redox itself cannot reach the firmware's settings; its boot loader can.)
-5. Shut down, take the stick out, turn the machine on. **The system that was there starts as before.**
-   To start Helox, open the firmware's boot menu at power-on and choose "Helox".
+   Last, it adds an entry named "Helox" to the firmware's boot list, at its end, and asks the firmware for
+   that one at the next start only.
+4. **Restart now**, and take the stick out when the screen goes dark: this start is the installed Helox.
+   At every start after it, **the system that was there starts as before.** To start Helox, open the
+   firmware's boot menu at power-on and choose "Helox".
+
+Where a firmware refuses the entry, the app says so and gives the other way: start from the stick once
+more, and Helox's boot loader, which finds the loader that was installed, adds the entry then.
 
 What is written, and nothing else: the partition table (one entry added, when a partition is made), the
-new partition, and one new file in the EFI partition. `installer/` is the program (`helox-install`); the
+new partition, one new file in the EFI partition, and in the firmware the entry, the boot order with it at
+the end, and the choice for the next start (the variables `Boot####`, `BootOrder` and `BootNext`). `installer/` is the program (`helox-install`); the
 session's root script runs it when the app asks. It also runs on Linux against an image file, which is how
 it is checked: on a test disk with another system's boot files, two ext4 partitions with files and free
 space, after an installation made from the app in a VM, every byte outside those three places was the
 same as before, both ext4 file systems were sound with their files unchanged, the other system's loader
 was identical, and the machine then started Helox from the firmware's "Helox" entry without the stick.
 
-It has not been used on a real machine. Firmware differs between makers in how it keeps boot entries;
-if "Helox" does not show in the boot menu after step 4, the firmware's own "boot from file" (in its setup
+On a real machine (a Beelink SER9, AMI firmware, beside Fedora on an NVMe disk, 31 GB freed from its
+btrfs partition with GParted beforehand) it went as in the VM: the partition made, the system copied in
+about ten seconds, the other system untouched, and after one more start from the stick the firmware had
+its "Helox" entry, at the end of the boot order, and started Helox from the disk. (That was when only the
+stick's boot loader could make the entry. The entry made by the running system was then confirmed on the same machine, 2026-12-14: installed again
+with the old entry and loader removed beforehand, one restart went into the Helox on the disk, and the next
+into Fedora.)
+Firmware differs between makers in how it keeps boot entries;
+if "Helox" does not show in the boot menu, the firmware's own "boot from file" (in its setup
 or boot menu) can start `\EFI\helox\bootx64.efi` directly. To remove Helox again: delete its partition
 and the `EFI/helox` folder of the EFI partition from the other system, and the "Helox" entry with
 `efibootmgr` (`sudo efibootmgr` lists the entries, `sudo efibootmgr -b NNNN -B` deletes one).

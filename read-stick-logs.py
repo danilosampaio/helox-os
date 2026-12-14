@@ -33,7 +33,7 @@ START = re.compile(r"^======== Helox started; .*start (\S+) ========$")
 HEADING = re.compile(r"^\[(\d\d:\d\d:\d\d) ([^\]]+)\]")
 EVENT = re.compile(r"^([EA]\d{3}) (.*)$")
 WORDS = re.compile(r"^([EA]\d{3}) description: (.*)$")
-TROUBLE = re.compile(r"EXCEPTION RAISED|panicked at|\bERROR\b|\bFAIL|\bfailed\b|could not|did not|No address|no address|curl: \(|Abort|timed out")
+TROUBLE = re.compile(r"EXCEPTION RAISED|panicked at|\bERROR\b|\bFAIL|\bfailed\b|could not|did not|No address|no address|curl: \(|Abort|timed out|ended with status (?!0$|137$)")
 # What is said at every start and is no trouble.
 USUAL = re.compile(r"invalid path ''|audiod|GModule-CRITICAL|Scheme audio not found|setsockopt|socket_getsockopt|failed to send SIGCHLD")
 

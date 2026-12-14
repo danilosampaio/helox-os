@@ -502,6 +502,11 @@ fn handle(request: &Request, control: Option<&Mutex<Control>>) -> io::Result<Val
                 "step": last_with("step "),
                 "percent": last_with("copy ").and_then(|n| n.parse::<u64>().ok()),
                 "error": last_with("error: "),
+                // The entry made in the firmware's list of what to start, or why there is none.
+                "entry": last_with("entry "),
+                "noEntry": last_with("no-entry "),
+                // Whether the next start, that one only, goes to it.
+                "next": lines.iter().any(|line| *line == "next"),
                 "done": lines.iter().any(|line| *line == "done"),
                 "ended": last_with("exit ").is_some(),
             }))
@@ -537,5 +542,101 @@ fn handle(request: &Request, control: Option<&Mutex<Control>>) -> io::Result<Val
             _ => Err(bad("a volume from 0 to 100")),
         },
         _ => Err(io::Error::new(io::ErrorKind::Unsupported, "unknown method")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(method: &str, params: Value) -> io::Result<Value> {
+        handle(&Request { id: 1, method: method.into(), params }, None)
+    }
+
+    /// Refused for what was asked, before anyone is asked: what a page cannot get through.
+    fn refused(method: &str, params: Value) {
+        let error = ask(method, params.clone()).expect_err(&format!("{method} {params} was let through"));
+        assert_ne!(error.kind(), io::ErrorKind::Unsupported, "{method} {params} went as far as asking root");
+    }
+
+    /// Let through to root (here there is no root to ask, which is the error that comes back).
+    fn let_through(method: &str, params: Value) {
+        let error = ask(method, params.clone()).expect_err("no root to ask here");
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported, "{method} {params}: {error}");
+    }
+
+    #[test]
+    fn texts_travel_as_hexadecimal_and_back() {
+        for text in ["", "HeloxNet", "senha com espaço e ç", "a;b\nc'd\"e"] {
+            assert_eq!(from_hex(&hex(text)).as_deref(), Some(text));
+        }
+        assert_eq!(from_hex("abc"), None);
+        assert_eq!(from_hex("zz"), None);
+        assert_eq!(from_hex("ff"), None, "not UTF-8");
+    }
+
+    #[test]
+    fn only_plain_app_names_reach_root() {
+        let_through("app.start", json!({ "name": "files" }));
+        refused("app.start", json!({ "name": "" }));
+        refused("app.start", json!({ "name": "files; reboot" }));
+        refused("app.start", json!({ "name": "../bin/sh" }));
+        refused("app.start", json!({}));
+        let_through("app.open", json!({ "entry": "neverball" }));
+        let_through("app.open", json!({ "entry": "org.example_App-1" }));
+        refused("app.open", json!({ "entry": "../../etc/passwd" }));
+        refused("app.open", json!({ "entry": "a b" }));
+        refused("app.open", json!({ "entry": "" }));
+    }
+
+    #[test]
+    fn only_known_settings_with_plain_values_reach_root() {
+        let_through("settings.set", json!({ "name": "timezone", "value": "America/Fortaleza" }));
+        let_through("settings.set", json!({ "name": "keymap", "value": "br" }));
+        refused("settings.set", json!({ "name": "shell", "value": "bash" }));
+        refused("settings.set", json!({ "name": "timezone", "value": "../../etc/shadow" }));
+        refused("settings.set", json!({ "name": "timezone", "value": "UTC reboot" }));
+        refused("settings.set", json!({ "name": "language", "value": "" }));
+        refused("settings.set", json!({ "name": "language", "value": "x".repeat(65) }));
+    }
+
+    #[test]
+    fn only_disks_and_one_place_reach_the_installer() {
+        let_through("install.start", json!({ "disk": "/scheme/disk.pci-0000-61-00.0-nvme/1", "first": 2048, "sectors": 4096 }));
+        let_through("install.start", json!({ "disk": "/scheme/disk.pci-0000-61-00.0-nvme/1", "partition": 4 }));
+        refused("install.start", json!({ "disk": "/dev/sda", "partition": 4 }));
+        refused("install.start", json!({ "disk": "/scheme/disk/../file/x", "partition": 4 }));
+        refused("install.start", json!({ "disk": "/scheme/disk.x/1 ; rm", "partition": 4 }));
+        refused("install.start", json!({ "disk": "/scheme/disk.x/1", "first": 1, "sectors": 2, "partition": 3 }));
+        refused("install.start", json!({ "disk": "/scheme/disk.x/1" }));
+    }
+
+    #[test]
+    fn wireless_names_and_passphrases_have_their_lengths() {
+        let_through("wifi.connect", json!({ "ssid": "HeloxNet", "passphrase": "12345678" }));
+        let_through("wifi.connect", json!({ "ssid": "Open" }));
+        refused("wifi.connect", json!({ "ssid": "", "passphrase": "12345678" }));
+        refused("wifi.connect", json!({ "ssid": "x".repeat(33) }));
+        refused("wifi.connect", json!({ "ssid": "HeloxNet", "passphrase": "short" }));
+        refused("wifi.connect", json!({ "ssid": "HeloxNet", "passphrase": "x".repeat(64) }));
+    }
+
+    #[test]
+    fn the_volume_is_from_0_to_100_and_unknown_methods_are_refused() {
+        refused("sound.volume", json!({ "volume": 101 }));
+        refused("sound.volume", json!({ "volume": "loud" }));
+        let unknown = ask("system.format", json!({})).expect_err("unknown");
+        assert_eq!(unknown.to_string(), "unknown method");
+    }
+
+    #[test]
+    fn the_sign_in_screen_answers_only_its_own_three() {
+        let mut outcome = None;
+        for method in ["session.logout", "app.start", "settings.set", "install.start", "wifi.connect"] {
+            let error = greet(&Request { id: 1, method: method.into(), params: json!({ "name": "files" }) }, &mut outcome).expect_err(method);
+            assert_eq!(error.to_string(), "unknown method");
+        }
+        greet(&Request { id: 1, method: "greeter.reboot".into(), params: Value::Null }, &mut outcome).unwrap();
+        assert_eq!(outcome.as_deref(), Some("reboot"));
     }
 }
