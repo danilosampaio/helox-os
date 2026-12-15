@@ -75,6 +75,8 @@ impl Write for Blocks {
         }
         whole[skip..skip + buffer.len()].copy_from_slice(buffer);
         self.disk.seek(SeekFrom::Start(first))?;
+        #[cfg(debug_assertions)]
+        power_cut(&mut self.disk, &whole);
         self.disk.write_all(&whole)?;
         self.at += buffer.len() as u64;
         Ok(buffer.len())
@@ -82,6 +84,22 @@ impl Write for Blocks {
 
     fn flush(&mut self) -> io::Result<()> {
         self.disk.sync_all()
+    }
+}
+
+/// For the tests (installer/tests/room.rs), and not in what is installed: the power goes at the write
+/// numbered by HELOX_CUT_AT, before it or, with HELOX_CUT_HALF, when half of it is on the disk.
+#[cfg(debug_assertions)]
+fn power_cut(disk: &mut File, whole: &[u8]) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static WRITES: AtomicU32 = AtomicU32::new(0);
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
+    let at = std::env::var("HELOX_CUT_AT").ok().and_then(|at| at.parse::<u32>().ok());
+    if at == Some(write) {
+        if std::env::var_os("HELOX_CUT_HALF").is_some() {
+            let _ = disk.write_all(&whole[..(whole.len() / 2) / SECTOR as usize * SECTOR as usize]);
+        }
+        std::process::exit(99);
     }
 }
 

@@ -6,12 +6,19 @@
 //! which Redox keeps in memory), or, for trying this program on another system, from an image file.
 //!
 //!     helox-install list
+//!     helox-install look --disk DISK --partition NUMBER
+//!     helox-install resize --disk DISK --partition NUMBER --sectors SECTORS
+//!     helox-install delete --disk DISK --partition NUMBER
 //!     helox-install install --disk DISK (--free FIRST:SECTORS | --partition NUMBER) [--source FILE[@OFFSET]] [--loader FILE] [--variables FOLDER] [--dry-run]
 //!
 //! `list` prints, as JSON, every disk with its partitions and its free stretches. `install` prints a line for
 //! each step, `copy N` with the percentage while the system is copied, and `done` at the end; anything wrong
 //! is a line that begins with `error:` and a status other than zero. Nothing is asked: whoever runs this has
 //! asked the person already.
+//!
+//! `look` says, as JSON, how small another system's partition can be made; `resize` makes it smaller, or as
+//! large again as the free space after it allows, with the file system in it (btrfs.rs: the only kind it
+//! can); `delete` takes a partition out of the table. With these the free space for Helox can be made here.
 //!
 //! The boot entry comes last, when all the rest is on the disk, and a firmware that refuses it does not undo
 //! the rest: the line is then `no-entry` and why, instead of `entry` and its number (and `next`, when the
@@ -20,7 +27,9 @@
 //! alone, unless `--variables` names the folder its variables are in.
 
 mod blocks;
+mod btrfs;
 mod entry;
+mod table;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -31,13 +40,12 @@ use std::{env, fs, process};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use fscommon::StreamSlice;
-use gpt::disk::LogicalBlockSize;
-use gpt::partition::Partition;
-use gpt::{partition_types, GptConfig};
 use redoxfs::{Disk, DiskIo, FileSystem};
 use serde_json::{json, Value};
 
 use blocks::Blocks;
+use btrfs::{Btrfs, Refusal};
+use table::{Partition, Table};
 
 /// This program only knows disks of 512-byte sectors, as Redox's own installer does. A disk of another
 /// kind has no partition table where it looks, and is refused.
@@ -52,9 +60,12 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let outcome = match args.first().map(String::as_str) {
         Some("list") => list().map(|disks| println!("{disks}")),
+        Some("look") => look(&args[1..]).map(|said| println!("{said}")),
+        Some("resize") => resize(&args[1..]),
+        Some("delete") => delete(&args[1..]),
         Some("install") => install(&args[1..]),
         Some("record") => record(&args[1..]),
-        _ => Err(anyhow!("usage: helox-install list | record --disk DISK [--partition NUMBER] --to FOLDER | install --disk DISK (--free FIRST:SECTORS | --partition NUMBER) [--source FILE[@OFFSET]] [--loader FILE] [--variables FOLDER] [--dry-run]")),
+        _ => Err(anyhow!("usage: helox-install list | look --disk DISK --partition NUMBER | resize --disk DISK --partition NUMBER --sectors SECTORS | delete --disk DISK --partition NUMBER | record --disk DISK [--partition NUMBER] --to FOLDER | install --disk DISK (--free FIRST:SECTORS | --partition NUMBER) [--source FILE[@OFFSET]] [--loader FILE] [--variables FOLDER] [--dry-run]")),
     };
     if let Err(error) = outcome {
         println!("error: {error:#}");
@@ -110,25 +121,25 @@ fn list() -> Result<Value> {
 /// The disk's partitions and its free stretches. The disk is closed again before this returns: Redox lets
 /// a disk be open once at a time, so nothing here ever holds it open while something else opens it.
 fn read_table(path: &Path) -> Result<(BTreeMap<u32, Partition>, Vec<(u64, u64)>)> {
-    let table = GptConfig::new().writable(false).logical_block_size(LogicalBlockSize::Lb512).open_from_device(Box::new(Blocks::open(path, false)?)).context("no partition table of the GPT kind")?;
-    Ok((table.partitions().clone(), free_stretches(&table)))
+    let table = Table::read(path)?;
+    Ok((table.partitions(), free_stretches(&table)))
 }
 
 fn describe(path: &Path) -> Result<Value> {
-    let (table, stretches) = read_table(path)?;
+    let (all, stretches) = read_table(path)?;
     let mut device = Blocks::open(path, false)?;
     let size = device.size();
     let mut partitions = Vec::new();
-    for (number, partition) in &table {
-        let sectors = partition.last_lba - partition.first_lba + 1;
+    for (number, partition) in &all {
+        let sectors = partition.sectors();
         partitions.push(json!({
             "number": number,
             "name": partition.name,
-            "first": partition.first_lba,
+            "first": partition.first,
             "sectors": sectors,
             "bytes": sectors * SECTOR,
-            "efi": partition.part_type_guid == partition_types::EFI,
-            "holds": holds(&mut device, partition.first_lba * SECTOR, sectors * SECTOR),
+            "efi": partition.kind == table::EFI,
+            "holds": holds(&mut device, partition.first * SECTOR, sectors * SECTOR),
         }));
     }
     let free: Vec<Value> = stretches.into_iter().map(|(first, sectors)| json!({ "first": first, "sectors": sectors, "bytes": sectors * SECTOR, "enough": sectors >= LEAST })).collect();
@@ -136,9 +147,9 @@ fn describe(path: &Path) -> Result<Value> {
 }
 
 /// The free stretches of a megabyte or more, each beginning and ending on a megabyte.
-fn free_stretches(table: &gpt::GptDisk) -> Vec<(u64, u64)> {
+fn free_stretches(table: &Table) -> Vec<(u64, u64)> {
     let mut stretches = Vec::new();
-    for (first, sectors) in table.find_free_sectors() {
+    for (first, sectors) in table.free() {
         let begin = first.next_multiple_of(ALIGN);
         let end = (first + sectors) / ALIGN * ALIGN;
         if end > begin {
@@ -174,6 +185,112 @@ fn holds(device: &mut Blocks, start: u64, length: u64) -> &'static str {
     } else {
         "unknown"
     }
+}
+
+// ---- making room -------------------------------------------------------------------------------------
+
+/// The partition named by the flags, with the whole table.
+fn named(args: &[String]) -> Result<(PathBuf, BTreeMap<u32, Partition>, u32, Partition)> {
+    let disk = PathBuf::from(flag(args, "--disk").context("which disk? (--disk)")?);
+    let number: u32 = flag(args, "--partition").context("which partition? (--partition)")?.parse().context("--partition takes a number")?;
+    let (table, _) = read_table(&disk)?;
+    let partition = table.get(&number).context("the disk has no partition of that number")?.clone();
+    Ok((disk, table, number, partition))
+}
+
+/// Elsewhere than on Redox a disk may be in use by the system that runs: only files stand for disks there.
+fn may_change(disk: &Path) -> Result<()> {
+    ensure!(cfg!(target_os = "redox") || fs::metadata(disk)?.is_file(), "only a disk in a file is changed on this system");
+    Ok(())
+}
+
+/// Whether a system was put to sleep onto a swap partition of this disk.
+fn asleep(device: &mut Blocks, table: &BTreeMap<u32, Partition>) -> bool {
+    table.values().any(|partition| {
+        let mut mark = [0u8; 9];
+        device.seek(SeekFrom::Start(partition.first * SECTOR + 4086)).is_ok() && device.read_exact(&mut mark).is_ok() && &mark == b"S1SUSPEND"
+    })
+}
+
+fn open_btrfs(disk: &Path, table: &BTreeMap<u32, Partition>, partition: &Partition) -> Result<Btrfs> {
+    let mut device = Blocks::open(disk, false)?;
+    let (start, length) = (partition.first * SECTOR, partition.sectors() * SECTOR);
+    if holds(&mut device, start, length) != "btrfs" {
+        bail!(Refusal::Unknown);
+    }
+    if asleep(&mut device, table) {
+        bail!(Refusal::Asleep);
+    }
+    drop(device);
+    Btrfs::open(Blocks::open(disk, cfg!(target_os = "redox") || fs::metadata(disk)?.is_file())?, start, length)
+}
+
+fn look(args: &[String]) -> Result<Value> {
+    let (disk, table, _, partition) = named(args)?;
+    Ok(match open_btrfs(&disk, &table, &partition) {
+        Ok(fs) => json!({ "bytes": partition.sectors() * SECTOR, "least": fs.least(), "in_use": fs.in_use, "given_out": fs.given_out }),
+        Err(error) => json!({ "refused": error.downcast_ref::<Refusal>().map_or("damaged", |refusal| refusal.code()), "why": format!("{error:#}") }),
+    })
+}
+
+/// Writes the table with one partition changed (`None`: taken out), the others as and where they were.
+fn change_table(disk: &Path, number: u32, partition: Option<&Partition>) -> Result<()> {
+    let mut table = Table::read(disk)?;
+    table.set(number, partition)?;
+    table.write(disk)
+}
+
+/// Makes a partition and the file system in it smaller, or larger again. The file system is never larger
+/// than its partition, at any moment (see btrfs.rs for what a power cut finds).
+fn resize(args: &[String]) -> Result<()> {
+    let (disk, table, number, partition) = named(args)?;
+    may_change(&disk)?;
+    let sectors: u64 = flag(args, "--sectors").context("how large? (--sectors)")?.parse().context("--sectors takes a number")?;
+    let now = partition.sectors();
+    let after = partition.first + sectors;
+    // Back to where it ended before is always allowed, wherever that was.
+    ensure!(sectors > 0 && (sectors >= now || after % ALIGN == 0), "the partition must end on a megabyte");
+    let next = table.values().map(|other| other.first).filter(|first| *first > partition.first).min().unwrap_or(u64::MAX);
+    let last_usable = Table::read(&disk)?.last_usable();
+    ensure!(sectors <= now || (after <= next && after - 1 <= last_usable), "there is no room for that after the partition");
+
+    println!("step look");
+    let mut fs = open_btrfs(&disk, &table, &partition)?;
+    let size = sectors * SECTOR / (1 << 20) * (1 << 20);
+    ensure!(size >= fs.least(), "the file system in it cannot be made that small");
+    let changed = Partition { last: after - 1, ..partition };
+    if sectors < now {
+        println!("step files");
+        // A file system that was smaller than its partition already stays as it is, if it still fits.
+        fs.resize(size.min(fs.size), now * SECTOR)?;
+        drop(fs);
+        println!("step partition");
+        change_table(&disk, number, Some(&changed))?;
+    } else {
+        println!("step partition");
+        drop(fs);
+        change_table(&disk, number, Some(&changed))?;
+        println!("step files");
+        let table = read_table(&disk)?.0;
+        open_btrfs(&disk, &table, &changed)?.resize(size, sectors * SECTOR)?;
+    }
+    // Looked at once more, from the beginning, as it is now.
+    let (table, _) = read_table(&disk)?;
+    let fs = open_btrfs(&disk, &table, &table[&number])?;
+    ensure!(fs.size <= sectors * SECTOR, "the file system is larger than its partition");
+    println!("done");
+    Ok(())
+}
+
+/// Takes a partition out of the table. What was in it is not wiped, and not to be found again either.
+fn delete(args: &[String]) -> Result<()> {
+    let (disk, _, number, partition) = named(args)?;
+    may_change(&disk)?;
+    ensure!(partition.kind != table::EFI, "that is the EFI partition, which the systems of this disk start from");
+    println!("step partition");
+    change_table(&disk, number, None)?;
+    println!("done");
+    Ok(())
 }
 
 // ---- where the system comes from ----------------------------------------------------------------------
@@ -250,9 +367,9 @@ fn install(args: &[String]) -> Result<()> {
 
     // Everything that can be found wrong is looked for before the first byte is written.
     let (partitions, stretches) = read_table(&disk).context("the disk cannot be installed to")?;
-    let (efi_number, efi) = partitions.iter().find(|(_, partition)| partition.part_type_guid == partition_types::EFI).context("the disk has no EFI partition: its firmware starts systems another way, which this program does not set up")?;
-    let esp = entry::Esp { number: *efi_number, first: efi.first_lba, sectors: efi.last_lba - efi.first_lba + 1, guid: efi.part_guid };
-    let efi = (efi.first_lba * SECTOR, (efi.last_lba + 1) * SECTOR);
+    let (efi_number, efi) = partitions.iter().find(|(_, partition)| partition.kind == table::EFI).context("the disk has no EFI partition: its firmware starts systems another way, which this program does not set up")?;
+    let esp = entry::Esp { number: *efi_number, first: efi.first, sectors: efi.sectors(), guid: efi.guid };
+    let efi = (efi.first * SECTOR, (efi.last + 1) * SECTOR);
 
     let (first, sectors, make) = match (flag(args, "--free"), flag(args, "--partition")) {
         (Some(stretch), None) => {
@@ -265,8 +382,8 @@ fn install(args: &[String]) -> Result<()> {
         (None, Some(number)) => {
             let number: u32 = number.parse().context("--partition takes a number")?;
             let partition = partitions.get(&number).context("the disk has no partition of that number")?;
-            ensure!(partition.part_type_guid != partition_types::EFI, "that is the EFI partition, which the other systems start from");
-            (partition.first_lba, partition.last_lba - partition.first_lba + 1, false)
+            ensure!(partition.kind != table::EFI, "that is the EFI partition, which the other systems start from");
+            (partition.first, partition.sectors(), false)
         }
         _ => bail!("where on the disk? (--free FIRST:SECTORS or --partition NUMBER, one of them)"),
     };
@@ -287,12 +404,10 @@ fn install(args: &[String]) -> Result<()> {
 
     if make {
         println!("step partition");
-        let mut table = GptConfig::new().writable(true).logical_block_size(LogicalBlockSize::Lb512).open_from_device(Box::new(Blocks::open(&disk, true)?))?;
-        let mut all: BTreeMap<u32, Partition> = table.partitions().clone();
-        let number = (1..=128).find(|number| !all.contains_key(number)).context("the partition table is full")?;
-        all.insert(number, Partition { part_type_guid: partition_types::LINUX_FS, part_guid: uuid::Uuid::new_v4(), first_lba: first, last_lba: first + sectors - 1, flags: 0, name: "Helox".into() });
-        table.update_partitions(all)?;
-        table.write().context("the partition table could not be written")?;
+        let mut table = Table::read(&disk)?;
+        let number = table.free_number().context("the partition table is full")?;
+        table.set(number, Some(&Partition { kind: table::LINUX, guid: uuid::Uuid::new_v4(), first, last: first + sectors - 1, flags: 0, name: "Helox".into() }))?;
+        table.write(&disk)?;
     }
 
     println!("step system");
@@ -400,7 +515,7 @@ fn record(args: &[String]) -> Result<()> {
         .iter()
         .find(|(number, partition)| wanted.map_or(partition.name == "Helox", |wanted| **number == wanted))
         .ok_or_else(|| anyhow!("no partition named \"Helox\" on {} (name another with --partition NUMBER)", disk.display()))?;
-    let (first, end) = (partition.first_lba * SECTOR, (partition.last_lba + 1) * SECTOR);
+    let (first, end) = (partition.first * SECTOR, (partition.last + 1) * SECTOR);
     let seen = Untouched { disk: DiskIo(StreamSlice::new(Blocks::open(&disk, false)?, first, end)?), written: BTreeMap::new() };
     let mut system = FileSystem::open(seen, None, None, false).map_err(|error| anyhow!("partition {number} holds no RedoxFS file system: {error}"))?;
 

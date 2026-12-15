@@ -249,14 +249,19 @@ while true; do
                 answer=no
                 if [ "$what" = list ] && [ -z "$value" ]; then
                     helox-install list > /tmp/webdesk-install-disks.json 2>> "$log" && answer=ok
+                elif [ "$what" = look ] && [[ "$value" =~ ^/scheme/disk[A-Za-z0-9._-]*/[0-9]+$ && "$rest" =~ ^[0-9]+$ ]]; then
+                    helox-install look --disk "$value" --partition "$rest" > /tmp/webdesk-install-look.json 2>> "$log" && answer=ok
                 elif [ "$what" = start ] && [[ "$value" =~ ^/scheme/disk[A-Za-z0-9._-]*/[0-9]+$ ]] && ! { [ -n "$installing" ] && kill -0 "$installing" 2>/dev/null; }; then
-                    place=""
+                    place="" deed=install
                     [[ "$rest" =~ ^free\ ([0-9]+)\ ([0-9]+)$ ]] && place="--free ${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"
                     [[ "$rest" =~ ^partition\ ([0-9]+)$ ]] && place="--partition ${BASH_REMATCH[1]}"
+                    # Making room first: a partition made smaller (or as it was again), or taken out.
+                    [[ "$rest" =~ ^resize\ ([0-9]+)\ ([0-9]+)$ ]] && deed=resize place="--partition ${BASH_REMATCH[1]} --sectors ${BASH_REMATCH[2]}"
+                    [[ "$rest" =~ ^delete\ ([0-9]+)$ ]] && deed=delete place="--partition ${BASH_REMATCH[1]}"
                     if [ -n "$place" ]; then
                         : > /tmp/webdesk-install.log
                         # shellcheck disable=SC2086
-                        { helox-install install --disk "$value" $place; echo "exit $?"; } >> /tmp/webdesk-install.log 2>&1 &
+                        { helox-install $deed --disk "$value" $place; echo "exit $?"; } >> /tmp/webdesk-install.log 2>&1 &
                         installing=$!
                         answer=ok
                     fi

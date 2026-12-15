@@ -206,7 +206,9 @@ the place of its login screen and launcher. That script is the only part that ru
    PASSWORD` (the locked screen) and `password OLD NEW`, each password as an `h` and the hexadecimal of its
    bytes, which `websession` hands to `webdesk-bridge --verify` or `--set-password`; and `set keymap|
    timezone|language VALUE`, which it looks at again before writing the file in `/etc/webdesk/`; and
-   `install list` and `install start DISK free FIRST SECTORS` (or `partition NUMBER`), for which it runs
+   `install list`, `install look DISK NUMBER` (how small another system's partition can be made) and
+   `install start DISK free FIRST SECTORS` (or `partition NUMBER`, or, to make room first, `resize NUMBER
+   SECTORS` or `delete NUMBER`), for which it runs
    `helox-install`, leaving the list of disks and the installer's progress in files the bridge reads.
    All but the first three are answered, `ok` or `no`, on the bridge's other line. At a sign-out every process of that
    user is ended and the loop starts over, reading the settings again.

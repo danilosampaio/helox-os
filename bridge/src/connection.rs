@@ -134,6 +134,7 @@ pub fn from_hex(hex: &str) -> Option<String> {
 /// Where root leaves the list of disks and what the installer says, for the bridge to read.
 const INSTALL_DISKS: &str = "/tmp/webdesk-install-disks.json";
 const INSTALL_LOG: &str = "/tmp/webdesk-install.log";
+const INSTALL_LOOK: &str = "/tmp/webdesk-install-look.json";
 
 /// The machine's settings a desktop may read and ask to change, and where each is kept.
 const SETTINGS: [(&str, &str); 3] = [("keymap", "/etc/webdesk/keymap"), ("timezone", "/etc/webdesk/timezone"), ("language", "/etc/webdesk/language")];
@@ -381,6 +382,17 @@ fn root(control: Option<&Mutex<Control>>) -> io::Result<std::sync::MutexGuard<'_
     control.lock().map_err(|_| io::Error::other("the control channel is broken"))
 }
 
+/// A disk as Redox names disks, and a number: the line travels to root as it is.
+fn disk_named(params: &Value) -> io::Result<&str> {
+    let disk = text(params, "disk")?;
+    let plain = disk.len() <= 120 && disk.starts_with("/scheme/disk") && disk.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) && !disk.contains("..");
+    if plain { Ok(disk) } else { Err(io::Error::new(io::ErrorKind::InvalidInput, "not a disk")) }
+}
+
+fn number(params: &Value, name: &str) -> io::Result<u64> {
+    params.get(name).and_then(Value::as_u64).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{name}: a number")))
+}
+
 fn handle(request: &Request, control: Option<&Mutex<Control>>) -> io::Result<Value> {
     let params = &request.params;
     match request.method.as_str() {
@@ -476,21 +488,34 @@ fn handle(request: &Request, control: Option<&Mutex<Control>>) -> io::Result<Val
             serde_json::from_str(&listed).map_err(io::Error::other)
         }
         "install.start" => {
-            let disk = text(params, "disk")?;
-            // A disk as Redox names disks, and numbers: the line travels to root as it is.
-            let plain = disk.len() <= 120 && disk.starts_with("/scheme/disk") && disk.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) && !disk.contains("..");
+            let disk = disk_named(params)?;
             let place = match (params.get("first").and_then(Value::as_u64), params.get("sectors").and_then(Value::as_u64), params.get("partition").and_then(Value::as_u64)) {
                 (Some(first), Some(sectors), None) => format!("free {first} {sectors}"),
                 (None, None, Some(number)) => format!("partition {number}"),
                 _ => return Err(bad("a free stretch (first, sectors) or a partition, one of them")),
             };
-            if !plain {
-                return Err(bad("not a disk"));
-            }
             if root(control)?.ask(&format!("install start {disk} {place}"))? {
                 Ok(Value::Null)
             } else {
                 Err(bad("the installation was refused"))
+            }
+        }
+        // How small another system's partition can be made, and making it so, or taking one out: root's too,
+        // and told of as an installation is.
+        "install.look" => {
+            let (disk, number) = (disk_named(params)?, number(params, "partition")?);
+            if !root(control)?.ask(&format!("install look {disk} {number}"))? {
+                return Err(io::Error::other("the partition could not be looked at"));
+            }
+            serde_json::from_str(&std::fs::read_to_string(INSTALL_LOOK)?).map_err(io::Error::other)
+        }
+        "install.resize" | "install.delete" => {
+            let (disk, number_) = (disk_named(params)?, number(params, "partition")?);
+            let deed = if request.method == "install.resize" { format!("resize {number_} {}", number(params, "sectors")?) } else { format!("delete {number_}") };
+            if root(control)?.ask(&format!("install start {disk} {deed}"))? {
+                Ok(Value::Null)
+            } else {
+                Err(bad("the change was refused"))
             }
         }
         "install.status" => {
@@ -609,6 +634,13 @@ mod tests {
         refused("install.start", json!({ "disk": "/scheme/disk.x/1 ; rm", "partition": 4 }));
         refused("install.start", json!({ "disk": "/scheme/disk.x/1", "first": 1, "sectors": 2, "partition": 3 }));
         refused("install.start", json!({ "disk": "/scheme/disk.x/1" }));
+        let_through("install.look", json!({ "disk": "/scheme/disk.x/1", "partition": 3 }));
+        refused("install.look", json!({ "disk": "/scheme/disk.x/1", "partition": "3; rm" }));
+        let_through("install.resize", json!({ "disk": "/scheme/disk.x/1", "partition": 3, "sectors": 2097152 }));
+        refused("install.resize", json!({ "disk": "/scheme/disk.x/1", "partition": 3 }));
+        refused("install.resize", json!({ "disk": "/dev/nvme0n1", "partition": 3, "sectors": 2097152 }));
+        let_through("install.delete", json!({ "disk": "/scheme/disk.x/1", "partition": 3 }));
+        refused("install.delete", json!({ "disk": "/scheme/disk.x/1", "partition": -3 }));
     }
 
     #[test]

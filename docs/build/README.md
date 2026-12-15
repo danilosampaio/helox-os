@@ -92,7 +92,8 @@ each part: the desktop (`shell/test/`, Node's own test runner on files esbuild b
 bridge, the installer (`installer/tests/install.rs` makes a disk in a file, with an EFI partition, another
 system's partition and free space, installs Helox there and checks that not a byte outside the new
 partition and the new loader changed, then reads the installed system's record back without writing to
-the disk), the Wayland host's arithmetic (`wayland/hosttest/`: the host itself needs Orbital's window
+the disk; `installer/tests/room.rs` makes another system's btrfs partition smaller and large again and
+takes partitions out, with the power gone at every write, and needs `btrfs-progs`), the Wayland host's arithmetic (`wayland/hosttest/`: the host itself needs Orbital's window
 library, which on Linux wants SDL), the wireless crates and driver (`wifi/`), and RedoxFS's own tests with
 our patches (when `redox/` is there).
 

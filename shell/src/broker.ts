@@ -13,6 +13,9 @@ const REQUIRED: Record<string, Permission | "any"> = {
   "sys.stats": "system",
   "install.disks": "install",
   "install.start": "install",
+  "install.look": "install",
+  "install.resize": "install",
+  "install.delete": "install",
   "install.status": "install",
   // What comes after an installation: the machine starts again, from the disk.
   "session.reboot": "install",

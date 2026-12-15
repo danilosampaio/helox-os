@@ -3,7 +3,9 @@
 #   ./test.sh            the desktop, the bridge, the installer, the Wayland host, the wireless crates,
 #                        and the file system's own tests with our changes (when Redox's tree is fetched)
 #   ./test.sh --vm IMAGE [--disk harddrive.img]
-#                        and then the tests in a virtual machine started from that live image, and the
+#                        and then another system's btrfs made smaller and judged by Linux itself
+#                        (vmtest/btrfs-linux.sh), the tests in a virtual machine started from that live
+#                        image, and the
 #                        power cuts on an installed system's disk (vmtest/suite.py; minutes, not seconds)
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -33,6 +35,7 @@ else
 fi
 if [ "${1:-}" = --vm ]; then
     shift
+    part "a btrfs made smaller (Linux in a VM)" vmtest/btrfs-linux.sh
     echo "in a VM ($*):"
     python3 vmtest/suite.py "$@" || failed+=("in a VM")
 fi

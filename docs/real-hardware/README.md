@@ -265,10 +265,10 @@ What it needs:
   what any system installed on such a machine has made. A machine that starts by BIOS has no place to add
   a second system without changing the first one's boot loader, and is not handled.
 - **Free space on the disk, 3 GB at least, that belongs to no partition**, or a partition that may be
-  erased. Helox cannot shrink another system's partition: nothing on Redox knows how to resize ext4, btrfs
-  or NTFS. The space has to be freed beforehand, from the other system or with a tool such as GParted.
-  Shrinking a partition is the one risky step of the whole thing, and it is not done by us: have a copy
-  of what matters before doing it.
+  erased. Where there is none, the app makes it: **Make smaller** on another system's partition, when it
+  is btrfs (Fedora's), or **Delete** on one that is not wanted any more. ext4 and NTFS it cannot make
+  smaller yet: that has to be done from the other system (Windows: Disk Management) or with a tool such as
+  GParted. Have a copy of what matters before changing partitions, whoever does it.
 
 The steps:
 
@@ -276,6 +276,10 @@ The steps:
 2. The app lists each disk with its partitions, what each holds, and its free stretches. Choose **Install
    here** on a free stretch and say how many gigabytes Helox gets, or **Use this partition** on one that
    may be erased (it asks to be told so). USB disks are listed and not offered.
+   **Make smaller** first looks into the partition, without writing, and says how much it can give: what
+   comes after the last piece btrfs has given out, less 2 GB. Nothing is moved; empty space in the middle
+   does not count. It then shows the disk now and then, and asks how much to take. The change can be taken
+   back (**Undo**) as long as nothing is installed in the new space.
 3. **Install**. A partition is made in the free space, the system is copied into it, and Helox's boot
    loader is put in the disk's EFI partition as `\EFI\helox\bootx64.efi`, beside the others. It takes
    under a minute on an SSD.
@@ -288,7 +292,17 @@ The steps:
 Where a firmware refuses the entry, the app says so and gives the other way: start from the stick once
 more, and Helox's boot loader, which finds the loader that was installed, adds the entry then.
 
-What is written, and nothing else: the partition table (one entry added, when a partition is made), the
+How a partition is made smaller (`installer/src/btrfs.rs`, `installer/src/table.rs`): btrfs keeps its
+device's size in its chunk tree and in its superblock, and only those numbers change, the tree's first,
+then the superblock's, and the partition's end last: the order in which Linux mounts whatever a power cut
+leaves. The partition table is changed so that its first copy is sound at every moment (Linux does not
+take the second by itself), and every other partition keeps its number. A file system that was not shut
+down properly, a hibernated system on the disk, several disks, a single copy of btrfs's own records, or
+anything not known or not in agreement with the rest: refused, with the reason. Checked by
+`installer/tests/room.rs` (btrfs's own tools, the power gone at every write) and `vmtest/btrfs-linux.sh`
+(the same, judged by Linux's kernel). Not done on a real machine yet.
+
+What is written when there is free space already, and nothing else: the partition table (one entry added, when a partition is made), the
 new partition, one new file in the EFI partition, and in the firmware the entry, the boot order with it at
 the end, and the choice for the next start (the variables `Boot####`, `BootOrder` and `BootNext`). `installer/` is the program (`helox-install`); the
 session's root script runs it when the app asks. It also runs on Linux against an image file, which is how

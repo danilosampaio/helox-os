@@ -6,22 +6,38 @@ import { Button } from "../../components/ui/button";
 import { errorText, language, t } from "../../messages";
 import { Gauge, sizeText } from "../../meters";
 import { call } from "../client";
+import { ALIGN, GB, SECTOR, type DiskInfo, type Free, type Look, type Partition, mostToFree, pieces, sectorsLeft, toOffer } from "./room";
 
-type Partition = { number: number; name: string; first: number; sectors: number; bytes: number; efi: boolean; holds: string };
-type Free = { first: number; sectors: number; bytes: number; enough: boolean };
-type DiskInfo = { path: string; bytes?: number; partitions?: Partition[]; free?: Free[]; least?: number; unusable?: string };
 type Disks = { live: boolean; disks: DiskInfo[] };
 /** Where Helox is to go: a stretch of free space, of which so many sectors are taken, or a partition that is there. */
 type Place = { disk: DiskInfo; free?: Free; partition?: Partition };
 type Status = { started: boolean; step: string | null; percent: number | null; error: string | null; entry?: string | null; noEntry?: string | null; next?: boolean; done: boolean; ended: boolean };
 
-const SECTOR = 512;
-const GB = 1024 * 1024 * 1024;
-/** A megabyte in sectors: partitions begin and end on one. */
-const ALIGN = 2048;
+/** Another system's partition that is to give room: made smaller, or taken out whole. */
+type Room = { disk: DiskInfo; partition: Partition; deed: "shrink" | "delete"; look: Look | null };
+/** A change that can be taken back: the partition as large as it was. */
+type Undo = { disk: string; number: number; sectors: number; freed: number };
 
 /** The name of a disk as a person would say it: what follows "disk." in Redox's name for it. */
 const diskName = (path: string) => path.replace(/^\/scheme\/disk\.?/, "").replace(/\/(\d+)$/, " · $1");
+
+const COLOURS = { efi: "bg-muted-foreground/50", theirs: "bg-muted-foreground/25", chosen: "bg-primary/45", free: "border border-dashed border-primary" } as const;
+
+/** The disk as a bar: each partition as wide as its share, and none too narrow to be seen. */
+function Bar({ label, parts }: { label: string; parts: ReturnType<typeof pieces> }) {
+  return (
+    <div className="grid grid-cols-[4rem_1fr] items-center gap-2">
+      <span className="text-right text-xs text-muted-foreground">{label}</span>
+      <div className="flex h-6 gap-0.5" role="img" aria-label={parts.map((part) => `${part.kind === "free" ? t.install.free : t.install.partition} ${sizeText(part.bytes)}`).join(", ")}>
+        {parts.map((part) => (
+          <span key={part.key} style={{ flexGrow: part.bytes / GB, flexBasis: 0 }} className={`grid min-w-1.5 place-items-center overflow-hidden text-[11px] whitespace-nowrap tabular-nums ${COLOURS[part.kind]}`}>
+            {part.bytes > parts.reduce((sum, one) => sum + one.bytes, 0) * 0.12 ? sizeText(part.bytes) : ""}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function Installer() {
   const [disks, setDisks] = useState<Disks | null>(null);
@@ -30,12 +46,46 @@ function Installer() {
   const [gigabytes, setGigabytes] = useState(0);
   const [sure, setSure] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
+  const [room, setRoom] = useState<Room | null>(null);
+  const [toFree, setToFree] = useState(0);
+  const [word, setWord] = useState("");
+  // A change of the partitions under way: what there is to take back once it is made, if it is that kind.
+  const [changing, setChanging] = useState<{ undo: Undo | null; around: number } | null>(null);
+  const [undo, setUndo] = useState<Undo | null>(null);
 
   const look = useCallback(() => {
     setError(null);
-    call<Disks>("install.disks").then(setDisks, (failure) => setError(errorText(failure)));
+    return call<Disks>("install.disks").then(
+      (found) => {
+        setDisks(found);
+        return found;
+      },
+      (failure) => {
+        setError(errorText(failure));
+        return null;
+      },
+    );
   }, []);
-  useEffect(look, [look]);
+  useEffect(() => void look(), [look]);
+
+  // While the partitions are changed, likewise; at its end the disks are looked at again, and the free
+  // space that came of it is chosen for Helox.
+  useEffect(() => {
+    if (!changing) return;
+    const timer = setInterval(async () => {
+      const now = await call<Status>("install.status").catch(() => null);
+      if (!now?.ended) return;
+      clearInterval(timer);
+      setChanging(null);
+      const found = await look();
+      if (!now.done) return setError(`${t.install.roomFailed} ${now.error ?? ""}`);
+      setUndo(changing.undo);
+      const disk = found?.disks.find((one) => one.free?.some((free) => free.enough && changing.around >= free.first && changing.around < free.first + free.sectors));
+      const free = disk?.free?.find((one) => one.enough && changing.around >= one.first && changing.around < one.first + one.sectors);
+      if (disk && free) choose({ disk, free });
+    }, 500);
+    return () => clearInterval(timer);
+  }, [changing, look]);
 
   // While an installation runs, what the installer says is asked for every second.
   useEffect(() => {
@@ -46,9 +96,49 @@ function Installer() {
 
   const choose = (chosen: Place) => {
     setPlace(chosen);
+    setRoom(null);
     setSure(false);
     // All of a free stretch, up to 64 GB, in whole gigabytes: the person may ask for less.
     if (chosen.free) setGigabytes(Math.min(Math.floor(chosen.free.bytes / GB), 64));
+  };
+
+  const makeRoom = (disk: DiskInfo, partition: Partition, deed: Room["deed"]) => {
+    setPlace(null);
+    setSure(false);
+    setWord("");
+    setError(null);
+    setRoom({ disk, partition, deed, look: null });
+    if (deed === "delete") return;
+    call<Look>("install.look", { disk: disk.path, partition: partition.number }).then(
+      (found) => {
+        setRoom({ disk, partition, deed, look: found });
+        setToFree(toOffer(partition, found, disk.least));
+      },
+      (failure) => {
+        setRoom(null);
+        setError(errorText(failure));
+      },
+    );
+  };
+
+  const change = (method: "install.resize" | "install.delete", params: object, after: { undo: Undo | null; around: number }) => {
+    // What was chosen was chosen on a disk that is about to be another.
+    setPlace(null);
+    setRoom(null);
+    setUndo(null);
+    setError(null);
+    call(method, params).then(
+      () => setChanging(after),
+      (failure) => setError(errorText(failure)),
+    );
+  };
+
+  const free = () => {
+    if (!room) return;
+    const { disk, partition } = room;
+    if (room.deed === "delete") return change("install.delete", { disk: disk.path, partition: partition.number }, { undo: null, around: partition.first + ALIGN });
+    const sectors = sectorsLeft(partition, toFree);
+    change("install.resize", { disk: disk.path, partition: partition.number, sectors }, { undo: { disk: disk.path, number: partition.number, sectors: partition.sectors, freed: (partition.sectors - sectors) * SECTOR }, around: partition.first + sectors + ALIGN });
   };
 
   const start = () => {
@@ -100,7 +190,7 @@ function Installer() {
   }
 
   return (
-    <div className="grid h-full content-start gap-4 overflow-auto bg-background p-5 text-sm text-foreground">
+    <div className="grid h-full grid-cols-[minmax(0,1fr)] content-start gap-4 overflow-auto bg-background p-5 text-sm text-foreground">
       <p>{t.install.intro}</p>
       {error && (
         <p role="alert" className="border border-destructive/50 bg-destructive/10 p-3 text-destructive">
@@ -133,9 +223,9 @@ function Installer() {
                     const big = free ? free.enough : partition!.bytes >= (disk.least ?? 0);
                     const mine = place?.disk === disk && place.free === free && place.partition === partition;
                     return (
-                      <li key={row.first} className={`flex items-center gap-3 px-2 py-1.5 ${mine ? "bg-primary/15" : ""}`}>
-                        <span className="w-20 flex-none text-right tabular-nums">{sizeText(free ? free.bytes : partition!.bytes)}</span>
-                        <span className="min-w-0 flex-1 truncate">
+                      <li key={row.first} className={`flex items-center gap-1.5 px-2 py-1.5 ${mine ? "bg-primary/15" : ""}`}>
+                        <span className="w-16 flex-none text-right tabular-nums">{sizeText(free ? free.bytes : partition!.bytes)}</span>
+                        <span className="min-w-0 flex-1 truncate pl-1.5">
                           {free ? <strong className="font-medium text-primary">{t.install.free}</strong> : <>{partition!.name || t.install.unnamed} <span className="text-muted-foreground">· {partition!.efi ? t.install.efi : (t.install.holds[partition!.holds] ?? partition!.holds)}</span></>}
                         </span>
                         {free && (
@@ -143,8 +233,18 @@ function Installer() {
                             {t.install.here}
                           </Button>
                         )}
+                        {partition && ["btrfs", "ext", "NTFS"].includes(partition.holds) && (
+                          <Button size="sm" variant="ghost" disabled={partition.holds !== "btrfs" || !!changing} title={partition.holds === "btrfs" ? undefined : partition.holds === "NTFS" ? t.install.shrinkInWindows : t.install.shrinkNotYet} onClick={() => makeRoom(disk, partition, "shrink")}>
+                            {t.install.shrink}
+                          </Button>
+                        )}
                         {partition && !partition.efi && (
-                          <Button size="sm" variant="ghost" disabled={!big} title={big ? undefined : t.install.tooSmall} onClick={() => choose({ disk, partition })}>
+                          <Button size="sm" variant="ghost" disabled={!!changing} onClick={() => makeRoom(disk, partition, "delete")}>
+                            {t.install.delete}
+                          </Button>
+                        )}
+                        {partition && !partition.efi && (
+                          <Button size="sm" variant="ghost" disabled={!big || !!changing} title={big ? undefined : t.install.tooSmall} onClick={() => choose({ disk, partition })}>
                             {t.install.over}
                           </Button>
                         )}
@@ -156,7 +256,65 @@ function Installer() {
           </section>
         ))}
 
-      {place && (
+      {changing && <p role="status" className="border border-primary/40 p-3">{t.install.changing}</p>}
+      {undo && !changing && (
+        <p role="status" className="flex items-center gap-3 border border-primary/40 p-3">
+          <span className="flex-1">{t.install.freed(sizeText(undo.freed))}</span>
+          <Button size="sm" variant="outline" onClick={() => change("install.resize", { disk: undo.disk, partition: undo.number, sectors: undo.sectors }, { undo: null, around: -1 })}>
+            {t.install.undo}
+          </Button>
+        </p>
+      )}
+
+      {room && (
+        <section aria-label={room.deed === "shrink" ? t.install.shrink : t.install.delete} className="grid gap-3 border border-primary/50 p-3">
+          {room.deed === "shrink" && !room.look && <p className="text-muted-foreground">{t.install.looking}</p>}
+          {room.look?.refused && <p>{t.install.refused[room.look.refused] ?? t.install.refused.damaged}</p>}
+          {room.look && !room.look.refused && mostToFree(room.partition, room.look) < Math.ceil((room.disk.least ?? 3 * GB) / GB) && <p>{t.install.tooFull(sizeText(Math.max(0, room.partition.bytes - (room.look.least ?? 0))))}</p>}
+          {(room.deed === "delete" || (room.look && mostToFree(room.partition, room.look) >= Math.ceil((room.disk.least ?? 3 * GB) / GB))) && (
+            <>
+              {room.deed === "shrink" ? (
+                <label className="flex items-center gap-2">
+                  <span>{t.install.toFree}</span>
+                  <input type="number" min={Math.ceil((room.disk.least ?? 3 * GB) / GB)} max={mostToFree(room.partition, room.look!)} value={toFree} onChange={(event) => setToFree(Number(event.target.value))} className="h-8 w-24 rounded-md border bg-background px-2 text-right tabular-nums outline-none focus-visible:border-ring" />
+                  <span className="text-muted-foreground">GB ({t.install.upTo(`${mostToFree(room.partition, room.look!)} GB`)})</span>
+                </label>
+              ) : (
+                <p className="flex items-start gap-2 text-destructive">
+                  <TriangleAlert aria-hidden className="mt-0.5 size-4 flex-none" />
+                  {t.install.deletes(room.partition.name || t.install.unnamed, sizeText(room.partition.bytes), t.install.holds[room.partition.holds] ?? room.partition.holds)}
+                </p>
+              )}
+              <Bar label={t.install.now} parts={pieces(room.disk, room.partition)} />
+              <Bar label={t.install.then} parts={pieces(room.disk, room.partition, room.deed === "delete" ? 0 : sectorsLeft(room.partition, Number.isFinite(toFree) ? toFree : 0))} />
+              {room.deed === "shrink" && <p className="text-muted-foreground">{t.install.shrinks}</p>}
+              {room.deed === "shrink" ? (
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={sure} onChange={(event) => setSure(event.target.checked)} />
+                  {t.install.haveCopy}
+                </label>
+              ) : (
+                <label className="flex items-center gap-2">
+                  <span>{t.install.typeWord(t.install.deleteWord)}</span>
+                  <input value={word} onChange={(event) => setWord(event.target.value)} className="h-8 w-32 rounded-md border bg-background px-2 outline-none focus-visible:border-ring" />
+                </label>
+              )}
+            </>
+          )}
+          <div className="flex gap-2">
+            {(room.deed === "delete" || (room.look && !room.look.refused)) && (
+              <Button variant={room.deed === "delete" ? "destructive" : "default"} disabled={room.deed === "delete" ? word.trim().toLowerCase() !== t.install.deleteWord : !(sure && Number.isInteger(toFree) && toFree >= Math.ceil((room.disk.least ?? 3 * GB) / GB) && toFree <= mostToFree(room.partition, room.look!))} onClick={free}>
+                {room.deed === "delete" ? t.install.delete : t.install.freeIt}
+              </Button>
+            )}
+            <Button variant="ghost" onClick={() => setRoom(null)}>
+              {t.install.cancel}
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {place && !changing && (
         <section aria-label={t.install.confirm} className="grid gap-3 border border-primary/50 p-3">
           {place.free ? (
             <>
