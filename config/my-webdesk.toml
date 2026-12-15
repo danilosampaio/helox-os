@@ -42,6 +42,13 @@ password = "@greeter-password@"
 path = "/etc/webdesk/timezone"
 data = "America/Fortaleza\n"
 
+# The same zone for programs told none (root's shells): the C library follows this link. The session
+# keeps it in step with the zone chosen in Settings.
+[[files]]
+path = "/etc/localtime"
+data = "/usr/share/zoneinfo/America/Fortaleza"
+symlink = true
+
 [[files]]
 path = "/etc/webdesk/keymap"
 data = "br\n"

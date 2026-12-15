@@ -55,6 +55,18 @@ zone_now() {
     printf '%s' "${zone:-UTC}"
 }
 
+# The zone of programs that are told none (root's shells, a terminal through sudo, what init starts): the C
+# library reads it from the link /etc/localtime, as on Linux, which follows the zone chosen in Settings.
+localtime_follows() {
+    local zone
+    zone="$(zone_now)"
+    [ -e "/usr/share/zoneinfo/$zone" ] || return 0
+    [ "$(readlink /etc/localtime 2> /dev/null)" = "/usr/share/zoneinfo/$zone" ] && return 0
+    rm -f /etc/localtime
+    ln -s "/usr/share/zoneinfo/$zone" /etc/localtime
+}
+localtime_follows
+
 # Runs a program started for the person and says in the session's log how it ended: status 0 by itself,
 # another small number with an error, 128 and more when a signal killed it (139 is a fault in memory, 134
 # an abort). A program that only vanishes from the screen leaves nothing else to go by.
@@ -100,6 +112,7 @@ set_setting() {
         timezone)
             [[ "$2" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}$ ]] || return 1
             printf '%s\n' "$2" > /etc/webdesk/timezone
+            localtime_follows
             ;;
         language)
             [ "$2" = pt ] || [ "$2" = en ] || return 1

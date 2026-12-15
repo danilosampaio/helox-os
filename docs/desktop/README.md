@@ -60,9 +60,11 @@ and Firefox, which has a section of its own below.
   (`recipe/orbital/6-desktop-over-windows.patch`). A click on another window closes the menu (the page
   sees its window lose the keyboard); when the menu or the app list closes otherwise, the window that had
   the keyboard gets it back.
-- **The strip and the dock stay free.** Orbital, changed, keeps new and maximized windows out of the rows
-  named in `/usr/share/ui/orbital.toml` (`work_area_top`, `work_area_bottom`: 36 and 124 pixels;
-  `recipe/orbital/2-work-area.patch`).
+- **The strip stays free.** Orbital, changed, keeps new and maximized windows out of the rows named in
+  `/usr/share/ui/orbital.toml` (`work_area_top`, `work_area_bottom`: 33 and 0 pixels, set in
+  `config/my-webdesk.toml`; `recipe/orbital/2-work-area.patch`). The bottom is left to windows: a
+  maximized window reaches the screen's edge, and the dock comes up over it when the pointer touches the
+  last two rows.
 - **Colours.** COSMIC apps read their theme from files, one to a setting. `theme/cosmic-theme-gen` (a
   program for the host, built against the revision of libcosmic the apps were built with) writes them
   from Helox's colours into `theme/cosmic/`, which the image has as `/usr/share/cosmic`. To change a

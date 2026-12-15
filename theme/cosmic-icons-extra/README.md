@@ -22,3 +22,11 @@ lines (from `recipe/redoxfs/zz-t-open-paths.patch`).
 
 License: Creative Commons Attribution-ShareAlike 4.0 (`LICENSE`), as in COSMIC's icon theme by
 System76.
+
+Two links stand for icons that are there under another name or in another place, found by the file
+system's tally on 2026-12-15 (each looked for every time the file manager drew a list):
+
+- `scalable/mimetypes/text-plain.svg` leads to `text-x-generic.svg` of the same theme: Cosmic has the
+  generic text icon only under that name, and the file manager asked for `text-plain` 930 times in 40 s.
+- `scalable/apps/com.system76.CosmicFiles.svg` leads to the file manager's own icon, which its package puts
+  only in hicolor's sized folders: found at last, but after about 1460 empty folders each time.
