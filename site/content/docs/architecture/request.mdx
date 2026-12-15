@@ -1,0 +1,33 @@
+---
+title: One request, end to end
+description: How a page of the desktop gets something done, who looks at the request on the way, and where root comes in.
+---
+
+A page cannot open a file or start a program. It can only ask. Choose a request and follow it:
+
+<Request />
+
+## The first door: what an app is allowed
+
+A page of one of the desktop's apps has one way out, to `webdesk-view`, the program that shows it. That
+program hands what the page says to the desktop's page, with the number of the window it came from. The
+desktop knows which app it opened in that window and has a list of what each app may ask
+([`shell/src/apps.ts`](https://github.com/danilosampaio/helox-os/blob/main/shell/src/apps.ts)). The System
+monitor may read the gauges; it may not change the keyboard.
+
+The bridge answers only to whoever knows a token made at each start. The token is given to the desktop's
+page, and no app's page ever sees it.
+
+## The second door: what root does
+
+The desktop and the bridge run as the person signed in, so a fault in them can do what that person can do,
+and no more. What takes root goes to `websession` as one line of text, and `websession` looks at it as if
+nobody had before: is it one of the lines it knows, and is the value one the system has?
+
+It never gets a command to run. To open Files it gets the word `files`, and it is `websession` that knows
+which program that is.
+
+## Programs are outside
+
+Firefox, Files, Terminal and the Text editor are ordinary programs of the person signed in. They reach the
+files and the network as any program does, as on Redox. The doors are for the desktop's own pages.

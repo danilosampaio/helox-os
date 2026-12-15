@@ -1,0 +1,41 @@
+---
+title: From power-on to the desktop
+description: Who runs, and who has the screen, from the power button to the desktop, and back at a sign-out.
+---
+
+<Booting />
+
+## One picture, four programs
+
+Nothing is asked on the way, and no text runs over the screen. The start is told by one thing, the moon,
+which stays where the desktop's landscape has it and comes out of an eclipse as the start goes on. Four
+programs draw it, one after the other, each going on from where the last one stopped:
+
+1. **The boot loader** draws the dark ground, the mesh of light at the bottom and the moon in full eclipse,
+   before it reads anything long
+   ([the change](/docs/improvements/bootloader/quiet-boot)).
+2. **`fbbootlogd`**, the program that shows the system's log on Redox's screen, draws the mesh and the rest
+   of the eclipse instead. The log still goes to the serial line
+   ([the change](/docs/improvements/base/fbbootlogd-splash)). Between the two, the kernel draws nothing.
+3. **`webdesk-splash`**, a window at the very back, has the whole landscape. It comes out of the dark in a
+   second, around a moon that is already there.
+4. **The pages**, sign-in and desktop, have the same landscape, so that the step from one to the next is
+   not seen.
+
+Orbital takes the screen from `fbbootlogd` only when it has drawn its first window. Before that change a
+black screen showed for a moment ([the change](/docs/fixes/orbital/screen-when-drawn)).
+
+## The loop
+
+`websession` is a script, started by Orbital where Redox starts its own sign-in program. It is the only part
+of the desktop that runs as root, and it goes round until the machine is shut down:
+
+1. **Sign-in.** The sign-in page runs as `greeter`, an account with nothing of its own. Beside it the
+   bridge runs as root in a mode where it does two things: check a name and a password, and pass on an
+   order to restart or shut down. When somebody signs in, it says who and ends.
+2. **Desktop.** The page and a new bridge run as whoever signed in. What only root may do, the bridge asks
+   of `websession`, a line at a time. [One request, end to end](/docs/architecture/request) follows one.
+3. **Sign-out.** Every process of that person is ended, and the loop begins again.
+
+The web engine is therefore started twice, once for each page. That is most of the time between signing in
+and the desktop.
