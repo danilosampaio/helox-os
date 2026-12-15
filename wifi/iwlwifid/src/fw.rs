@@ -437,7 +437,7 @@ mod tests {
 
     fn real_firmware() -> Firmware {
         let path = std::env::var("IWLWIFI_UCODE").unwrap_or_else(|_| {
-            "/home/danilo/github/helox-os-packages/firmware/iwlwifi-cc-a0-77.ucode".into()
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../../firmware/iwlwifi-cc-a0-77.ucode").into()
         });
         let raw =
             std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e} (set IWLWIFI_UCODE)"));

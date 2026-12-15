@@ -151,3 +151,7 @@ How it was measured and what is behind each line: [docs/benchmark](docs/benchmar
 | [docs/history](docs/history/README.md) | The first trial of WebKit on Redox, with its measurements |
 
 For work on Helox with Claude Code there are skills in `.claude/skills/`: changing one of Redox's packages, building the image and trying it in the VM, reading YouTube's verdict on a browser, rebuilding Firefox.
+
+## Licence
+
+Helox's own code is under the MIT licence ([LICENSE](LICENSE)), as Redox's is. What it ships from others keeps its own: the Fluent icon theme for Linux is GPL-3.0 ([shell/static/icons/fluent-linux/COPYING](shell/static/icons/fluent-linux/COPYING)), Microsoft's Fluent icons and emoji are MIT ([shell/static/icons/README.md](shell/static/icons/README.md)), the wireless card's firmware is Intel's ([firmware/LICENCE.iwlwifi_firmware](firmware/LICENCE.iwlwifi_firmware)), and Redox, Firefox, WebKit and the COSMIC apps come under theirs. Helox is not made or endorsed by the Redox OS nonprofit.
