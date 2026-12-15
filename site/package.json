@@ -9,6 +9,7 @@
     "types:check": "next typegen && tsc --noEmit"
   },
   "dependencies": {
+    "@vercel/analytics": "^2.0.1",
     "cn": "^0.5.2",
     "fumadocs-core": "16.20.6",
     "fumadocs-mdx": "16.1.3",
