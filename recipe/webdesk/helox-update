@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# Moves an installed Helox to its newest release: what changed is downloaded from Helox's own package server
+# (the first line of /etc/pkg.d/10_helox) and installed with pkg, kernel and drivers included; a restart
+# then runs the new system.
+#
+#   helox-update check [--json]   whether there is a newer release, and which packages it changes
+#   helox-update apply            installs it (as root)
+#   helox-update channel [stable|testing]
+#                                 which releases this system takes: the ones made everyone's (stable), or
+#                                 also each new one before that, to try it on a real installation (as root)
+#
+# The server leads to the files of Helox's latest release on GitHub: helox-release.toml (which release it
+# is), x86_64-unknown-redox/repo.toml (every package and its hash) and the packages, signed with Helox's
+# key. A system started from the USB stick has nothing to update: it is the image as written.
+set -uo pipefail
+
+here_release=/etc/helox-release
+stable=https://helox-os.vercel.app/pkg
+testing=https://helox-os.vercel.app/pkg/testing
+packages=/etc/pkg/packages.toml
+work=/tmp/helox-update
+json=0
+[ "${2:-}" = --json ] && json=1
+
+fail() {
+    if [ "$json" = 1 ]; then
+        printf '{"error":%s}\n' "$(quote "$1")"
+    else
+        echo "helox-update: $1" >&2
+    fi
+    exit 1
+}
+
+# A text as a JSON string.
+quote() {
+    local text="$1"
+    text="${text//\\/\\\\}"
+    text="${text//\"/\\\"}"
+    printf '"%s"' "$text"
+}
+
+# The value of KEY = "..." in a file of that shape. (Helox has neither sed nor awk: bash does the reading.)
+value() {
+    local line
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^$1\ =\ \"(.*)\"$ ]]; then
+            printf '%s\n' "${BASH_REMATCH[1]}"
+            return
+        fi
+    done < "$2"
+}
+
+live() {
+    local name size
+    while IFS='=' read -r name size; do
+        [ "$name" = DISK_LIVE_SIZE ] && [ "$((16#${size:-0}))" != 0 ] && return 0
+    done < /scheme/sys/env
+    return 1
+}
+
+# The first line of /etc/pkg.d/10_helox that is not a comment.
+server() {
+    local line
+    while IFS= read -r line; do
+        line="${line//[[:space:]]/}"
+        [ -n "$line" ] && [ "${line:0:1}" != "#" ] && { printf '%s\n' "$line"; return; }
+    done < /etc/pkg.d/10_helox 2> /dev/null
+}
+
+# NAME HASH, one to a line, of a repository list ([packages], name = "hash").
+listed() {
+    local line inside=0
+    while IFS= read -r line; do
+        case "$line" in
+            "[packages]") inside=1 ;;
+            "["*) inside=0 ;;
+            *) [ "$inside" = 1 ] && [[ "$line" =~ ^\"?([^\"=\ ]+)\"?\ =\ \"([0-9a-f]+)\"$ ]] && printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" ;;
+        esac
+    done < "$1"
+}
+
+# NAME HASH of what is installed, from pkg's own state ([installed.NAME] ... blake3 = "...").
+installed() {
+    local line name=""
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^\[installed\.\"?([^\"]+)\"?\]$ ]]; then
+            name="${BASH_REMATCH[1]}"
+        elif [ "${line:0:1}" = "[" ]; then
+            name=""
+        elif [ -n "$name" ] && [[ "$line" =~ ^blake3\ =\ \"([0-9a-f]+)\"$ ]]; then
+            printf '%s %s\n' "$name" "${BASH_REMATCH[1]}"
+        fi
+    done < "$packages"
+}
+
+look() {
+    live && { [ "$json" = 1 ] && echo '{"live":true}' || echo "This system runs from the USB stick: install Helox to update it."; exit 0; }
+    local url
+    url="$(server)"
+    [ -n "$url" ] || fail "no Helox package server in /etc/pkg.d/10_helox"
+    mkdir -p "$work"
+    curl -fsSL --retry 2 -o "$work/release.toml" "$url/helox-release.toml" || fail "Helox's package server did not answer ($url)"
+    curl -fsSL --retry 2 -o "$work/repo.toml" "$url/x86_64-unknown-redox/repo.toml" || fail "the list of packages could not be read ($url)"
+    current="$(value version "$here_release")"
+    available="$(value version "$work/release.toml")"
+    built="$(value built "$work/release.toml")"
+    # What would change: every installed package whose hash on the server is another.
+    changed=()
+    declare -A offered
+    # Through files: Redox has no /dev/fd, which bash's <(...) needs.
+    listed "$work/repo.toml" > "$work/offered"
+    installed > "$work/installed"
+    while read -r name hash; do offered[$name]=$hash; done < "$work/offered"
+    while read -r name hash; do
+        [ -n "${offered[$name]:-}" ] && [ "${offered[$name]}" != "$hash" ] && changed+=("$name")
+    done < "$work/installed"
+}
+
+case "${1:-}" in
+    check)
+        look
+        if [ "$json" = 1 ]; then
+            names=""
+            for name in "${changed[@]}"; do names+="${names:+,}$(quote "$name")"; done
+            channel=stable
+            [ "$(server)" = "$testing" ] && channel=testing
+            printf '{"live":false,"channel":"%s","current":%s,"available":%s,"built":%s,"packages":[%s]}\n' \
+                "$channel" "$(quote "${current:-unknown}")" "$(quote "$available")" "$(quote "$built")" "$names"
+        elif [ ${#changed[@]} = 0 ]; then
+            echo "Helox ${current:-?} is up to date (the newest release is $available)."
+        else
+            echo "Helox $available is out ($built); this is ${current:-?}. Packages to update (${#changed[@]}):"
+            printf '  %s\n' "${changed[@]}"
+            echo "Run 'sudo helox-update apply', then restart."
+        fi
+        ;;
+    channel)
+        if [ -z "${2:-}" ]; then
+            case "$(server)" in "$testing") echo testing ;; "$stable") echo stable ;; *) echo "other: $(server)" ;; esac
+            exit 0
+        fi
+        [ "$(id -u)" = 0 ] || fail "changing the channel needs root: sudo helox-update channel $2"
+        case "$2" in
+            stable) url="$stable" ;;
+            testing) url="$testing" ;;
+            *) fail "a channel is stable or testing" ;;
+        esac
+        printf '%s\n' "$url" > /etc/pkg.d/10_helox
+        echo "This system now takes the $2 releases ($url)."
+        ;;
+    apply)
+        [ "$(id -u)" = 0 ] || fail "updating needs root: sudo helox-update apply"
+        look
+        if [ ${#changed[@]} = 0 ]; then
+            echo "Nothing to update: Helox ${current:-?} is the newest."
+            exit 0
+        fi
+        echo "Updating Helox ${current:-?} to $available: ${#changed[@]} packages."
+        # The packages Helox patches are held back from plain pkg (/etc/pkg/hold), so that Redox's server
+        # never puts its own over them; here they come from Helox's server, and are let through.
+        PKG_IGNORE_HOLD=1 pkg update --yes "${changed[@]}" || fail "pkg could not finish the update; nothing was marked as updated"
+        cp "$work/release.toml" "$here_release"
+        echo "Helox is now $available. Restart to run it."
+        ;;
+    *)
+        count=0
+        while IFS= read -r line; do
+            count=$((count + 1))
+            [ "$count" -ge 2 ] && [ "$count" -le 14 ] && { line="${line#\#}"; printf '%s\n' "${line# }"; }
+        done < "$0"
+        exit 2
+        ;;
+esac

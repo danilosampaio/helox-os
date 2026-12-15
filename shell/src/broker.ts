@@ -4,7 +4,7 @@ import type { Shortcut } from "./shortcuts";
 import { notify } from "./notices";
 
 /** What each kind of request asks the app to be allowed; a method not listed here is refused to every app. */
-const REQUIRED: Record<string, Permission | "any"> = {
+const REQUIRED: Record<string, Permission | Permission[] | "any"> = {
   "sys.info": "any",
   // Answered by the desktop itself, not by the system.
   "window.title": "any",
@@ -17,8 +17,8 @@ const REQUIRED: Record<string, Permission | "any"> = {
   "install.resize": "install",
   "install.delete": "install",
   "install.status": "install",
-  // What comes after an installation: the machine starts again, from the disk.
-  "session.reboot": "install",
+  // What comes after an installation (the machine starts again, from the disk) or an update.
+  "session.reboot": ["install", "settings"],
   "settings.get": "settings",
   "wifi.status": "settings",
   "wifi.scan": "settings",
@@ -26,6 +26,9 @@ const REQUIRED: Record<string, Permission | "any"> = {
   "wifi.forget": "settings",
   "settings.set": "settings",
   "session.password": "settings",
+  "update.check": "settings",
+  "update.start": "settings",
+  "update.status": "settings",
 };
 
 export type AppMessage = { webdesk?: number; id?: number; method?: string; params?: Record<string, unknown> };
@@ -59,7 +62,7 @@ export class Broker {
     const reply = (body: Reply) => say({ webdesk: 1, id: message.id, ...body });
 
     const required = REQUIRED[message.method];
-    const allowed = required === "any" || (required !== undefined && app.permissions.includes(required));
+    const allowed = required === "any" || (required !== undefined && [required].flat().some((permission) => app.permissions.includes(permission)));
     if (!allowed) return reply({ error: DENIED });
     const params = message.params ?? {};
 

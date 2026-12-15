@@ -129,6 +129,91 @@ function Password() {
   );
 }
 
+type Check = { live?: boolean; current?: string; available?: string; built?: string; packages?: string[]; error?: string };
+type Progress = { started: boolean; lines: string[]; ended: boolean | null };
+
+/** Helox's own updates (helox-update): whether a newer release is out, and installing it, as root. */
+function Updates() {
+  const [check, setCheck] = useState<Check | null>(null);
+  const [busy, setBusy] = useState<"checking" | "updating" | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const look = () => {
+    setBusy("checking");
+    setError(null);
+    call<Check>("update.check").then(
+      (found) => (setCheck(found), setBusy(null), found.error && setError(found.error)),
+      (failure) => (setError(errorText(failure)), setBusy(null)),
+    );
+  };
+  const start = () => {
+    setError(null);
+    call("update.start").then(
+      () => setBusy("updating"),
+      (failure) => setError(errorText(failure)),
+    );
+  };
+  // While it runs, what it says is read again every second.
+  useEffect(() => {
+    if (busy !== "updating") return;
+    const timer = setInterval(
+      () =>
+        void call<Progress>("update.status").then((told) => {
+          setProgress(told);
+          if (told.ended !== null) setBusy(null);
+        }),
+      1000,
+    );
+    return () => clearInterval(timer);
+  }, [busy]);
+
+  const count = check?.packages?.length ?? 0;
+  const ended = progress?.ended;
+  return (
+    <div className="grid gap-2">
+      {check?.live && <p className="text-muted-foreground">{t.settings.updateLive}</p>}
+      {check && !check.live && !check.error && (
+        <p>{count === 0 ? t.settings.updateNone(check.current ?? "?") : t.settings.updateFound(check.available ?? "?", count)}</p>
+      )}
+      {check && !check.live && count > 0 && ended == null && (
+        <p className="text-xs text-muted-foreground">
+          {t.settings.updateCurrent(check.current ?? "?")} {check.packages!.slice(0, 12).join(", ")}
+          {count > 12 ? ", …" : ""}
+        </p>
+      )}
+      {progress && progress.lines.length > 0 && (
+        <pre className="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-xs whitespace-pre-wrap">{progress.lines.join("\n")}</pre>
+      )}
+      {ended === true && <p className="text-primary">{t.settings.updateDone}</p>}
+      {ended === false && <p className="text-destructive">{t.settings.updateFailed}</p>}
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      <div className="flex items-center gap-2">
+        {ended === true ? (
+          <Button size="sm" onClick={() => void call("session.reboot").catch((failure) => setError(errorText(failure)))}>
+            {t.settings.updateRestart}
+          </Button>
+        ) : (
+          <>
+            <Button size="sm" variant={count > 0 ? "outline" : "default"} disabled={busy !== null} onClick={look}>
+              {busy === "checking" ? t.settings.updateChecking : t.settings.updateCheck}
+            </Button>
+            {check && !check.live && count > 0 && (
+              <Button size="sm" disabled={busy !== null} onClick={start}>
+                {busy === "updating" ? t.settings.updateRunning : t.settings.updateApply}
+              </Button>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function SettingsApp() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -161,6 +246,9 @@ function SettingsApp() {
       </Section>
       <Section title={t.settings.password}>
         <Password />
+      </Section>
+      <Section title={t.settings.updates}>
+        <Updates />
       </Section>
     </div>
   );

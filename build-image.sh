@@ -193,10 +193,27 @@ text = template.read_text()
 assert "# @prebuilt-dependencies@" in text and "@greeter-password@" in text
 # Nobody signs in as the sign-in screen's own account: its password is made up here and kept nowhere.
 text = text.replace("@greeter-password@", secrets.token_hex(16))
+# Which Helox this is: the release's tag (HELOX_VERSION, given by the release workflow), else "dev".
+import datetime, os, subprocess
+commit = subprocess.run(["git", "-C", str(ours.parent), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+text = text.replace("@helox-version@", os.environ.get("HELOX_VERSION") or "dev")
+text = text.replace("@helox-built@", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+text = text.replace("@helox-commit@", commit)
 output.write_text(text.replace("# @prebuilt-dependencies@", "\n".join(lines)))
 print(f"{len(needed)} prebuilt dependencies")
 PY
 printf '%s\n' 'PODMAN_BUILD?=1' 'REPO_BINARY?=1' 'CONFIG_NAME?=my-webdesk' > "$here/redox/.config"
+
+# The key every package of the image is signed with, which Helox's updates must be signed with too (pkg
+# keeps a server's key after its first answer and refuses packages signed by another). Without one the
+# cookbook makes a key of its own, fine for an image tried here; a release gives Helox's own, from the
+# workflow's secret, and its public half must be config/helox-pkg-key.pub.toml.
+if [ -n "${HELOX_PKG_KEY:-}" ]; then
+    mkdir -p "$here/redox/build"
+    printf '%s\n' "$HELOX_PKG_KEY" > "$here/redox/build/id_ed25519.toml"
+    cp "$here/config/helox-pkg-key.pub.toml" "$here/redox/build/id_ed25519.pub.toml"
+    chmod 600 "$here/redox/build/id_ed25519.toml"
+fi
 
 cd "$here/redox"
 # Without a terminal the cookbook's full-screen progress view fails: CI=1 makes it print plain lines instead.

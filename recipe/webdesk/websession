@@ -149,6 +149,7 @@ while true; do
     # the requests that have an answer get "ok" or "no" on its input; the output ending means the session
     # is over. Read this way because root is not told when a child of another user ends.
     installing=""
+    updating=""
     coproc SESSION { exec webdesk-as "$user" /usr/bin/websession-user; }
     while read -r -u "${SESSION[0]}" request what value rest; do
         answer=""
@@ -265,6 +266,19 @@ while true; do
                         installing=$!
                         answer=ok
                     fi
+                fi
+                ;;
+            # Updating Helox: whether there is a newer release goes to a file the bridge reads; the update
+            # runs on its own and writes what it does to another, one at a time.
+            update)
+                answer=no
+                if [ "$what" = check ] && [ -z "$value" ]; then
+                    helox-update check --json > /tmp/webdesk-update.json 2>> "$log" && answer=ok
+                elif [ "$what" = start ] && [ -z "$value" ] && ! { [ -n "$updating" ] && kill -0 "$updating" 2>/dev/null; }; then
+                    : > /tmp/webdesk-update.log
+                    { helox-update apply; echo "exit $?"; } >> /tmp/webdesk-update.log 2>&1 &
+                    updating=$!
+                    answer=ok
                 fi
                 ;;
         esac

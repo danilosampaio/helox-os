@@ -324,6 +324,34 @@ or boot menu) can start `\EFI\helox\bootx64.efi` directly. To remove Helox again
 and the `EFI/helox` folder of the EFI partition from the other system, and the "Helox" entry with
 `efibootmgr` (`sudo efibootmgr` lists the entries, `sudo efibootmgr -b NNNN -B` deletes one).
 
+### Updating an installed Helox
+
+An installed Helox updates itself from Helox's own releases: Settings, "Updates", "Check for updates"
+says which release is out and how many packages it changes, "Update" installs them, and "Restart" runs
+the new system. From a terminal: `helox-update check`, then `sudo helox-update apply`. A system started
+from the USB stick has nothing to update; it says so.
+
+What happens underneath: `/etc/pkg.d/10_helox` names Helox's package server,
+`https://helox-os.vercel.app/pkg`, which leads to the files of Helox's latest release on GitHub. Every
+release carries the packages its image was made of, signed with Helox's key (the release workflow keeps
+it as a secret; its public half is `config/helox-pkg-key.pub.toml`), with their list (`repo.toml`) and a
+note of which release it is (`helox-release.toml`). `helox-update` compares that list with what pkg has
+installed (`/etc/pkg/packages.toml`), installs what differs with `pkg update`, the kernel and the drivers
+included, and writes the new release into `/etc/helox-release`. The boot loader in the EFI partition is
+not updated this way.
+
+Two channels: an installed system takes the releases made everyone's (`stable`, the default), or every
+new one as soon as it is built (`testing`), to try it on a real installation before anyone else gets it:
+`sudo helox-update channel testing`, and `sudo helox-update channel stable` to go back. A new release is a
+pre-release until the workflow Promote (`.github/workflows/promote.yml`, run by hand with its tag) makes it
+the latest, which is when the stable channel and `make-stick.sh` get it.
+
+Plain `pkg` asks Helox's server first too, so `pkg update` moves the system the same way, and a program
+only Redox has (`pkg install nano`) still comes from Redox's server. The packages Helox patches stay held
+back from plain pkg (`/etc/pkg/hold`): if Helox's server did not answer, pkg would go on to Redox's own
+list, whose packages of those names lack Helox's changes. helox-update asks Helox's server first and lets
+them through only then.
+
 ## The wireless network
 
 Redox has no wireless networking. Helox has a first one, for one card: the Intel Wi-Fi 6 AX200.

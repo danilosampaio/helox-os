@@ -50,10 +50,25 @@ data = "br\n"
 path = "/etc/webdesk/language"
 data = "pt\n"
 
-# Accented letters at the command line: without this bash takes each byte of one for a command of its own
-# (ç vanished, õ became "(arg: 5)").
+# Which Helox this is (build-image.sh fills it in; a release's own is on its page), read by helox-update.
+[[files]]
+path = "/etc/helox-release"
+data = """
+version = "@helox-version@"
+built = "@helox-built@"
+commit = "@helox-commit@"
+"""
+
+# Helox's own packages, asked before Redox's server: pkg takes each package from the first server that has
+# it, and its list of packages from the first one, so `pkg update` (and helox-update) moves this system to
+# Helox's newest release; a program only Redox has (nano) still comes from Redox's server. The address
+# leads to the files of Helox's latest release on GitHub (site/next.config.mjs).
+[[files]]
+path = "/etc/pkg.d/10_helox"
+data = "https://helox-os.vercel.app/pkg\n"
+
 # What `pkg` leaves as it is: the packages above, which Redox's server has under the same names without our
-# changes. Everything else is installed and updated from Redox's server as on Redox.
+# changes. Everything else not in Helox's own packages comes from Redox's server as on Redox.
 [[files]]
 path = "/etc/pkg/hold"
 data = """
@@ -76,6 +91,8 @@ firefox-helox
 nspr
 """
 
+# Accented letters at the command line: without this bash takes each byte of one for a command of its own
+# (ç vanished, õ became "(arg: 5)").
 [[files]]
 path = "/etc/inputrc"
 data = """

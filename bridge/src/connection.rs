@@ -135,6 +135,8 @@ pub fn from_hex(hex: &str) -> Option<String> {
 const INSTALL_DISKS: &str = "/tmp/webdesk-install-disks.json";
 const INSTALL_LOG: &str = "/tmp/webdesk-install.log";
 const INSTALL_LOOK: &str = "/tmp/webdesk-install-look.json";
+const UPDATE_CHECK: &str = "/tmp/webdesk-update.json";
+const UPDATE_LOG: &str = "/tmp/webdesk-update.log";
 
 /// The machine's settings a desktop may read and ask to change, and where each is kept.
 const SETTINGS: [(&str, &str); 3] = [("keymap", "/etc/webdesk/keymap"), ("timezone", "/etc/webdesk/timezone"), ("language", "/etc/webdesk/language")];
@@ -536,6 +538,30 @@ fn handle(request: &Request, control: Option<&Mutex<Control>>) -> io::Result<Val
                 "ended": last_with("exit ").is_some(),
             }))
         }
+        // Updating Helox (helox-update) is root's too: whether there is a newer release, read from a file root
+        // writes; the update, started and then told of as an installation is, line by line.
+        "update.check" => {
+            if !root(control)?.ask("update check")? {
+                return Err(io::Error::other("Helox's package server could not be asked"));
+            }
+            serde_json::from_str(&std::fs::read_to_string(UPDATE_CHECK)?).map_err(io::Error::other)
+        }
+        "update.start" => {
+            if root(control)?.ask("update start")? {
+                Ok(Value::Null)
+            } else {
+                Err(bad("the update was refused (one is already under way?)"))
+            }
+        }
+        "update.status" => {
+            let said = std::fs::read_to_string(UPDATE_LOG).unwrap_or_default();
+            let lines: Vec<&str> = said.lines().collect();
+            Ok(json!({
+                "started": !lines.is_empty(),
+                "lines": lines.iter().rev().take(12).rev().collect::<Vec<_>>(),
+                "ended": lines.iter().rev().find_map(|line| line.strip_prefix("exit ")).map(|code| code.trim() == "0"),
+            }))
+        }
         // The wireless network: what the driver tells is read as it is; choosing a network is root's to do
         // (the passphrase is kept in a file of root's, and the driver takes orders from root only).
         "wifi.status" => system::wifi(),
@@ -644,6 +670,14 @@ mod tests {
     }
 
     #[test]
+    fn an_update_is_asked_of_root_and_told_from_its_log() {
+        let_through("update.check", json!({}));
+        let_through("update.start", json!({}));
+        let told = ask("update.status", json!({})).expect("the status is read, not asked");
+        assert!(told.get("started").is_some() && told.get("lines").is_some());
+    }
+
+    #[test]
     fn wireless_names_and_passphrases_have_their_lengths() {
         let_through("wifi.connect", json!({ "ssid": "HeloxNet", "passphrase": "12345678" }));
         let_through("wifi.connect", json!({ "ssid": "Open" }));
@@ -664,7 +698,7 @@ mod tests {
     #[test]
     fn the_sign_in_screen_answers_only_its_own_three() {
         let mut outcome = None;
-        for method in ["session.logout", "app.start", "settings.set", "install.start", "wifi.connect"] {
+        for method in ["session.logout", "app.start", "settings.set", "install.start", "wifi.connect", "update.start"] {
             let error = greet(&Request { id: 1, method: method.into(), params: json!({ "name": "files" }) }, &mut outcome).expect_err(method);
             assert_eq!(error.to_string(), "unknown method");
         }
