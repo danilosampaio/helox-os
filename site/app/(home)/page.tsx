@@ -1,19 +1,21 @@
 import { ArrowRight, Bug, Cpu, Download, Globe, HardDrive, Layers, Monitor, Wifi } from 'lucide-react';
-import Image from 'next/image';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { CopyCommand } from '@/components/landing/copy-command';
-import { Gallery, type Shot } from '@/components/landing/gallery';
+import { type Scene, Tour } from '@/components/landing/tour';
 import { gitConfig } from '@/lib/shared';
 
 const repo = `https://github.com/${gitConfig.user}/${gitConfig.repo}`;
 const stick = `curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/${gitConfig.user}/${gitConfig.repo}/main/make-stick.sh | bash`;
 
-const shots: Shot[] = [
-  { id: 'windows', label: 'Windows', src: '/shots/windows.webp', alt: 'COSMIC Files open over the Helox desktop', caption: 'COSMIC Files, Terminal and Text Editor run as native windows of Redox, in Helox colours.' },
-  { id: 'firefox', label: 'Firefox', src: '/shots/firefox.webp', alt: 'Firefox showing a Wikipedia page on Helox', caption: 'Firefox, built for Helox with sound, in a Wayland host of its own.' },
-  { id: 'alttab', label: 'Alt+Tab', src: '/shots/alttab.webp', alt: 'Windows shown as a stack of cyan holograms', caption: 'Alt+Tab: the open windows as a stack of holograms going into depth.' },
-  { id: 'signin', label: 'Sign-in', src: '/shots/signin.webp', alt: 'The sign-in screen: a name field over the landscape', caption: 'The sign-in screen, a web page like the rest of the desktop.' },
+const scenes: Scene[] = [
+  { id: 'desktop', label: 'Desktop', still: '/shots/desktop.webp', alt: 'The Helox desktop: a strip at the top, a clock and gauges at the right, a dock at the bottom, over a landscape at night', caption: 'The desktop: a strip with the open windows, the machine’s gauges, and a dock over a cloth of light. All of it is a web page.' },
+  { id: 'start', label: 'Starting', still: '/shots/start.webp', video: '/shots/start', alt: 'Helox starting: the moon comes out of an eclipse as the system loads, then the sign-in screen and the desktop', caption: 'From power-on: the moon comes out of an eclipse as the system loads, and becomes the moon of the sign-in screen and of the desktop.' },
+  { id: 'windows', label: 'Windows', still: '/shots/windows.webp', video: '/shots/windows', alt: 'Files found by typing its name and opened, then the System monitor, each moved to its place', caption: 'Alt+Space finds an app by its name. COSMIC Files, Terminal and Text Editor are native programs in Helox’s colours.' },
+  { id: 'firefox', label: 'Firefox', still: '/shots/firefox.webp', video: '/shots/firefox', alt: 'Firefox opening and scrolling a Wikipedia page', caption: 'Firefox, built for Helox, with sound, in a small Wayland host of its own. YouTube plays.' },
+  { id: 'packages', label: 'Packages', still: '/shots/packages.webp', video: '/shots/packages', alt: 'A terminal where pkg installs htop, which then runs', caption: 'pkg installs programs from Redox’s package server: here htop, installed and running.' },
+  { id: 'alttab', label: 'Alt+Tab', still: '/shots/alttab.webp', video: '/shots/alttab', alt: 'The open windows as a stack of cyan holograms, going round', caption: 'Alt+Tab: the open windows as a stack of holograms going into depth.' },
+  { id: 'install', label: 'Installing', still: '/shots/install.webp', video: '/shots/install', alt: 'The installer making a Linux partition smaller and offering the space it freed', caption: 'The installer makes room beside Linux by shrinking a btrfs partition, files in place, and puts Helox there.' },
 ];
 
 const features: { icon: ReactNode; title: string; text: string }[] = [
@@ -62,9 +64,8 @@ export default function HomePage() {
           </div>
         </div>
         <div className="relative mx-auto max-w-6xl px-6 pb-20">
-          <div className="overflow-hidden rounded-xl border bg-black shadow-2xl shadow-helox/20">
-            <Image src="/shots/desktop.webp" alt="The Helox desktop" width={1920} height={1080} priority className="h-auto w-full" />
-          </div>
+          <Tour scenes={scenes} />
+          <p className="mt-3 text-center text-xs text-fd-muted-foreground">Recorded in a virtual machine, with the waits shortened.</p>
         </div>
       </section>
 
@@ -85,14 +86,6 @@ export default function HomePage() {
               </div>
             ))}
           </div>
-        </div>
-      </section>
-
-      {/* Gallery */}
-      <section className="border-b bg-fd-muted/20">
-        <div className="mx-auto max-w-6xl px-6 py-20">
-          <h2 className="mb-8 text-center text-3xl font-semibold tracking-tight">See it running</h2>
-          <Gallery shots={shots} />
         </div>
       </section>
 
@@ -118,7 +111,7 @@ export default function HomePage() {
           <div className="grid grid-cols-3 gap-px overflow-hidden rounded-xl border bg-fd-border text-center">
             {[
               ['58', 'defects of Redox mended'],
-              ['29', 'improvements to Redox'],
+              ['30', 'improvements to Redox'],
               ['8', 'parts of Redox changed'],
             ].map(([figure, label]) => (
               <div key={label} className="flex flex-col gap-1 bg-fd-background px-4 py-8">
