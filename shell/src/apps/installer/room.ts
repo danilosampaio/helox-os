@@ -1,10 +1,11 @@
 /** Making room on a disk for Helox: the sums, apart from the page that shows them. */
 
-export type Partition = { number: number; name: string; first: number; sectors: number; bytes: number; efi: boolean; holds: string };
+export type Partition = { number: number; name: string; first: number; sectors: number; bytes: number; efi: boolean; holds: string; /** Its shrinking stopped halfway, as in a power cut. */ interrupted?: boolean };
 export type Free = { first: number; sectors: number; bytes: number; enough: boolean };
 export type DiskInfo = { path: string; bytes?: number; partitions?: Partition[]; free?: Free[]; least?: number; unusable?: string };
 /** What the installer found on looking into another system's partition. */
-export type Look = { bytes?: number; least?: number; in_use?: number; refused?: string; why?: string };
+/** `moves`: room is made by moving files (ext4), not only by giving up the unused end (btrfs). */
+export type Look = { bytes?: number; least?: number; in_use?: number; moves?: boolean; refused?: string; why?: string };
 
 export const SECTOR = 512;
 export const GB = 1024 * 1024 * 1024;
@@ -21,6 +22,11 @@ export function mostToFree(partition: Partition, look: Look): number {
 export function toOffer(partition: Partition, look: Look, least = 3 * GB): number {
   const most = mostToFree(partition, look);
   return Math.min(most, Math.max(Math.ceil(least / GB), Math.min(Math.floor(most / 2), 64)));
+}
+
+/** What was typed, kept between nothing and the most: what the picture of the disk can show. */
+export function within(gigabytes: number, most: number): number {
+  return Number.isFinite(gigabytes) ? Math.min(Math.max(gigabytes, 0), most) : 0;
 }
 
 /** How many sectors a partition keeps when so many gigabytes are taken from its end, which then is on a megabyte. */

@@ -124,7 +124,7 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
   at and an app opened from the dock, neither came.
 - Installing was done on one real machine only (a Beelink SER9, beside Fedora on an NVMe disk; see
   "Install Helox beside another system"). Other firmware may keep boot entries differently. Not done: a
-  machine that starts by BIOS, and making another system's ext4 or NTFS partition smaller (btrfs: done).
+  machine that starts by BIOS, and making another system's NTFS partition smaller (btrfs and ext4 are, tried in a VM only).
 - The screen's resolution cannot be chosen: it is the one the boot loader takes from the screen itself.
 - Time zone, language and (for the pages) keyboard layout set in Settings hold from the next sign-in.
 - A window closed with unsaved text in the editor closes without asking.

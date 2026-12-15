@@ -6,7 +6,7 @@ import { Button } from "../../components/ui/button";
 import { errorText, language, t } from "../../messages";
 import { Gauge, sizeText } from "../../meters";
 import { call } from "../client";
-import { ALIGN, GB, SECTOR, type DiskInfo, type Free, type Look, type Partition, mostToFree, pieces, sectorsLeft, toOffer } from "./room";
+import { ALIGN, GB, SECTOR, type DiskInfo, type Free, type Look, type Partition, mostToFree, pieces, sectorsLeft, toOffer, within } from "./room";
 
 type Disks = { live: boolean; disks: DiskInfo[] };
 /** Where Helox is to go: a stretch of free space, of which so many sectors are taken, or a partition that is there. */
@@ -50,8 +50,10 @@ function Installer() {
   const [toFree, setToFree] = useState(0);
   const [word, setWord] = useState("");
   // A change of the partitions under way: what there is to take back once it is made, if it is that kind.
-  const [changing, setChanging] = useState<{ undo: Undo | null; around: number } | null>(null);
+  const [changing, setChanging] = useState<{ undo: Undo | null; around: number; said?: string } | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null);
+  // What there is to say once a change that leaves nothing to take back is made.
+  const [said, setSaid] = useState<string | null>(null);
 
   const look = useCallback(() => {
     setError(null);
@@ -80,6 +82,7 @@ function Installer() {
       const found = await look();
       if (!now.done) return setError(`${t.install.roomFailed} ${now.error ?? ""}`);
       setUndo(changing.undo);
+      setSaid(changing.said ?? null);
       const disk = found?.disks.find((one) => one.free?.some((free) => free.enough && changing.around >= free.first && changing.around < free.first + free.sectors));
       const free = disk?.free?.find((one) => one.enough && changing.around >= one.first && changing.around < one.first + one.sectors);
       if (disk && free) choose({ disk, free });
@@ -107,6 +110,7 @@ function Installer() {
     setSure(false);
     setWord("");
     setError(null);
+    setSaid(null);
     setRoom({ disk, partition, deed, look: null });
     if (deed === "delete") return;
     call<Look>("install.look", { disk: disk.path, partition: partition.number }).then(
@@ -121,17 +125,20 @@ function Installer() {
     );
   };
 
-  const change = (method: "install.resize" | "install.delete", params: object, after: { undo: Undo | null; around: number }) => {
+  const change = (method: "install.resize" | "install.delete" | "install.repair", params: object, after: { undo: Undo | null; around: number; said?: string }) => {
     // What was chosen was chosen on a disk that is about to be another.
     setPlace(null);
     setRoom(null);
     setUndo(null);
+    setSaid(null);
     setError(null);
     call(method, params).then(
       () => setChanging(after),
       (failure) => setError(errorText(failure)),
     );
   };
+
+  const putBack = (disk: DiskInfo, partition: Partition, said: string) => change("install.repair", { disk: disk.path, partition: partition.number }, { undo: null, around: -1, said });
 
   const free = () => {
     if (!room) return;
@@ -226,24 +233,29 @@ function Installer() {
                       <li key={row.first} className={`flex items-center gap-1.5 px-2 py-1.5 ${mine ? "bg-primary/15" : ""}`}>
                         <span className="w-16 flex-none text-right tabular-nums">{sizeText(free ? free.bytes : partition!.bytes)}</span>
                         <span className="min-w-0 flex-1 truncate pl-1.5">
-                          {free ? <strong className="font-medium text-primary">{t.install.free}</strong> : <>{partition!.name || t.install.unnamed} <span className="text-muted-foreground">· {partition!.efi ? t.install.efi : (t.install.holds[partition!.holds] ?? partition!.holds)}</span></>}
+                          {free ? <strong className="font-medium text-primary">{t.install.free}</strong> : <>{partition!.name || t.install.unnamed} <span className={partition!.interrupted ? "text-destructive" : "text-muted-foreground"}>· {partition!.interrupted ? t.install.interrupted : partition!.efi ? t.install.efi : (t.install.holds[partition!.holds] ?? partition!.holds)}</span></>}
                         </span>
                         {free && (
                           <Button size="sm" variant={mine ? "default" : "outline"} disabled={!big} title={big ? undefined : t.install.tooSmall} onClick={() => choose({ disk, free })}>
                             {t.install.here}
                           </Button>
                         )}
-                        {partition && ["btrfs", "ext", "NTFS"].includes(partition.holds) && (
-                          <Button size="sm" variant="ghost" disabled={partition.holds !== "btrfs" || !!changing} title={partition.holds === "btrfs" ? undefined : partition.holds === "NTFS" ? t.install.shrinkInWindows : t.install.shrinkNotYet} onClick={() => makeRoom(disk, partition, "shrink")}>
+                        {partition?.interrupted && (
+                          <Button size="sm" disabled={!!changing} title={t.install.refused.interrupted} onClick={() => putBack(disk, partition, t.install.isBack)}>
+                            {t.install.putBack}
+                          </Button>
+                        )}
+                        {partition && !partition.interrupted && ["btrfs", "ext", "NTFS"].includes(partition.holds) && (
+                          <Button size="sm" variant="ghost" disabled={partition.holds === "NTFS" || !!changing} title={partition.holds === "NTFS" ? t.install.shrinkInWindows : undefined} onClick={() => makeRoom(disk, partition, "shrink")}>
                             {t.install.shrink}
                           </Button>
                         )}
-                        {partition && !partition.efi && (
+                        {partition && !partition.efi && !partition.interrupted && (
                           <Button size="sm" variant="ghost" disabled={!!changing} onClick={() => makeRoom(disk, partition, "delete")}>
                             {t.install.delete}
                           </Button>
                         )}
-                        {partition && !partition.efi && (
+                        {partition && !partition.efi && !partition.interrupted && (
                           <Button size="sm" variant="ghost" disabled={!big || !!changing} title={big ? undefined : t.install.tooSmall} onClick={() => choose({ disk, partition })}>
                             {t.install.over}
                           </Button>
@@ -257,6 +269,7 @@ function Installer() {
         ))}
 
       {changing && <p role="status" className="border border-primary/40 p-3">{t.install.changing}</p>}
+      {said && !changing && <p role="status" className="border border-primary/40 p-3">{said}</p>}
       {undo && !changing && (
         <p role="status" className="flex items-center gap-3 border border-primary/40 p-3">
           <span className="flex-1">{t.install.freed(sizeText(undo.freed))}</span>
@@ -270,7 +283,13 @@ function Installer() {
         <section aria-label={room.deed === "shrink" ? t.install.shrink : t.install.delete} className="grid gap-3 border border-primary/50 p-3">
           {room.deed === "shrink" && !room.look && <p className="text-muted-foreground">{t.install.looking}</p>}
           {room.look?.refused && <p>{t.install.refused[room.look.refused] ?? t.install.refused.damaged}</p>}
-          {room.look && !room.look.refused && mostToFree(room.partition, room.look) < Math.ceil((room.disk.least ?? 3 * GB) / GB) && <p>{t.install.tooFull(sizeText(Math.max(0, room.partition.bytes - (room.look.least ?? 0))))}</p>}
+          {room.look?.refused === "errors" && (
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={sure} onChange={(event) => setSure(event.target.checked)} />
+              {t.install.haveCopy}
+            </label>
+          )}
+          {room.look && !room.look.refused && mostToFree(room.partition, room.look) < Math.ceil((room.disk.least ?? 3 * GB) / GB) && <p>{(room.look.moves ? t.install.tooFullMoving : t.install.tooFull)(sizeText(Math.max(0, room.partition.bytes - (room.look.least ?? 0))))}</p>}
           {(room.deed === "delete" || (room.look && mostToFree(room.partition, room.look) >= Math.ceil((room.disk.least ?? 3 * GB) / GB))) && (
             <>
               {room.deed === "shrink" ? (
@@ -286,8 +305,16 @@ function Installer() {
                 </p>
               )}
               <Bar label={t.install.now} parts={pieces(room.disk, room.partition)} />
-              <Bar label={t.install.then} parts={pieces(room.disk, room.partition, room.deed === "delete" ? 0 : sectorsLeft(room.partition, Number.isFinite(toFree) ? toFree : 0))} />
-              {room.deed === "shrink" && <p className="text-muted-foreground">{t.install.shrinks}</p>}
+              <Bar label={t.install.then} parts={pieces(room.disk, room.partition, room.deed === "delete" ? 0 : sectorsLeft(room.partition, within(toFree, mostToFree(room.partition, room.look!))))} />
+              {room.deed === "shrink" &&
+                (room.look!.moves ? (
+                  <p className="flex items-start gap-2 border border-primary/40 p-3">
+                    <TriangleAlert aria-hidden className="mt-0.5 size-4 flex-none text-primary" />
+                    {t.install.shrinksMoving}
+                  </p>
+                ) : (
+                  <p className="text-muted-foreground">{t.install.shrinks}</p>
+                ))}
               {room.deed === "shrink" ? (
                 <label className="flex items-center gap-2">
                   <input type="checkbox" checked={sure} onChange={(event) => setSure(event.target.checked)} />
@@ -305,6 +332,11 @@ function Installer() {
             {(room.deed === "delete" || (room.look && !room.look.refused)) && (
               <Button variant={room.deed === "delete" ? "destructive" : "default"} disabled={room.deed === "delete" ? word.trim().toLowerCase() !== t.install.deleteWord : !(sure && Number.isInteger(toFree) && toFree >= Math.ceil((room.disk.least ?? 3 * GB) / GB) && toFree <= mostToFree(room.partition, room.look!))} onClick={free}>
                 {room.deed === "delete" ? t.install.delete : t.install.freeIt}
+              </Button>
+            )}
+            {(room.look?.refused === "errors" || room.look?.refused === "interrupted") && (
+              <Button disabled={room.look.refused === "errors" && !sure} onClick={() => putBack(room.disk, room.partition, room.look!.refused === "errors" ? t.install.repaired : t.install.isBack)}>
+                {room.look.refused === "errors" ? t.install.repair : t.install.putBack}
               </Button>
             )}
             <Button variant="ghost" onClick={() => setRoom(null)}>

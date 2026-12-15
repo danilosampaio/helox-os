@@ -16,6 +16,7 @@ const REQUIRED: Record<string, Permission | Permission[] | "any"> = {
   "install.look": "install",
   "install.resize": "install",
   "install.delete": "install",
+  "install.repair": "install",
   "install.status": "install",
   // What comes after an installation (the machine starts again, from the disk) or an update.
   "session.reboot": ["install", "settings"],

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ALIGN, GB, mostToFree, pieces, sectorsLeft, toOffer, type DiskInfo, type Partition } from "../src/apps/installer/room.ts";
+import { ALIGN, GB, mostToFree, pieces, sectorsLeft, toOffer, within, type DiskInfo, type Partition } from "../src/apps/installer/room.ts";
 
 // The disk of the PC this was made for, as it was before Helox.
 const efi: Partition = { number: 1, name: "EFI System Partition", first: 2048, sectors: 1228800, bytes: 1228800 * 512, efi: true, holds: "FAT" };
@@ -41,4 +41,13 @@ test("the picture of the disk before and after", () => {
   const more: DiskInfo = { ...disk, free: [{ first: fedora.first + fedora.sectors, sectors: 4096, bytes: 4096 * 512, enough: false }] };
   assert.deepEqual(pieces(more, fedora, left).map((piece) => piece.kind), ["efi", "chosen", "free"]);
   assert.deepEqual(pieces(more, fedora, 0).map((piece) => piece.kind), ["efi", "free"]);
+});
+
+test("a size typed outside what can be freed still gives a picture that can be", () => {
+  const most = mostToFree(fedora, { least: 100 * GB });
+  for (const typed of [-5, 0, 31, most, most + 1, 99999, NaN]) {
+    const after = pieces(disk, fedora, sectorsLeft(fedora, within(typed, most)));
+    assert.deepEqual(after.map((piece) => piece.kind).slice(0, 2), ["efi", "chosen"], `${typed}`);
+    assert.equal(after.reduce((sum, piece) => sum + piece.bytes, 0), efi.bytes + fedora.bytes, `${typed}`);
+  }
 });

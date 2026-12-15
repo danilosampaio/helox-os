@@ -64,6 +64,10 @@ pub enum Refusal {
     /// A system sleeps on this disk, its memory written to it: it would wake to another file system than
     /// the one it remembers.
     Asleep,
+    /// It says of itself that it has errors (ext4).
+    Errors,
+    /// Making it smaller was stopped in the middle (ext4): `repair` puts it back as it was.
+    Interrupted,
 }
 
 impl Refusal {
@@ -75,6 +79,8 @@ impl Refusal {
             Refusal::Damaged => "damaged",
             Refusal::SingleCopy => "single",
             Refusal::Asleep => "asleep",
+            Refusal::Errors => "errors",
+            Refusal::Interrupted => "interrupted",
         }
     }
 }
@@ -88,6 +94,8 @@ impl std::fmt::Display for Refusal {
             Refusal::Damaged => "the file system does not agree with itself",
             Refusal::SingleCopy => "the file system keeps a single copy of its own records",
             Refusal::Asleep => "a system on this disk was put to sleep (hibernated): start it and shut it down, then try again",
+            Refusal::Errors => "the file system has errors that have to be mended first",
+            Refusal::Interrupted => "making the file system smaller was interrupted: it has to be put back as it was first",
         })
     }
 }
@@ -122,7 +130,7 @@ pub struct Btrfs {
     pub last_piece_ends: u64,
 }
 
-fn crc32c(bytes: &[u8]) -> u32 {
+pub fn crc32c(bytes: &[u8]) -> u32 {
     const fn table() -> [u32; 256] {
         let mut table = [0; 256];
         let mut i = 0;

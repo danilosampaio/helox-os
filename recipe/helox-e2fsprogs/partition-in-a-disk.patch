@@ -1,0 +1,421 @@
+diff --color -ruN a/lib/ext2fs/getsize.c b/lib/ext2fs/getsize.c
+--- a/lib/ext2fs/getsize.c
++++ b/lib/ext2fs/getsize.c
+@@ -21,6 +21,7 @@
+ 
+ #include "config.h"
+ #include <stdio.h>
++#include <stdlib.h>
+ #if HAVE_UNISTD_H
+ #include <unistd.h>
+ #endif
+@@ -145,6 +146,18 @@
+ 	int	fd, rc = 0;
+ 	unsigned long long size64;
+ 	ext2_loff_t high, low;
++	/*
++	 * Helox: the file system is a partition inside FILE, at the io
++	 * channel's offset, and whoever starts the program says how long it
++	 * is.  Redox's disks are also opened by one at a time, and the
++	 * program has it open already.
++	 */
++	const char *told = getenv("E2FS_PARTITION_BYTES");
++
++	if (told) {
++		*retblocks = strtoull(told, 0, 10) / blocksize;
++		return 0;
++	}
+ 
+ 	fd = ext2fs_open_file(file, O_RDONLY, 0);
+ 	if (fd < 0)
+diff --color -ruN a/lib/ext2fs/unix_io.c b/lib/ext2fs/unix_io.c
+--- a/lib/ext2fs/unix_io.c
++++ b/lib/ext2fs/unix_io.c
+@@ -347,6 +347,17 @@
+ #define RAW_WRITE_NO_HANDLER	(1U << 0)
+ #define RAW_WRITE_NOLOCK	(1U << 1)
+ 
++/*
++ * Helox: asked before every write, where it is and what (resize/saved.c).
++ */
++errcode_t (*unix_io_before_write)(int dev, ext2_loff_t base,
++		unsigned long long at, size_t length, const void **buf);
++
++int ext2fs_unix_io_dev(io_channel channel)
++{
++	return ((struct unix_private_data *) channel->private_data)->dev;
++}
++
+ static errcode_t raw_write_blk(io_channel channel,
+ 			       struct unix_private_data *data,
+ 			       unsigned long long block,
+@@ -375,6 +386,14 @@
+ 
+ 	location = ((ext2_loff_t) block * channel->block_size) + data->offset;
+ 
++	if (unix_io_before_write) {
++		retval = unix_io_before_write(data->dev, data->offset,
++				location - data->offset, size, &bufv);
++		if (retval)
++			return retval;
++		buf = bufv;
++	}
++
+ 	if (data->flags & IO_FLAG_FORCE_BOUNCE)
+ 		goto bounce_write;
+ 
+@@ -1419,6 +1438,13 @@
+ 	data = (struct unix_private_data *) channel->private_data;
+ 	EXT2_CHECK_MAGIC(data, EXT2_ET_MAGIC_UNIX_IO_CHANNEL);
+ 
++#ifdef __redox__
++	/* Redox's disks take whole sectors only: the caller writes its block. */
++	return EXT2_ET_UNIMPLEMENTED;
++#endif
++	if (unix_io_before_write)
++		return EXT2_ET_UNIMPLEMENTED;
++
+ 	if (channel->align != 0) {
+ #ifdef ALIGN_DEBUG
+ 		printf("unix_write_byte: O_DIRECT fallback\n");
+@@ -1542,7 +1568,7 @@
+ 	data = (struct unix_private_data *) channel->private_data;
+ 	EXT2_CHECK_MAGIC(data, EXT2_ET_MAGIC_UNIX_IO_CHANNEL);
+ 
+-	if (channel->flags & CHANNEL_FLAGS_NODISCARD)
++	if ((channel->flags & CHANNEL_FLAGS_NODISCARD) || unix_io_before_write)
+ 		goto unimplemented;
+ 
+ 	if (channel->flags & CHANNEL_FLAGS_BLOCK_DEVICE) {
+@@ -1622,6 +1648,9 @@
+ 	data = (struct unix_private_data *) channel->private_data;
+ 	EXT2_CHECK_MAGIC(data, EXT2_ET_MAGIC_UNIX_IO_CHANNEL);
+ 
++	if (unix_io_before_write)
++		return EXT2_ET_UNIMPLEMENTED;
++
+ 	if (!(channel->flags & CHANNEL_FLAGS_BLOCK_DEVICE)) {
+ 		/* Regular file, try to use truncate/punch/zero. */
+ 		struct stat statbuf;
+diff --color -ruN a/resize/main.c b/resize/main.c
+--- a/resize/main.c
++++ b/resize/main.c
+@@ -244,6 +244,9 @@
+ 	return retval;
+ }
+ 
++extern int ext2fs_unix_io_dev(io_channel channel);
++#include "saved.c"
++
+ int main (int argc, char ** argv)
+ {
+ 	errcode_t	retval;
+@@ -392,7 +395,12 @@
+ 		}
+ 	}
+ 
+-	if (!S_ISREG(st_buf.st_mode )) {
++	/*
++	 * Helox: a partition inside the file or disk named (see
++	 * ext2fs_get_device_size2): it is not the file system's to make
++	 * longer or cut, and is let go to be opened again.
++	 */
++	if (!S_ISREG(st_buf.st_mode ) || getenv("E2FS_PARTITION_BYTES")) {
+ 		close(fd);
+ 		fd = -1;
+ 	}
+@@ -668,9 +676,16 @@
+ 				 "%s to %llu (%dk) blocks.\n"),
+ 			       device_name, (unsigned long long) new_size,
+ 			       blocksize / 1024);
+-		retval = resize_fs(fs, &new_size, flags,
++		retval = 0;
++		if (getenv("E2FS_SAVE"))
++			retval = saved_begin(fs, device_name, io_options,
++					     new_size, max_size);
++		if (!retval)
++			retval = resize_fs(fs, &new_size, flags,
+ 				   ((flags & RESIZE_PERCENT_COMPLETE) ?
+ 				    resize_progress_func : 0));
++		if (!retval)
++			retval = saved_error;
+ 	}
+ 	free(mtpt);
+ 	if (retval) {
+diff --color -ruN a/resize/saved.c b/resize/saved.c
+--- a/resize/saved.c
++++ b/resize/saved.c
+@@ -0,0 +1,273 @@
++/*
++ * saved.c --- Helox: what a shrinking overwrites, kept until it is over.
++ *
++ * resize2fs moves files, inodes and directories in place: stopped in the
++ * middle (the power goes), it leaves what e2fsck cannot always put together
++ * again.  When E2FS_SAVE is set, every block that was in use when it began is
++ * copied before it is first written over, and is on the disk before that: into
++ * blocks that were free and lie beyond the new end, where a shrinking never
++ * writes.  The superblock's magic number is masked meanwhile, so that no
++ * system takes the file system for a sound one, or tries to mend it.
++ * helox-install takes the mask away when all went well, or puts the blocks
++ * back (installer/src/saved.rs, which reads what is written here).
++ *
++ * Numbers are as this machine has them: least significant byte first.
++ */
++#include <fcntl.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++#define HEADER_MAGIC	"HELOX-EXT4-SAVED"
++#define RECORD_MAGIC	"HXRECORD"
++#define HEADER_BYTES	65536
++#define REGION_BYTES	131072	/* the header, and a page for helox-install */
++#define PLACE_STEP	(16ULL << 20)
++#define PLACES		256
++#define CHUNK		64
++#define MASK_AT		(SUPERBLOCK_OFFSET + 56)
++#define SHORTEST	65
++
++struct saved_extent { __u64 start, length; };
++struct saved_header {
++	char	magic[16];
++	__u32	version, block_size;
++	__u8	uuid[16];
++	__u64	old_blocks, new_blocks, nonce;
++	__u32	extents, pad;
++	struct saved_extent extent[(HEADER_BYTES - 80) / 16];
++	__u32	pad2, crc;
++};
++struct saved_record {
++	char	magic[8];
++	__u64	nonce, seq;
++	__u32	count, data_crc;
++	__u64	block[CHUNK];
++	__u32	pad, crc;
++};
++
++extern errcode_t (*unix_io_before_write)(int dev, ext2_loff_t base,
++		unsigned long long at, size_t length, const void **buf);
++
++static struct saved_header *saved;
++static ext2fs_block_bitmap saved_need;	/* in use at first, not saved yet */
++static __u64 saved_next, saved_room, saved_seq;
++static errcode_t saved_error;
++
++static __u32 saved_crc(const void *p, size_t length)
++{
++	return ~ext2fs_crc32c_le(~0U, p, length);
++}
++
++static errcode_t saved_io(int dev, int write_it, void *buf, size_t length,
++			  ext2_loff_t at)
++{
++	char *p = buf;
++
++	while (length) {
++		ssize_t n = write_it ? pwrite(dev, p, length, at) :
++				       pread(dev, p, length, at);
++		if (n <= 0)
++			return n ? errno : EXT2_ET_SHORT_WRITE;
++		p += n, at += n, length -= n;
++	}
++	return 0;
++}
++
++/* The next blocks of the room for records, wherever its stretches are. */
++static errcode_t saved_append(int dev, ext2_loff_t base, char *buf,
++			      __u64 blocks)
++{
++	__u64 bs = saved->block_size;
++
++	if (saved_next + blocks > saved_room)
++		return ENOSPC;
++	while (blocks) {
++		__u64 skip = saved_next, n;
++		struct saved_extent *e = saved->extent;
++		errcode_t retval;
++
++		while (skip >= e->length)
++			skip -= e->length, e++;
++		n = e->length - skip;
++		if (n > blocks)
++			n = blocks;
++		retval = saved_io(dev, 1, buf, n * bs,
++				  base + (e->start + skip) * bs);
++		if (retval)
++			return retval;
++		saved_next += n, blocks -= n, buf += n * bs;
++	}
++	return 0;
++}
++
++/* Copies what is in use and not saved of the CHUNK blocks from FIRST on. */
++static errcode_t saved_chunk(int dev, ext2_loff_t base, __u64 first, int *any)
++{
++	static char *buf;
++	__u64 bs = saved->block_size, b, n = 0;
++	struct saved_record *record;
++	errcode_t retval;
++
++	if (!buf && !(buf = malloc((CHUNK + 1) * bs)))
++		return ENOMEM;
++	memset(buf, 0, bs);
++	record = (struct saved_record *) buf;
++	for (b = first; b < first + CHUNK && b < saved->old_blocks; b++) {
++		if (b < 1 && bs == 1024)
++			continue;	/* not the bitmap's to know */
++		if (!ext2fs_test_block_bitmap2(saved_need, b))
++			continue;
++		retval = saved_io(dev, 0, buf + (n + 1) * bs, bs, base + b * bs);
++		if (retval)
++			return retval;
++		record->block[n++] = b;
++	}
++	if (!n)
++		return 0;
++	memcpy(record->magic, RECORD_MAGIC, 8);
++	record->nonce = saved->nonce;
++	record->seq = saved_seq++;
++	record->count = n;
++	record->data_crc = saved_crc(buf + bs, n * bs);
++	record->crc = saved_crc(record, offsetof(struct saved_record, crc));
++	retval = saved_append(dev, base, buf, n + 1);
++	if (retval)
++		return retval;
++	for (b = 0; b < n; b++)
++		ext2fs_unmark_block_bitmap2(saved_need, record->block[b]);
++	*any = 1;
++	return 0;
++}
++
++static errcode_t saved_before_write(int dev, ext2_loff_t base,
++		unsigned long long at, size_t length, const void **buf)
++{
++	static char *copy;
++	static size_t copy_length;
++	__u64 bs = saved->block_size, b, last = (at + length - 1) / bs;
++	int any = 0;
++
++	if (saved_error)
++		return saved_error;
++	/* Nothing is written where the copies are, whatever the reason. */
++	if (last >= saved->new_blocks)
++		return saved_error = EIO;
++	for (b = at / bs / CHUNK * CHUNK; b <= last; b += CHUNK)
++		if ((saved_error = saved_chunk(dev, base, b, &any)))
++			return saved_error;
++	if (any && fsync(dev))
++		return saved_error = errno;
++	if (at <= MASK_AT && at + length >= MASK_AT + 2) {
++		if (copy_length < length) {
++			free(copy);
++			copy = malloc(copy_length = length);
++			if (!copy)
++				return saved_error = ENOMEM;
++		}
++		memcpy(copy, *buf, length);
++		memcpy(copy + (MASK_AT - at), "HX", 2);
++		*buf = copy;
++	}
++	return 0;
++}
++
++/* Finds room for the copies, writes the header, saves and masks the superblock. */
++static errcode_t saved_begin(ext2_filsys fs, const char *device,
++			     const char *io_options, __u64 new_blocks,
++			     __u64 partition_blocks)
++{
++	__u64 bs = fs->blocksize, region = REGION_BYTES / bs, place = 0, b, end;
++	ext2_loff_t base = 0;
++	char sector[1024], *blank;
++	errcode_t retval;
++	int dev, k, any = 0;
++
++	if (io_options && !strncmp(io_options, "offset=", 7))
++		base = strtoull(io_options + 7, 0, 10);
++	if (EXT2FS_CLUSTER_RATIO(fs) != 1 || bs > 65536)
++		return EXT2_ET_UNSUPP_FEATURE;
++	retval = ext2fs_read_bitmaps(fs);
++	if (!retval)
++		retval = ext2fs_copy_bitmap(fs->block_map, &saved_need);
++	if (retval)
++		return retval;
++	saved = calloc(1, sizeof(*saved));
++	blank = calloc(1, REGION_BYTES);
++	if (!saved || !blank)
++		return ENOMEM;
++	if (sizeof(*saved) != HEADER_BYTES)
++		return EINVAL;
++	memcpy(saved->magic, HEADER_MAGIC, 16);
++	saved->version = 1;
++	saved->block_size = bs;
++	memcpy(saved->uuid, fs->super->s_uuid, 16);
++	saved->old_blocks = end = ext2fs_blocks_count(fs->super);
++	saved->new_blocks = new_blocks;
++	saved->nonce = ((__u64) time(0) << 22) ^ ((__u64) getpid() << 1) ^ 1;
++
++	for (k = 1; k <= PLACES && !place; k++) {
++		__u64 whole = partition_blocks * bs / PLACE_STEP;
++
++		if (whole < (__u64) k)
++			break;
++		b = (whole - k) * PLACE_STEP / bs;
++		if (b < new_blocks || b + region > end)
++			continue;
++		if (ext2fs_test_block_bitmap_range2(saved_need, b, region))
++			place = b;
++	}
++	if (!place)
++		return ENOSPC;
++	for (b = new_blocks; b < end; ) {
++		blk64_t from, to;
++
++		if (ext2fs_find_first_zero_block_bitmap2(saved_need, b, end - 1, &from))
++			break;
++		if (ext2fs_find_first_set_block_bitmap2(saved_need, from, end - 1, &to))
++			to = end;
++		b = to;
++		if (from < place + region && to > place) {
++			/* Around the header: what is before it, then the rest again. */
++			if (from < place)
++				to = place;
++			else
++				from = place + region;
++			b = from < place ? place + region : to;
++		}
++		if (to >= from + SHORTEST &&
++		    saved->extents < sizeof(saved->extent) / 16) {
++			saved->extent[saved->extents].start = from;
++			saved->extent[saved->extents++].length = to - from;
++			saved_room += to - from;
++		}
++	}
++	saved->crc = saved_crc(saved, offsetof(struct saved_header, crc));
++
++	dev = fs->io ? ext2fs_unix_io_dev(fs->io) : -1;
++	if (dev < 0)
++		return EBADF;
++	memcpy(blank, saved, HEADER_BYTES);
++	retval = saved_io(dev, 1, blank, REGION_BYTES, base + place * bs);
++	free(blank);
++	if (retval)
++		return retval;
++	if (fsync(dev))
++		return errno;
++	retval = saved_chunk(dev, base, 0, &any);
++	if (retval)
++		return retval;
++	if (!any || fsync(dev))
++		return EIO;
++	retval = saved_io(dev, 0, sector, 1024, base + SUPERBLOCK_OFFSET);
++	if (retval)
++		return retval;
++	memcpy(sector + (MASK_AT - SUPERBLOCK_OFFSET), "HX", 2);
++	retval = saved_io(dev, 1, sector, 1024, base + SUPERBLOCK_OFFSET);
++	if (retval)
++		return retval;
++	if (fsync(dev))
++		return errno;
++	unix_io_before_write = saved_before_write;
++	return 0;
++}

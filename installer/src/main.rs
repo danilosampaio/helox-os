@@ -17,8 +17,9 @@
 //! asked the person already.
 //!
 //! `look` says, as JSON, how small another system's partition can be made; `resize` makes it smaller, or as
-//! large again as the free space after it allows, with the file system in it (btrfs.rs: the only kind it
-//! can); `delete` takes a partition out of the table. With these the free space for Helox can be made here.
+//! large again as the free space after it allows, with the file system in it: btrfs (btrfs.rs) or ext4 (ext.rs,
+//! with ext4's own tools). `repair` mends an ext4 that a power cut left in the middle of that. `delete` takes a
+//! partition out of the table. With these the free space for Helox can be made here.
 //!
 //! The boot entry comes last, when all the rest is on the disk, and a firmware that refuses it does not undo
 //! the rest: the line is then `no-entry` and why, instead of `entry` and its number (and `next`, when the
@@ -29,6 +30,8 @@
 mod blocks;
 mod btrfs;
 mod entry;
+mod ext;
+mod saved;
 mod table;
 
 use std::collections::BTreeMap;
@@ -45,6 +48,7 @@ use serde_json::{json, Value};
 
 use blocks::Blocks;
 use btrfs::{Btrfs, Refusal};
+use ext::Ext;
 use table::{Partition, Table};
 
 /// This program only knows disks of 512-byte sectors, as Redox's own installer does. A disk of another
@@ -64,8 +68,9 @@ fn main() {
         Some("resize") => resize(&args[1..]),
         Some("delete") => delete(&args[1..]),
         Some("install") => install(&args[1..]),
+        Some("repair") => repair(&args[1..]),
         Some("record") => record(&args[1..]),
-        _ => Err(anyhow!("usage: helox-install list | look --disk DISK --partition NUMBER | resize --disk DISK --partition NUMBER --sectors SECTORS | delete --disk DISK --partition NUMBER | record --disk DISK [--partition NUMBER] --to FOLDER | install --disk DISK (--free FIRST:SECTORS | --partition NUMBER) [--source FILE[@OFFSET]] [--loader FILE] [--variables FOLDER] [--dry-run]")),
+        _ => Err(anyhow!("usage: helox-install list | look --disk DISK --partition NUMBER | resize --disk DISK --partition NUMBER --sectors SECTORS | delete --disk DISK --partition NUMBER | repair --disk DISK --partition NUMBER | record --disk DISK [--partition NUMBER] --to FOLDER | install --disk DISK (--free FIRST:SECTORS | --partition NUMBER) [--source FILE[@OFFSET]] [--loader FILE] [--variables FOLDER] [--dry-run]")),
     };
     if let Err(error) = outcome {
         println!("error: {error:#}");
@@ -140,6 +145,7 @@ fn describe(path: &Path) -> Result<Value> {
             "bytes": sectors * SECTOR,
             "efi": partition.kind == table::EFI,
             "holds": holds(&mut device, partition.first * SECTOR, sectors * SECTOR),
+            "interrupted": sectors * SECTOR > 2048 && interrupted(&mut device, partition.first * SECTOR),
         }));
     }
     let free: Vec<Value> = stretches.into_iter().map(|(first, sectors)| json!({ "first": first, "sectors": sectors, "bytes": sectors * SECTOR, "enough": sectors >= LEAST })).collect();
@@ -159,6 +165,12 @@ fn free_stretches(table: &Table) -> Vec<(u64, u64)> {
     stretches
 }
 
+/// Whether the partition is an ext4 whose shrinking stopped halfway: no system opens it until it is put back.
+fn interrupted(device: &mut Blocks, start: u64) -> bool {
+    let mut mark = [0u8; 2];
+    device.seek(SeekFrom::Start(start + 1080)).is_ok() && device.read_exact(&mut mark).is_ok() && mark == saved::MASK
+}
+
 /// What a partition holds, told by the marks file systems leave at fixed places. A guess for the person to
 /// read, never a ground for writing anything.
 fn holds(device: &mut Blocks, start: u64, length: u64) -> &'static str {
@@ -168,7 +180,7 @@ fn holds(device: &mut Blocks, start: u64, length: u64) -> &'static str {
     };
     if at(0, b"RedoxFS\0") {
         "RedoxFS"
-    } else if at(1080, &[0x53, 0xEF]) {
+    } else if at(1080, &saved::MAGIC) || at(1080, &saved::MASK) {
         "ext"
     } else if at(0x10040, b"_BHRfS_M") {
         "btrfs"
@@ -212,23 +224,59 @@ fn asleep(device: &mut Blocks, table: &BTreeMap<u32, Partition>) -> bool {
     })
 }
 
-fn open_btrfs(disk: &Path, table: &BTreeMap<u32, Partition>, partition: &Partition) -> Result<Btrfs> {
-    let mut device = Blocks::open(disk, false)?;
+/// A file system whose size can be changed here, whichever it is.
+enum Filled {
+    Btrfs(Box<Btrfs>),
+    Ext(Ext),
+}
+
+impl Filled {
+    fn size(&self) -> u64 {
+        match self {
+            Filled::Btrfs(fs) => fs.size,
+            Filled::Ext(fs) => fs.size,
+        }
+    }
+
+    fn least(&self) -> u64 {
+        match self {
+            Filled::Btrfs(fs) => fs.least(),
+            Filled::Ext(fs) => fs.least(),
+        }
+    }
+
+    fn resize(&mut self, size: u64, partition: u64) -> Result<()> {
+        match self {
+            Filled::Btrfs(fs) => fs.resize(size, partition),
+            Filled::Ext(fs) => fs.resize(size, partition),
+        }
+    }
+}
+
+fn open_filled(disk: &Path, table: &BTreeMap<u32, Partition>, partition: &Partition) -> Result<Filled> {
     let (start, length) = (partition.first * SECTOR, partition.sectors() * SECTOR);
-    if holds(&mut device, start, length) != "btrfs" {
+    let mut device = Blocks::open(disk, false)?;
+    let kind = holds(&mut device, start, length);
+    if kind != "btrfs" && kind != "ext" {
         bail!(Refusal::Unknown);
     }
     if asleep(&mut device, table) {
         bail!(Refusal::Asleep);
     }
     drop(device);
-    Btrfs::open(Blocks::open(disk, cfg!(target_os = "redox") || fs::metadata(disk)?.is_file())?, start, length)
+    Ok(if kind == "ext" {
+        Filled::Ext(Ext::open(disk, start, length)?)
+    } else {
+        Filled::Btrfs(Box::new(Btrfs::open(Blocks::open(disk, cfg!(target_os = "redox") || fs::metadata(disk)?.is_file())?, start, length)?))
+    })
 }
 
 fn look(args: &[String]) -> Result<Value> {
     let (disk, table, _, partition) = named(args)?;
-    Ok(match open_btrfs(&disk, &table, &partition) {
-        Ok(fs) => json!({ "bytes": partition.sectors() * SECTOR, "least": fs.least(), "in_use": fs.in_use, "given_out": fs.given_out }),
+    Ok(match open_filled(&disk, &table, &partition) {
+        Ok(Filled::Btrfs(fs)) => json!({ "bytes": partition.sectors() * SECTOR, "least": fs.least(), "in_use": fs.in_use, "given_out": fs.given_out, "moves": false }),
+        // Its files are moved to make the room: it takes longer, and the power must not go meanwhile.
+        Ok(Filled::Ext(fs)) => json!({ "bytes": partition.sectors() * SECTOR, "least": fs.least(), "in_use": fs.in_use, "moves": true }),
         Err(error) => json!({ "refused": error.downcast_ref::<Refusal>().map_or("damaged", |refusal| refusal.code()), "why": format!("{error:#}") }),
     })
 }
@@ -241,7 +289,7 @@ fn change_table(disk: &Path, number: u32, partition: Option<&Partition>) -> Resu
 }
 
 /// Makes a partition and the file system in it smaller, or larger again. The file system is never larger
-/// than its partition, at any moment (see btrfs.rs for what a power cut finds).
+/// than its partition, at any moment (see btrfs.rs and ext.rs for what a power cut finds).
 fn resize(args: &[String]) -> Result<()> {
     let (disk, table, number, partition) = named(args)?;
     may_change(&disk)?;
@@ -255,29 +303,48 @@ fn resize(args: &[String]) -> Result<()> {
     ensure!(sectors <= now || (after <= next && after - 1 <= last_usable), "there is no room for that after the partition");
 
     println!("step look");
-    let mut fs = open_btrfs(&disk, &table, &partition)?;
+    let mut fs = open_filled(&disk, &table, &partition)?;
     let size = sectors * SECTOR / (1 << 20) * (1 << 20);
     ensure!(size >= fs.least(), "the file system in it cannot be made that small");
     let changed = Partition { last: after - 1, ..partition };
     if sectors < now {
         println!("step files");
         // A file system that was smaller than its partition already stays as it is, if it still fits.
-        fs.resize(size.min(fs.size), now * SECTOR)?;
+        fs.resize(size.min(fs.size()), now * SECTOR)?;
         drop(fs);
         println!("step partition");
         change_table(&disk, number, Some(&changed))?;
     } else {
+        if let Filled::Ext(ext) = &fs {
+            ext.can_go_back(sectors * SECTOR)?;
+        }
         println!("step partition");
         drop(fs);
         change_table(&disk, number, Some(&changed))?;
         println!("step files");
         let table = read_table(&disk)?.0;
-        open_btrfs(&disk, &table, &changed)?.resize(size, sectors * SECTOR)?;
+        open_filled(&disk, &table, &changed)?.resize(size, sectors * SECTOR)?;
     }
     // Looked at once more, from the beginning, as it is now.
     let (table, _) = read_table(&disk)?;
-    let fs = open_btrfs(&disk, &table, &table[&number])?;
-    ensure!(fs.size <= sectors * SECTOR, "the file system is larger than its partition");
+    let fs = open_filled(&disk, &table, &table[&number])?;
+    ensure!(fs.size() <= sectors * SECTOR, "the file system is larger than its partition");
+    println!("done");
+    Ok(())
+}
+
+/// Mends an ext4 file system that a power cut left in the middle of being made smaller.
+fn repair(args: &[String]) -> Result<()> {
+    let (disk, table, _, partition) = named(args)?;
+    may_change(&disk)?;
+    let (start, length) = (partition.first * SECTOR, partition.sectors() * SECTOR);
+    {
+        let mut device = Blocks::open(&disk, false)?;
+        ensure!(holds(&mut device, start, length) == "ext", "only an ext4 file system is mended here");
+        ensure!(!asleep(&mut device, &table), Refusal::Asleep);
+    }
+    println!("step repair");
+    ext::repair(&disk, start, length)?;
     println!("done");
     Ok(())
 }

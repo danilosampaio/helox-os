@@ -72,6 +72,13 @@ rm -rf "$recipes/helox-install"
 mkdir -p "$recipes/helox-install/source"
 cp "$here/recipe/helox-install/recipe.toml" "$recipes/helox-install/"
 cp -r "$here/installer/Cargo.toml" "$here/installer/Cargo.lock" "$here/installer/src" "$recipes/helox-install/source/"
+# ext4's own tools, which the installer makes room with (recipe/helox-e2fsprogs): built once, and again when
+# its two files change.
+mkdir -p "$recipes/helox-e2fsprogs"
+for file in recipe.toml partition-in-a-disk.patch; do
+    cmp -s "$here/recipe/helox-e2fsprogs/$file" "$recipes/helox-e2fsprogs/$file" \
+        || { cp "$here/recipe/helox-e2fsprogs/$file" "$recipes/helox-e2fsprogs/$file"; rm -rf "$recipes/helox-e2fsprogs/source" "$recipes/helox-e2fsprogs/target"; }
+done
 # Redox's own packages that we change: each folder of recipe/ with a `rev` file is one of them. It is built
 # from that revision (the one its prebuilt package came from) with every patch of the folder on top, in the
 # order of their names. When the revision or a patch changes, the fetched source and what was built from it
@@ -275,7 +282,8 @@ def dependencies(name):
     build, package = recipe.get("build") or {}, recipe.get("package") or {}
     return (build.get("dependencies") or []) + (build.get("dev-dependencies") or []) + (package.get("dependencies") or [])
 
-from_source = {name for name, rule in wanted.items() if rule == "binary" and name not in locked}
+# What is ours and comes from a source published as a file too (helox-e2fsprogs).
+from_source = {name for name, rule in wanted.items() if rule == "source" or (rule == "binary" and name not in locked)}
 seen, todo = set(), [(name, False) for name in wanted]
 while todo:
     name, host = todo.pop()

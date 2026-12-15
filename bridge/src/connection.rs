@@ -511,9 +511,13 @@ fn handle(request: &Request, control: Option<&Mutex<Control>>) -> io::Result<Val
             }
             serde_json::from_str(&std::fs::read_to_string(INSTALL_LOOK)?).map_err(io::Error::other)
         }
-        "install.resize" | "install.delete" => {
+        "install.resize" | "install.delete" | "install.repair" => {
             let (disk, number_) = (disk_named(params)?, number(params, "partition")?);
-            let deed = if request.method == "install.resize" { format!("resize {number_} {}", number(params, "sectors")?) } else { format!("delete {number_}") };
+            let deed = match request.method.as_str() {
+                "install.resize" => format!("resize {number_} {}", number(params, "sectors")?),
+                "install.repair" => format!("repair {number_}"),
+                _ => format!("delete {number_}"),
+            };
             if root(control)?.ask(&format!("install start {disk} {deed}"))? {
                 Ok(Value::Null)
             } else {
@@ -667,6 +671,8 @@ mod tests {
         refused("install.resize", json!({ "disk": "/dev/nvme0n1", "partition": 3, "sectors": 2097152 }));
         let_through("install.delete", json!({ "disk": "/scheme/disk.x/1", "partition": 3 }));
         refused("install.delete", json!({ "disk": "/scheme/disk.x/1", "partition": -3 }));
+        let_through("install.repair", json!({ "disk": "/scheme/disk.x/1", "partition": 3 }));
+        refused("install.repair", json!({ "disk": "/dev/sda", "partition": 3 }));
     }
 
     #[test]

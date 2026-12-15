@@ -266,9 +266,9 @@ What it needs:
   a second system without changing the first one's boot loader, and is not handled.
 - **Free space on the disk, 3 GB at least, that belongs to no partition**, or a partition that may be
   erased. Where there is none, the app makes it: **Make smaller** on another system's partition, when it
-  is btrfs (Fedora's), or **Delete** on one that is not wanted any more. ext4 and NTFS it cannot make
-  smaller yet: that has to be done from the other system (Windows: Disk Management) or with a tool such as
-  GParted. Have a copy of what matters before changing partitions, whoever does it.
+  is btrfs (Fedora's) or ext4 (Ubuntu's, Debian's), or **Delete** on one that is not wanted any more. NTFS it
+  cannot make smaller yet: that is done in Windows itself (Disk Management). Have a copy of what matters
+  before changing partitions, whoever does it.
 
 The steps:
 
@@ -276,10 +276,12 @@ The steps:
 2. The app lists each disk with its partitions, what each holds, and its free stretches. Choose **Install
    here** on a free stretch and say how many gigabytes Helox gets, or **Use this partition** on one that
    may be erased (it asks to be told so). USB disks are listed and not offered.
-   **Make smaller** first looks into the partition, without writing, and says how much it can give: what
-   comes after the last piece btrfs has given out, less 2 GB. Nothing is moved; empty space in the middle
-   does not count. It then shows the disk now and then, and asks how much to take. The change can be taken
-   back (**Undo**) as long as nothing is installed in the new space.
+   **Make smaller** first looks into the partition, without writing, and says how much it can give. In btrfs
+   that is what comes after the last piece it has given out, less 2 GB: nothing is moved, and empty space in
+   the middle does not count. In ext4 it is nearly all that is free, less 2 GB: the files at the end are
+   moved towards the beginning, which may take minutes. It then shows the disk now and then, and asks how
+   much to take. The change can be taken back (**Undo**) as long as nothing is installed in the new space
+   and, in ext4, the other system has not been used since.
 3. **Install**. A partition is made in the free space, the system is copied into it, and Helox's boot
    loader is put in the disk's EFI partition as `\EFI\helox\bootx64.efi`, beside the others. It takes
    under a minute on an SSD.
@@ -301,6 +303,22 @@ down properly, a hibernated system on the disk, several disks, a single copy of 
 anything not known or not in agreement with the rest: refused, with the reason. Checked by
 `installer/tests/room.rs` (btrfs's own tools, the power gone at every write) and `vmtest/btrfs-linux.sh`
 (the same, judged by Linux's kernel). Not done on a real machine yet.
+
+ext4 spreads its files over the whole partition, so there something has to move, and that is the work of
+ext4's own `resize2fs`, after its own `e2fsck` found nothing wrong (`recipe/helox-e2fsprogs`,
+`installer/src/ext.rs`). `resize2fs` by itself is not made to be stopped: in a trial with the power cut at 16
+places, two left thousands of files without their names. So it is changed here to keep what it writes over
+(`resize/saved.c` in the recipe's patch). Each block in use is copied, before the first write over it, to free
+space beyond the file system's new end, where `resize2fs` never writes; and while the move goes on the file
+system's mark is another one, so that no system takes it for sound, and starts from it or "repairs" it. After a
+power cut **the system in that partition does not start until it is put back**: start from the stick, open
+**Install Helox**, where the partition says that its change was interrupted, and press **Put it back as it
+was**. `installer/src/saved.rs` puts every block back, the mark last, and may itself be stopped and begun
+again. A file system with errors is refused, and **Repair** runs the same `e2fsck` Linux would. A file system
+with clusters (`bigalloc`) is refused. Checked by `installer/tests/ext.rs`, by `vmtest/ext4-linux.sh` (an ext4
+made and used by Linux's kernel, made smaller with the power cut at places all along the move and again while
+it is put back, then judged by Linux: each time every file as it was), and from the app in a VM. Not done on a
+real machine yet.
 
 What is written when there is free space already, and nothing else: the partition table (one entry added, when a partition is made), the
 new partition, one new file in the EFI partition, and in the firmware the entry, the boot order with it at

@@ -14,6 +14,7 @@ webdesk = "source"
 webdesk-bridge = "source"
 webdesk-wayland = "source"
 helox-install = "source"
+helox-e2fsprogs = "source"
 # The web browser: Redox's port of Firefox, built here so that it has sound (recipe/firefox-helox).
 firefox-helox = "source"
 # Redox's own, built here to carry our changes to them (the patches in recipe/base/, bootloader/, gtk3/, kernel/,
