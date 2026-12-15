@@ -1,0 +1,156 @@
+--- a/drivers/storage/ahcid/src/ahci/disk_ata.rs
++++ b/drivers/storage/ahcid/src/ahci/disk_ata.rs
+@@ -28,6 +28,8 @@
+     ctbas: [Dma<HbaCmdTable>; 32],
+     _fb: Dma<[u8; 256]>,
+     buf: Dma<[u8; 256 * 512]>,
++    /// Whether the disk took FLUSH CACHE EXT: one that refused it once is not asked again.
++    flushes: bool,
+ }
+ 
+ impl DiskATA {
+@@ -56,6 +58,7 @@
+             ctbas,
+             _fb: fb,
+             buf: buf,
++            flushes: true,
+         })
+     }
+ 
+@@ -182,4 +185,18 @@
+             }
+         }
+     }
++
++    /// Reads and writes are carried to their end before they return, so nothing is under way here: the
++    /// disk is told to write out its cache. A disk that refuses (an old one without the command) is
++    /// said so once in the log and not asked again; its writes last as they did before.
++    async fn flush(&mut self) -> Result<()> {
++        if !self.flushes {
++            return Ok(());
++        }
++        if let Err(error) = self.port.ata_flush(&mut self.clb, &mut self.ctbas) {
++            log::warn!("AHCI disk {}: FLUSH CACHE EXT refused ({error}); its cache is not written out on request", self.id);
++            self.flushes = false;
++        }
++        Ok(())
++    }
+ }
+--- a/drivers/storage/ahcid/src/ahci/hba.rs
++++ b/drivers/storage/ahcid/src/ahci/hba.rs
+@@ -15,6 +15,9 @@
+ const ATA_CMD_IDENTIFY: u8 = 0xEC;
+ const ATA_CMD_IDENTIFY_PACKET: u8 = 0xA1;
+ const ATA_CMD_PACKET: u8 = 0xA0;
++const ATA_CMD_FLUSH_CACHE_EXT: u8 = 0xEA;
++/// How long a disk may take to write out its cache: longer than a read or a write, for a large cache.
++const FLUSH_TIMEOUT: Duration = Duration::new(30, 0);
+ const ATA_DEV_BUSY: u8 = 0x80;
+ const ATA_DEV_DRQ: u8 = 0x08;
+ 
+@@ -319,6 +322,31 @@
+         })
+     }
+ 
++    /// Tells the disk to write out its volatile cache (FLUSH CACHE EXT, a command without data) and waits
++    /// until it has: what makes a file system's writes last through a power cut.
++    pub fn ata_flush(
++        &mut self,
++        clb: &mut Dma<[HbaCmdHeader; 32]>,
++        ctbas: &mut [Dma<HbaCmdTable>; 32],
++    ) -> Result<()> {
++        let slot = self
++            .ata_start(clb, ctbas, |cmdheader, cmdfis, _prdt_entries, _acmd| {
++                cmdheader.prdtl.write(0);
++                cmdfis.pm.write(1 << 7);
++                cmdfis.command.write(ATA_CMD_FLUSH_CACHE_EXT);
++                cmdfis.device.write(1 << 6);
++            })?
++            .ok_or(Error::new(EIO))?;
++        let timeout = Timeout::new(FLUSH_TIMEOUT);
++        while self.ata_running(slot) {
++            timeout.run().map_err(|()| {
++                log::error!("HBA flush timeout");
++                Error::new(EIO)
++            })?;
++        }
++        self.ata_stop(slot)
++    }
++
+     /// Send ATAPI packet
+     pub fn atapi_dma(
+         &mut self,
+--- a/drivers/storage/ahcid/src/ahci/mod.rs
++++ b/drivers/storage/ahcid/src/ahci/mod.rs
+@@ -40,6 +40,13 @@
+             Self::Atapi(a) => a.write(base, buffer).await,
+         }
+     }
++    async fn flush(&mut self) -> syscall::Result<()> {
++        match self {
++            Self::Ata(a) => a.flush().await,
++            // An optical drive is not written to.
++            Self::Atapi(_) => Ok(()),
++        }
++    }
+ }
+ 
+ pub fn disks(base: usize, name: &str) -> (&'static mut HbaMem, Vec<AnyDisk>) {
+--- a/drivers/storage/usbscsid/src/main.rs
++++ b/drivers/storage/usbscsid/src/main.rs
+@@ -108,6 +108,7 @@
+             UsbDisk {
+                 scsi: &mut scsi,
+                 protocol: &mut *protocol,
++                flushes: true,
+             },
+         )]),
+         &driver_block::FuturesExecutor,
+@@ -136,6 +137,9 @@
+ struct UsbDisk<'a> {
+     scsi: &'a mut Scsi,
+     protocol: &'a mut dyn Protocol,
++    /// Whether the disk took SYNCHRONIZE CACHE: many sticks have no cache to write out and refuse it, and
++    /// one that refused once is not asked again.
++    flushes: bool,
+ }
+ 
+ impl Disk for UsbDisk<'_> {
+@@ -166,4 +170,14 @@
+             }
+         }
+     }
++
++    async fn flush(&mut self) -> syscall::Result<()> {
++        if self.flushes {
++            if let Err(err) = self.scsi.synchronize_cache(self.protocol) {
++                eprintln!("usbscsid: {err}; its cache, if it has one, is not written out on request");
++                self.flushes = false;
++            }
++        }
++        Ok(())
++    }
+ }
+--- a/drivers/storage/usbscsid/src/scsi/mod.rs
++++ b/drivers/storage/usbscsid/src/scsi/mod.rs
+@@ -121,6 +121,20 @@
+         }
+         Err(ScsiError::Unsupported("the disk refused the command"))
+     }
++    /// Tells the disk to write out its volatile cache (SYNCHRONIZE CACHE (10), the whole disk, without
++    /// data), as a file system asks before and after it writes its header. A disk that has no such cache,
++    /// or does not know the command, answers with a failure.
++    pub fn synchronize_cache(&mut self, protocol: &mut dyn Protocol) -> Result<()> {
++        self.command_buffer = [0; 16];
++        self.command_buffer[0] = 0x35;
++        let status = protocol.send_command(&self.command_buffer[..10], DeviceReqData::NoData)?;
++        if status.kind == SendCommandStatusKind::Success {
++            return Ok(());
++        }
++        // The failure leaves sense data the next command would trip on: it is read and dropped.
++        self.get_ff_sense(protocol, SENSE_LEN)?;
++        Err(ScsiError::Unsupported("the disk refused SYNCHRONIZE CACHE"))
++    }
+     fn transfer_all(
+         &mut self,
+         protocol: &mut dyn Protocol,

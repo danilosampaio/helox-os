@@ -57,7 +57,9 @@ async fn flush(&mut self) -> syscall::Result<()> {
 RedoxFS then asks for a flush before it writes a header, so the blocks are on the medium first, and once
 more after it, so the header is there before anyone hears that the transaction lasts.
 
-AHCI and USB disks still do nothing on a flush.
+SATA and USB disks are told too since 2026-12-15
+([`zz-storage-flush-sata-usb.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/base/zz-storage-flush-sata-usb.patch)): the AHCI driver sends
+FLUSH CACHE EXT and the USB storage driver SYNCHRONIZE CACHE (10). A disk that refuses is not asked again.
 
 ## The test that stands guard
 

@@ -63,7 +63,9 @@ On Redox, the disk is reached through a ring of requests shared with the driver,
 
 The rest is in the drivers, in [`base/storage-flush.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/base/storage-flush.patch):
 `fsync` on a disk, on one of its partitions, or on a ring of requests reaches the driver, and the NVMe
-driver sends the Flush command. AHCI and USB disks still do nothing on a flush.
+driver sends the Flush command. SATA and USB disks are told too since 2026-12-15
+([`zz-storage-flush-sata-usb.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/base/zz-storage-flush-sata-usb.patch)): the AHCI driver sends
+FLUSH CACHE EXT and the USB storage driver SYNCHRONIZE CACHE (10). A disk that refuses is not asked again.
 
 <Sequence
   title="After the change"
