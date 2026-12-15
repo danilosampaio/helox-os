@@ -1,0 +1,78 @@
+---
+title: Using the desktop
+description: "The strip, the dock, the keys, the network, the sound, installing programs, and what to do when something goes wrong."
+---
+
+![The Helox desktop: the strip at the top, the clock and gauges at the right, the dock at the bottom](/shots/desktop.webp)
+
+The **strip** at the top holds the app list (the mark at the left), a tab for each open window, and at the
+right the meters, the clock, the camera and the session's menu, which shuts the machine down. The **dock** at
+the bottom holds the apps. A maximized window covers the dock: touch the bottom edge of the screen with the
+pointer and it comes up over the window.
+
+## Keys
+
+| Keys | What they do |
+|---|---|
+| Alt+Space | The app list: type part of a name, Enter opens it |
+| Alt+Tab | Go round the open windows |
+| Alt+F4 | Close the window in front |
+| Ctrl+Alt+T | Open a terminal |
+| Ctrl+Alt+L | Lock the screen; everything stays open behind it |
+| Print Screen or Ctrl+Alt+S | A picture of the screen, in the Pictures folder |
+| Ctrl+Alt+R | Start and end a recording of the screen, in the Videos folder |
+
+![Alt+Tab: the open windows as a stack of holograms](/shots/alttab.webp)
+
+## The apps
+
+Files, Terminal and Text editor are those of the COSMIC desktop; the browser is Firefox. Settings has the
+wireless network, the keyboard's layout, the language (Portuguese or English), the time zone, the password
+and [updates](/docs/updates). Language and time zone hold from the next sign-in.
+
+The right button on an icon of the dock chooses another icon for that app.
+
+## Network
+
+A cable is used as soon as it is plugged in. For Wi-Fi, press the network meter in the strip, or open Settings:
+both list the networks heard. Open networks and WPA2 with a passphrase work, at about 12 Mb/s. WPA3 and hidden
+networks do not yet.
+
+## Sound
+
+On a machine whose sound Helox can play, the strip has a volume button: a slider and a mute. A short note is
+played at the loudness you choose.
+
+## Installing programs
+
+In a terminal, with Redox's package manager:
+
+```bash
+pkg search nano
+sudo pkg install neverball
+```
+
+A program with a window of its own comes to the dock, behind a divider, and to the app list by itself.
+
+## A password
+
+The account `user` starts without one, and until you set it the locked screen opens with anything typed. Set
+it in Settings, under Password.
+
+## When something goes wrong
+
+Take a picture of the screen, or a recording, at the moment it happens: each gets a number, and the system's
+log gets a line with the same number. From a Linux with a copy of the repository, the record can then be read:
+
+- of a session started **from the stick**, with the stick plugged in: `./read-stick-logs.py`;
+- of an **installed** Helox, from its disk, which is only read:
+
+  ```bash
+  cargo build --release --manifest-path installer/Cargo.toml
+  sudo installer/target/release/helox-install record --disk /dev/nvme0n1 --to /tmp/helox-record
+  ```
+
+What is already known is in
+[known problems](https://github.com/danilosampaio/helox-os/blob/main/docs/known-problems/README.md). Two that
+surprise: what is copied in one program cannot be pasted into another yet, and the text editor closes a window
+with unsaved text without asking.

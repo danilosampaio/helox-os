@@ -1,0 +1,89 @@
+---
+title: Try it and install it
+description: "Write Helox to a USB stick, start a PC from it without touching its disks, and install it beside the system that is there."
+---
+
+Helox runs from a USB stick first. Starting a PC from the stick changes nothing on it: the whole system is
+read into memory and runs from there. Installing it is a separate step, and the system already on the
+machine stays as it was.
+
+## What the machine needs
+
+| | What it takes |
+|---|---|
+| Firmware | UEFI, with **Secure Boot off** |
+| Memory | About 4 GB or more |
+| Stick | 8 GB or more; **what is on it is lost** |
+| Network | Cable: a Realtek RTL8125, or one of the cards Redox drives. Wi-Fi: only the Intel AX200 |
+| Keyboard and mouse | USB, plugged straight into the machine: no Bluetooth, and nothing through a USB hub |
+
+Helox has been tried on one real machine so far, a Beelink SER9 (Ryzen AI 9 HX 370). What does not work yet
+is listed in
+[known problems](https://github.com/danilosampaio/helox-os/blob/main/docs/known-problems/README.md).
+
+## 1. Make the stick
+
+On Linux, with the stick plugged in:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/danilosampaio/helox-os/main/make-stick.sh | bash
+```
+
+It downloads the image and checks it, lists the USB disks the image fits on, writes **only after you type the
+disk's name**, and reads the stick back to compare.
+
+## 2. Start from it
+
+1. Restart the PC with the stick in, and press the key of the firmware's boot menu as it powers on: often F12,
+   F10, F8 or Esc.
+2. Choose the stick, listed by its maker's name or as "UEFI: USB".
+3. A picture of a moon over a mesh of light shows while the stick is read into memory: from half a minute to
+   a few minutes, by the stick's speed.
+4. At the sign-in screen, enter as `user`. There is no password: press Enter.
+
+Nothing you do in this session is kept, except a record of it on the stick itself (what the system said, and
+the screenshots and recordings you make), which is there to find out what went wrong.
+
+## 3. Install it
+
+<Sequence
+  title="From the stick to the disk"
+  lanes={['You', 'Install Helox', 'The disk']}
+  steps={[
+    { lane: 0, text: 'open Install Helox, in the dock', note: 'It is there only when the system runs from the stick.' },
+    { lane: 1, text: 'lists the disks, their partitions and the free space' },
+    { lane: 0, text: 'Make smaller, if there is no free space', note: 'Only another system’s btrfs partition, as Fedora has.' },
+    { lane: 2, text: 'the other system’s partition ends earlier', kind: 'fix', note: 'It can be undone until something is installed there.' },
+    { lane: 0, text: 'Install here, and how many GB' },
+    { lane: 2, text: 'a new partition, with the running system copied into it' },
+    { lane: 2, text: 'a boot loader of its own, beside the others' },
+    { lane: 1, text: 'adds “Helox” to the firmware’s boot list, at the end' },
+    { lane: 0, text: 'Restart now, and take the stick out' },
+  ]}
+/>
+
+**Before you change a partition, have a copy of what matters on the disk.** Helox needs 3 GB at least, as
+free space that belongs to no partition, or a partition that may be erased. The disk needs a GPT partition
+table and an EFI partition, which any system installed by UEFI has made.
+
+Making room is done by the installer only on **btrfs**. An ext4 or NTFS partition has to be made smaller from
+the other system (on Windows, Disk Management) or with a tool such as GParted. Making a btrfs partition
+smaller is tested with btrfs's own tools and by Linux in a virtual machine, and has not been done on a real
+machine yet.
+
+The first restart goes into Helox. At every one after it, **the system that was there starts as before**: to
+start Helox, open the firmware's boot menu and choose "Helox".
+
+### To remove it
+
+From the other system (Linux here): delete Helox's partition and the folder `EFI/helox` of the EFI partition,
+then the entry in the firmware's list.
+
+```bash
+sudo efibootmgr              # find the number of "Helox"
+sudo efibootmgr -b NNNN -B   # delete that one
+```
+
+## Next
+
+[Using the desktop](/docs/desktop), and [keeping it up to date](/docs/updates).
