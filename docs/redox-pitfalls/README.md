@@ -21,6 +21,13 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
 - **A thread waiting on a futex while the process forks; a thread's end that wakes nobody.** Tests:
   `vmtest/futex-after-fork.c`, `vmtest/thread-join-storm.c`. With more than one processor these were what
   made programs hang when they ended.
+- **`std::call_once` inside `std::call_once` could stop a C++ program for ever**
+  (`relibc/9f-call-once-lock.patch`): libstdc++ on Redox holds a lock of the whole program around
+  `pthread_once`. Test: `vmtest/callonce.cpp`. How it was found, for the next one like it: a loop that starts
+  the program over and over, and for each stop the list of what every thread waits in
+  (`/scheme/sys/syscall`). Seven stops with the same two threads on the same address are not a lost wake-up.
+  The value a thread waits on at a mutex is its holder's number (its thread descriptor plus one), and
+  `LD_DEBUG=load` tells which library an address is in.
 - **`poll` on sockets with a time-out** can still hang a program (Python did): see "Known problems".
 
 ### Network

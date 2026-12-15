@@ -1,0 +1,199 @@
+diff --git a/src/header/pthread/once.rs b/src/header/pthread/once.rs
+--- a/src/header/pthread/once.rs
++++ b/src/header/pthread/once.rs
+@@ -1,4 +1,9 @@
+-use crate::{header::pthread::pthread_once_t, platform::types::c_int};
++use crate::{
++    header::pthread::{RlctMutex, pthread_once_t},
++    ld_so::linker::Linker,
++    platform::types::{c_int, c_void},
++};
++use core::mem::transmute;
+ 
+ // PTHREAD_ONCE_INIT
+ 
+@@ -35,10 +40,59 @@
+ 
+     // TODO: Cancellation points
+ 
+-    once.call_once(|| init_routine());
++    once.call_once_or_wait(|| init_routine(), || unsafe { let_go_of_call_once() });
+ 
+     //crate::sync::once::call_once_generic(&once.inner, || init_routine());
+ 
+     0
+ }
++
++/// Lets go of the lock that C++'s `std::call_once` holds when it calls `pthread_once`, for a thread that is
++/// about to wait there.
++///
++/// libstdc++, where the compiler has no thread-local storage for it (as Redox's), hands the function to be
++/// called over in a global variable, `std::__once_functor`, guarded by a lock: `call_once` locks it, sets
++/// the variable and calls `pthread_once` with `__once_proxy`, which takes the function out, unlocks and
++/// calls it. When another thread is at it already, `__once_proxy` is not called, and who waits does so with
++/// the lock. If what that other thread runs uses `call_once` in its turn, it waits for the lock: neither
++/// goes on, ever. WebKit starts that way, and one window in twenty never came up.
++///
++/// So the waiting thread does what would have been done for it: it calls `__once_proxy`, with a function
++/// that does nothing in the place of its own. That one is not needed: it is for the thread that is at it.
++unsafe fn let_go_of_call_once() {
++    /// `std::function<void()>` as libstdc++ lays it out.
++    #[repr(C)]
++    struct Function {
++        functor: [usize; 2],
++        manager: Option<extern "C" fn(*mut c_void, *const c_void, c_int) -> bool>,
++        invoker: Option<extern "C" fn(*const c_void)>,
++    }
++    extern "C" fn nothing_to_manage(_: *mut c_void, _: *const c_void, _: c_int) -> bool {
++        false
++    }
++    extern "C" fn nothing_to_do(_: *const c_void) {}
++
++    let (Some(get_mutex), Some(functor), Some(proxy)) = (
++        Linker::find_anywhere("_ZSt16__get_once_mutexv"),
++        Linker::find_anywhere("_ZSt14__once_functor"),
++        Linker::find_anywhere("__once_proxy"),
++    ) else {
++        return; // no C++ in this program
++    };
++    let get_mutex: extern "C" fn() -> *const RlctMutex = unsafe { transmute(get_mutex) };
++    if !unsafe { &*get_mutex() }.is_mine() {
++        return; // called by something else than `std::call_once`
++    }
++    // What is there refers to this thread's own stack and has nothing to be freed.
++    unsafe {
++        functor.cast::<Function>().write(Function {
++            functor: [0; 2],
++            manager: Some(nothing_to_manage),
++            invoker: Some(nothing_to_do),
++        })
++    };
++    let proxy: extern "C" fn() = unsafe { transmute(proxy) };
++    proxy();
++}
++
+ pub(crate) type RlctOnce = crate::sync::Once<()>;
+diff --git a/src/ld_so/linker.rs b/src/ld_so/linker.rs
+--- a/src/ld_so/linker.rs
++++ b/src/ld_so/linker.rs
+@@ -541,6 +541,24 @@
+         })
+     }
+ 
++    /// The address of a symbol of any object there is, for one that no program can be asked to hand over:
++    /// first as the program itself finds it, and then in objects opened for themselves alone. `None` too
++    /// when somebody is busy loading objects and it was not found before that.
++    pub fn find_anywhere(name: &str) -> Option<*mut c_void> {
++        if let Some((symbol, _, _)) = GLOBAL_SCOPE.read().get_sym(name) {
++            return Some(symbol.as_ptr());
++        }
++        let tcb = unsafe { Tcb::current() }?;
++        if tcb.linker_ptr.is_null() {
++            return None;
++        }
++        let linker = unsafe { (*tcb.linker_ptr).try_lock() }?;
++        linker
++            .objects
++            .values()
++            .find_map(|obj| obj.get_sym(name).map(|(symbol, _)| symbol.as_ptr()))
++    }
++
+     pub fn dladdr(&self, addr: *const c_void, info: Option<&mut Dl_info_t>) -> bool {
+         let addr_val = addr as usize;
+ 
+diff --git a/src/sync/once.rs b/src/sync/once.rs
+--- a/src/sync/once.rs
++++ b/src/sync/once.rs
+@@ -41,6 +41,14 @@
+         }
+     }
+     pub fn call_once(&self, constructor: impl FnOnce() -> T) -> &T {
++        self.call_once_or_wait(constructor, || ())
++    }
++    /// `call_once`, with something to do before the wait, when another thread is already at it.
++    pub fn call_once_or_wait(
++        &self,
++        constructor: impl FnOnce() -> T,
++        before_waiting: impl FnOnce(),
++    ) -> &T {
+         match self.status.compare_exchange(
+             UNINITIALIZED,
+             INITIALIZING,
+@@ -66,33 +74,36 @@
+                     crate::sync::futex_wake(&self.status, i32::MAX);
+                 }
+             }
+-            Err(INITIALIZING | WAITING) => crate::sync::wait_until_generic(
+-                &self.status,
+-                // SAFETY: An Acquire load is necessary for the nonatomic store by the thread
+-                // running the constructor, to become visible.
+-                |status| match status.load(Ordering::Acquire) {
+-                    WAITING => AttemptStatus::Waiting,
+-                    INITIALIZED => AttemptStatus::Desired,
+-                    _ => AttemptStatus::Other,
+-                },
+-                // SAFETY: Double-Acquire is necessary here as well, because if the CAS fails and
+-                // it was INITIALIZED, the nonatomic write by the constructor thread, must be
+-                // visible.
+-                |status| match status
+-                    .compare_exchange_weak(
+-                        INITIALIZING,
+-                        WAITING,
+-                        Ordering::Acquire,
+-                        Ordering::Acquire,
+-                    )
+-                    .unwrap_or_else(|e| e)
+-                {
+-                    WAITING => AttemptStatus::Waiting,
+-                    INITIALIZED => AttemptStatus::Desired,
+-                    _ => AttemptStatus::Other,
+-                },
+-                WAITING,
+-            ),
++            Err(INITIALIZING | WAITING) => {
++                before_waiting();
++                crate::sync::wait_until_generic(
++                    &self.status,
++                    // SAFETY: An Acquire load is necessary for the nonatomic store by the thread
++                    // running the constructor, to become visible.
++                    |status| match status.load(Ordering::Acquire) {
++                        WAITING => AttemptStatus::Waiting,
++                        INITIALIZED => AttemptStatus::Desired,
++                        _ => AttemptStatus::Other,
++                    },
++                    // SAFETY: Double-Acquire is necessary here as well, because if the CAS fails and
++                    // it was INITIALIZED, the nonatomic write by the constructor thread, must be
++                    // visible.
++                    |status| match status
++                        .compare_exchange_weak(
++                            INITIALIZING,
++                            WAITING,
++                            Ordering::Acquire,
++                            Ordering::Acquire,
++                        )
++                        .unwrap_or_else(|e| e)
++                    {
++                        WAITING => AttemptStatus::Waiting,
++                        INITIALIZED => AttemptStatus::Desired,
++                        _ => AttemptStatus::Other,
++                    },
++                    WAITING,
++                )
++            }
+             Err(INITIALIZED) => (),
+ 
+             // TODO: Only for debug builds?
+diff --git a/src/sync/pthread_mutex.rs b/src/sync/pthread_mutex.rs
+--- a/src/sync/pthread_mutex.rs
++++ b/src/sync/pthread_mutex.rs
+@@ -60,6 +60,10 @@
+             },
+         })
+     }
++    /// Whether the thread that asks has it locked.
++    pub fn is_mine(&self) -> bool {
++        self.inner.load(Ordering::Relaxed) & INDEX_MASK == os_tid_invalid_after_fork()
++    }
+     pub fn prioceiling(&self) -> Result<c_int, Errno> {
+         todo_skip!(0, "pthread_getprioceiling: not implemented");
+         Ok(0)

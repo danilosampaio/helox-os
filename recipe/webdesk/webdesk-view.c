@@ -571,6 +571,9 @@ static void on_page_loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer 
    is the picture behind it, for ever. Whoever keeps this window (websession-window) starts this program
    again when it ends: so it ends, when the page has not loaded after a while.
 
+   What stopped it was a deadlock in C++'s std::call_once, mended since in the C library
+   (recipe/relibc/9f-call-once-lock.patch). This stays for whatever else may stop a page.
+
    How long a while. Looked at four times a second. A page that loads is there within a second of being read;
    one that stops does so after it was read, with this program and the engine's two processes all
    waiting, every thread of them, for something that does not come (seen so on a real machine, twice

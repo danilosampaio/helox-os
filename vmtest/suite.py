@@ -12,6 +12,8 @@ What it covers, and the change each check stands guard over (docs/redox-pitfalls
   forktest     a waiting thread is still woken after a fork (relibc's futexes after fork)
   jointest     a thread's end always wakes whoever joins it (relibc)
   timedwait    a timed wait on a condition variable ends on time (relibc's timed-wait defect)
+  call_once    C++'s std::call_once inside another, with threads waiting for the outer one (relibc's
+               pthread_once; without the change WebKit stopped for ever at one start in twenty)
   kept pages   whatever is done to a file, who maps or reads it gets what it holds now, with the pages of
                files used lately kept in memory (redoxfs); on the live system and, after `install`, on the
                NVMe disk, where every byte also goes through the driver's large transfers (nvmed)
@@ -35,6 +37,7 @@ ROOT = HERE.parent
 CC = ROOT / "redox/prefix/x86_64-unknown-redox/sysroot/bin/x86_64-unknown-redox-gcc"
 FSTOOL = ROOT / "redox/build/fstools/bin/redoxfs"
 PROGRAMS = ["fslocks", "portleak", "futex-after-fork", "thread-join-storm", "timedwait", "keptpages"]
+CXX_PROGRAMS = ["callonce"]
 NOISE = re.compile(r"^(redoxfs: in the last|.*removing handle|inputd|.*[gs]etsockopt)")
 
 results = []
@@ -84,6 +87,8 @@ class Serial:
 def build(into):
     for name in PROGRAMS:
         subprocess.run([str(CC), "-O1", "-w", "-o", str(into / name), str(HERE / f"{name}.c"), "-lpthread"], check=True)
+    for name in CXX_PROGRAMS:
+        subprocess.run([str(CC).replace("-gcc", "-g++"), "-O1", "-w", "-o", str(into / name), str(HERE / f"{name}.cpp"), "-lpthread"], check=True)
 
 
 def serve(folder):
@@ -131,8 +136,8 @@ def live(image, rig, port):
         return
     said("boot", True)
 
-    status, out = serial.run(f"mkdir -p /tmp/t && cd /tmp/t && for p in {' '.join(PROGRAMS)}; do curl -sS -f -o $p http://10.0.2.2:{port}/$p && chmod +x $p || echo MIS''SING $p; done; ls /tmp/t | wc -l", 120)
-    said("network", status == 0 and "MISSING" not in out and out.strip().endswith(str(len(PROGRAMS))), out)
+    status, out = serial.run(f"mkdir -p /tmp/t && cd /tmp/t && for p in {' '.join(PROGRAMS + CXX_PROGRAMS)}; do curl -sS -f -o $p http://10.0.2.2:{port}/$p && chmod +x $p || echo MIS''SING $p; done; ls /tmp/t | wc -l", 120)
+    said("network", status == 0 and "MISSING" not in out and out.strip().endswith(str(len(PROGRAMS + CXX_PROGRAMS))), out)
 
     status, out = serial.run("/tmp/t/fslocks /tmp", 60)
     said("fslocks", status == 0 and "BAD" not in out, out)
@@ -145,6 +150,9 @@ def live(image, rig, port):
     status, out = serial.run("/tmp/t/timedwait", 60)
     worst = [float(x) for x in re.findall(r"longest round so far ([0-9.]+) ms", out)]
     said("timedwait", status == 0 and len(worst) == 8 and worst[-1] < 200, out)
+
+    status, out = serial.run("/tmp/t/callonce 1000", 120)
+    said("call_once", status == 0 and "none stuck" in out and "BAD" not in out, out)
 
     status, out = serial.run("/tmp/t/keptpages /home/user 3000", 400)
     said("kept pages", status == 0 and "all as they should be" in out and "BAD" not in out, out)

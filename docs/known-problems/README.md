@@ -112,18 +112,19 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
   plays a video at its speed, silent.
 - The memory the System monitor shows for each process is what Redox says it has set aside, which for the
   engine's processes is more than the machine has.
-- Now and then the page of the sign-in screen (or of the desktop) is read and then never loads: its
-  window program and the engine's two processes all wait, every thread, for something that does not come
-  (a wake-up lost between them; not found). Seen at one start in seven to ten of a system started from a
-  disk in a 24-processor VM, and twice running at the first start from the disk of a real machine. The
-  window program ends and is started again: two seconds after the page was read at the first try, six at
-  the second, twenty seconds after its own start otherwise (`recipe/webdesk/webdesk-view.c`, `end_without_page`).
-- The desktop's page stopped once in a VM, at a click on the browser's icon: its clock stood still and
-  nothing on it answered, while the pointer moved and the rest of the system went on. Not seen again in
-  some forty more clicks like it; perhaps the same lost wake-up.
+- Mended on 2026-12-14: the page of the sign-in screen (or of the desktop) now and then was read and never
+  loaded, at one start in twenty (one in seven to ten right after the system's own start). It was not a
+  wake-up lost, as was long thought, but a deadlock of C++'s `std::call_once` (see
+  `relibc/9f-call-once-lock.patch` in `docs/redox/README.md`): 7 in 150 starts before, none in 340 after.
+  The window program that ends by itself when its page does not load, and is started again, stays
+  (`recipe/webdesk/webdesk-view.c`, `end_without_page`).
+- Two more things were each seen once in a VM on that day, before that was mended, and may have had the same
+  cause: a desktop without its link to the system (no gauges, a dock that did not answer), and a desktop's
+  page that stopped at a click on the browser's icon. In 45 sign-ins after it, each with its gauges looked
+  at and an app opened from the dock, neither came.
 - Installing was done on one real machine only (a Beelink SER9, beside Fedora on an NVMe disk; see
   "Install Helox beside another system"). Other firmware may keep boot entries differently. Not done: a
-  machine that starts by BIOS, and shrinking another system's partition, which nothing on Redox can do.
+  machine that starts by BIOS, and making another system's ext4 or NTFS partition smaller (btrfs: done).
 - The screen's resolution cannot be chosen: it is the one the boot loader takes from the screen itself.
 - Time zone, language and (for the pages) keyboard layout set in Settings hold from the next sign-in.
 - A window closed with unsaved text in the editor closes without asking.
