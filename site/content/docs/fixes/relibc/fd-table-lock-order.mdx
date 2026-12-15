@@ -6,7 +6,7 @@ description: Four to eight of Firefox's threads spun at full speed for ever, and
 <Facts
   part={<>relibc's runtime for Redox (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/redox-rt/src/sys.rs#L713"><code>redox-rt/src/sys.rs</code></a>)</>}
   patch="relibc/5-fd-table-lock-order.patch"
-  test={<>No automatic test: a test program kept with the notes of the Firefox work (<code>forktest.c</code>), and Firefox's start</>}
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/fork-held-locks.c"><code>vmtest/fork-held-locks.c</code></a>, the <code>fork locks</code> check of <code>./test.sh --vm</code>, and Firefox's start</>}
 />
 
 ## What was seen
@@ -61,7 +61,7 @@ let fd_guard = current_filetable().fd.lock();
 
 ## The test that stands guard
 
-There is no automatic test in `./test.sh`. `forktest.c`, kept with the notes of the Firefox work, has
+`vmtest/fork-held-locks.c`, the `fork locks` check of `./test.sh --vm`, has
 threads that open, duplicate and close files while the main thread forks; it shows this defect and
 [the next one](/docs/fixes/relibc/fork-held-locks). With both mended it ends with every child accounted for.
 With this change Firefox shows a page about ten seconds after its start in the same virtual machine.

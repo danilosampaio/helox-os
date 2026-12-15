@@ -14,6 +14,12 @@ What it covers, and the change each check stands guard over (docs/redox-pitfalls
   timedwait    a timed wait on a condition variable ends on time (relibc's timed-wait defect)
   call_once    C++'s std::call_once inside another, with threads waiting for the outer one (relibc's
                pthread_once; without the change WebKit stopped for ever at one start in twenty)
+  tls dlopen   thread-local storage of libraries opened with dlopen, in old and new threads (relibc)
+  condvar      a timed wait on a condition variable set to the monotonic clock (relibc)
+  small stack  a thread with a stack smaller than relibc's minimum, as Rust's std asks (relibc)
+  fork locks   forks while other threads open, close and allocate: no child or thread stuck (relibc)
+  mapped stale what a mapped file shows after it changed or was deleted, and reads at its end (redoxfs)
+  lookups      many names looked up at once, from several threads, through the network's name server
   kept pages   whatever is done to a file, who maps or reads it gets what it holds now, with the pages of
                files used lately kept in memory (redoxfs); on the live system and, after `install`, on the
                NVMe disk, where every byte also goes through the driver's large transfers (nvmed)
@@ -36,7 +42,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 CC = ROOT / "redox/prefix/x86_64-unknown-redox/sysroot/bin/x86_64-unknown-redox-gcc"
 FSTOOL = ROOT / "redox/build/fstools/bin/redoxfs"
-PROGRAMS = ["fslocks", "portleak", "futex-after-fork", "thread-join-storm", "timedwait", "keptpages"]
+PROGRAMS = ["fslocks", "portleak", "futex-after-fork", "thread-join-storm", "timedwait", "keptpages",
+            "tls-after-dlopen", "condvar-clock", "small-thread-stack", "fork-held-locks", "mapped-stale", "name-lookups"]
+# Two libraries with thread-local storage, opened by tls-after-dlopen, built from one source twice.
+LIBRARIES = {"libtlsa.so": ("a", "0x1111"), "libtlsb.so": ("b", "0x2222")}
 CXX_PROGRAMS = ["callonce"]
 NOISE = re.compile(r"^(redoxfs: in the last|.*removing handle|inputd|.*[gs]etsockopt)")
 
@@ -89,6 +98,8 @@ def build(into):
         subprocess.run([str(CC), "-O1", "-w", "-o", str(into / name), str(HERE / f"{name}.c"), "-lpthread"], check=True)
     for name in CXX_PROGRAMS:
         subprocess.run([str(CC).replace("-gcc", "-g++"), "-O1", "-w", "-o", str(into / name), str(HERE / f"{name}.cpp"), "-lpthread"], check=True)
+    for library, (name, magic) in LIBRARIES.items():
+        subprocess.run([str(CC), "-O1", "-w", "-shared", "-fPIC", f"-DNAME={name}", f"-DMAGIC={magic}", "-o", str(into / library), str(HERE / "tls-after-dlopen-lib.c")], check=True)
 
 
 def serve(folder):
@@ -136,8 +147,8 @@ def live(image, rig, port):
         return
     said("boot", True)
 
-    status, out = serial.run(f"mkdir -p /tmp/t && cd /tmp/t && for p in {' '.join(PROGRAMS + CXX_PROGRAMS)}; do curl -sS -f -o $p http://10.0.2.2:{port}/$p && chmod +x $p || echo MIS''SING $p; done; ls /tmp/t | wc -l", 120)
-    said("network", status == 0 and "MISSING" not in out and out.strip().endswith(str(len(PROGRAMS + CXX_PROGRAMS))), out)
+    status, out = serial.run(f"mkdir -p /tmp/t && cd /tmp/t && for p in {' '.join(PROGRAMS + CXX_PROGRAMS + list(LIBRARIES))}; do curl -sS -f -o $p http://10.0.2.2:{port}/$p && chmod +x $p || echo MIS''SING $p; done; ls /tmp/t | wc -l", 120)
+    said("network", status == 0 and "MISSING" not in out and out.strip().endswith(str(len(PROGRAMS + CXX_PROGRAMS) + len(LIBRARIES))), out)
 
     status, out = serial.run("/tmp/t/fslocks /tmp", 60)
     said("fslocks", status == 0 and "BAD" not in out, out)
@@ -153,6 +164,20 @@ def live(image, rig, port):
 
     status, out = serial.run("/tmp/t/callonce 1000", 120)
     said("call_once", status == 0 and "none stuck" in out and "BAD" not in out, out)
+
+    # What Firefox needed of relibc and redoxfs (docs/redox, the pages of each fix), one program each.
+    status, out = serial.run("/tmp/t/tls-after-dlopen late", 60)
+    said("tls dlopen", status == 0 and "PASS" in out, out)
+    status, out = serial.run("/tmp/t/condvar-clock", 60)
+    said("condvar", "PASS" in out, out)
+    status, out = serial.run("/tmp/t/small-thread-stack", 60)
+    said("small stack", "-> PASS" in out, out)
+    status, out = serial.run("/tmp/t/fork-held-locks 10", 120)
+    said("fork locks", "PASS" in out, out)
+    status, out = serial.run("/tmp/t/mapped-stale /home/user", 120)
+    said("mapped stale", "PASS" in out and "FAIL" not in out, out)
+    status, out = serial.run("/tmp/t/name-lookups 2 4", 180)
+    said("lookups", status == 0 and re.search(r"failed=0\b", out) is not None, out)
 
     status, out = serial.run("/tmp/t/keptpages /home/user 3000", 400)
     said("kept pages", status == 0 and "all as they should be" in out and "BAD" not in out, out)

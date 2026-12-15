@@ -6,7 +6,7 @@ description: Programs could not resolve names, one lookup in two on a real netwo
 <Facts
   part={<>relibc, the C library (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/netdb/redox.rs#L11"><code>src/header/netdb/redox.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/netdb/lookup.rs#L104"><code>src/header/netdb/lookup.rs</code></a>)</>}
   patch="relibc/8-name-lookup.patch"
-  test={<>No automatic test: a test program kept with the notes of the Firefox work (<code>dnstest.c</code>)</>}
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/name-lookups.c"><code>vmtest/name-lookups.c</code></a>, the <code>lookups</code> check of <code>./test.sh --vm</code></>}
 />
 
 ## What was seen
@@ -61,6 +61,6 @@ server comes from `/etc/net/dns`, which the DHCP client now writes too
 
 ## The test that stands guard
 
-There is no automatic test in `./test.sh`. `dnstest.c`, kept with the notes of the Firefox work, looks
+`vmtest/name-lookups.c`, the `lookups` check of `./test.sh --vm`, looks
 many names up and says how many failed, how long they took and how many descriptors the process was left
 with. 48 names from one thread: 15 to 30 unanswered before on that network, none after.

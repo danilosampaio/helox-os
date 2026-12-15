@@ -6,7 +6,7 @@ description: Firefox ran without a window, one of its threads spinning. The cloc
 <Facts
   part={<>relibc, the C library (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/pthread/cond.rs#L296"><code>src/header/pthread/cond.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/sync/cond.rs#L81"><code>src/sync/cond.rs</code></a>)</>}
   patch="relibc/3-condvar-monotonic-clock.patch"
-  test={<>No automatic test: a test program kept with the notes of the Firefox work (<code>condtest.c</code>)</>}
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/condvar-clock.c"><code>vmtest/condvar-clock.c</code></a>, the <code>condvar</code> check of <code>./test.sh --vm</code></>}
 />
 
 ## What was seen
@@ -70,9 +70,8 @@ with `EINVAL`; `pthread_cond_init` makes the condition variable with the clock t
 
 ## The test that stands guard
 
-There is no automatic test in `./test.sh`. (`vmtest/timedwait.c` waits on a condition variable of the usual
-kind, on the wall clock; it guards [another defect](/docs/fixes/relibc/time-difference-borrow).)
-`condtest.c`, kept with the notes of the Firefox work, makes a condition variable on the monotonic clock
+`vmtest/condvar-clock.c`, the `condvar` check of `./test.sh --vm`, makes a condition variable on the monotonic clock
 the way Firefox does and waits on it for 300 ms. Before the change the clock read back from the attributes
 was still the wall clock and the wait ended after 0 ms with `ETIMEDOUT`. With it, a wait on either clock
-ends after about 300 ms.
+ends after about 300 ms. (`vmtest/timedwait.c` waits on a condition variable of the usual kind, on the
+wall clock; it guards [another defect](/docs/fixes/relibc/time-difference-borrow).)

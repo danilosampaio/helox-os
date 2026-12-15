@@ -6,7 +6,7 @@ description: A file read or mapped after it changed showed its old bytes, and a 
 <Facts
   part={<>redoxfs, the file system (<a href="https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/resource.rs#L501"><code>src/mount/redox/resource.rs</code></a>)</>}
   patch="redoxfs/mapped-pages.patch"
-  test={<>No check of its own in the suite. <code>mmapstale.c</code>, in the notes of the Firefox work, showed the four defects; <a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/keptpages.c"><code>vmtest/keptpages.c</code></a> now checks three of them on every image</>}
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/mapped-stale.c"><code>vmtest/mapped-stale.c</code></a> shows the four defects, the <code>mapped stale</code> check of <code>./test.sh --vm</code>; <a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/keptpages.c"><code>vmtest/keptpages.c</code></a> goes over three of them in no order, as <code>kept pages</code></>}
 />
 
 ## What was seen
@@ -22,7 +22,7 @@ file could be read as the bytes of a deleted one. Once, a C library that had bee
 programs still had the old one mapped was found broken on the disk, and no program could start; the
 defects below would explain it, though that case was never made to happen again.
 
-A small test program, `mmapstale.c`, showed four separate things wrong:
+A small test program, now `vmtest/mapped-stale.c`, showed four separate things wrong:
 
 1. A file written to and mapped again showed its old bytes.
 2. Unmapping a private mapping that could be written wrote the old pages back over the file on the disk.
@@ -101,11 +101,11 @@ Redox's newest redoxfs was rewritten as asynchronous, and this patch no longer a
 
 ## The test that stands guard
 
-`mmapstale.c` lives in the notes of the Firefox work, not in this repository. It makes each of the four
+`vmtest/mapped-stale.c`, the `mapped stale` check of `./test.sh --vm`, makes each of the four
 cases happen and says "ok" or "FAIL" for each.
 
-In the suite, `vmtest/keptpages.c` does to a dozen files, in no order, everything that can be done to
+Beside it, `vmtest/keptpages.c` does to a dozen files, in no order, everything that can be done to
 one: writes, cuts, maps, deletes and creates files that may get a deleted one's number. After each step it
 reads and maps the file, checks every byte against a copy it keeps, checks that a mapping shows zeros
 between the file's end and the end of its last page, and that a read gives no more than the file's size. `./test.sh --vm` runs it on each image as the `kept pages` check. It
-does not unmap a private mapping that can be written, so the second case has no automatic check.
+does not unmap a private mapping that can be written: the second case is `mapped stale`'s alone.

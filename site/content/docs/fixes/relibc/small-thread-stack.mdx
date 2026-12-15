@@ -6,7 +6,7 @@ description: Firefox ended itself because it could not make one of its drawing t
 <Facts
   part={<>relibc, the C library (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/pthread/attr.rs#L466"><code>src/header/pthread/attr.rs</code></a>)</>}
   patch="relibc/4-small-thread-stack.patch"
-  test={<>No automatic test: a test program kept with the notes of the Firefox work (<code>stacktest.c</code>)</>}
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/small-thread-stack.c"><code>vmtest/small-thread-stack.c</code></a>, the <code>small stack</code> check of <code>./test.sh --vm</code></>}
 />
 
 ## What was seen
@@ -49,6 +49,6 @@ unsafe {
 
 ## The test that stands guard
 
-There is no automatic test in `./test.sh`. `stacktest.c`, kept with the notes of the Firefox work, asks
+`vmtest/small-thread-stack.c`, the `small stack` check of `./test.sh --vm`, asks
 for a 32 KiB stack as Rust does for WebRender's thread, makes a thread with it and joins it. It failed
 with `EINVAL` before the change and passes with it.

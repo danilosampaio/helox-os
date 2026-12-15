@@ -6,7 +6,7 @@ description: Now and then the process made by a fork stood still for ever, and o
 <Facts
   part={<>relibc's runtime for Redox (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/redox-rt/src/proc.rs#L1036"><code>redox-rt/src/proc.rs</code></a>) and the C library's <code>fork</code> (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/platform/redox/mod.rs#L478"><code>src/platform/redox/mod.rs</code></a>)</>}
   patch="relibc/6-fork-held-locks.patch"
-  test={<>No automatic test: a test program kept with the notes of the Firefox work (<code>forktest.c</code>)</>}
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/fork-held-locks.c"><code>vmtest/fork-held-locks.c</code></a>, the <code>fork locks</code> check of <code>./test.sh --vm</code></>}
 />
 
 ## What was seen
@@ -89,7 +89,7 @@ The two locks of the table are taken just before, and given back after, in the s
 
 ## The test that stands guard
 
-There is no automatic test in `./test.sh`. `forktest.c`, kept with the notes of the Firefox work, has
+`vmtest/fork-held-locks.c`, the `fork locks` check of `./test.sh --vm`, has
 threads that open, duplicate and allocate while the main thread forks. Before the change it never ended;
 with this change and [the order of the table's locks](/docs/fixes/relibc/fd-table-lock-order), 450 forks
 in ten seconds and no child lost.

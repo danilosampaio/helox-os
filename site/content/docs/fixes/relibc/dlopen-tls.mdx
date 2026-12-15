@@ -6,7 +6,7 @@ description: Firefox fell in its first Rust thread, and later wrote over its own
 <Facts
   part={<>relibc, the dynamic linker (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/ld_so/tcb.rs#L151"><code>src/ld_so/tcb.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/dl-tls/mod.rs#L22"><code>src/header/dl-tls/mod.rs</code></a>)</>}
   patch="relibc/2-dlopen-tls-other-threads.patch"
-  test={<>No automatic test: a test program kept with the notes of the Firefox work (<code>tlstest.c</code>), and Firefox on YouTube</>}
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/tls-after-dlopen.c"><code>vmtest/tls-after-dlopen.c</code></a>, the <code>tls dlopen</code> check of <code>./test.sh --vm</code>, and Firefox on YouTube</>}
 />
 
 ## What was seen
@@ -90,7 +90,7 @@ thread-local variables, its own way.
 
 ## The test that stands guard
 
-There is no automatic test in `./test.sh`. `tlstest.c`, kept with the notes of the Firefox work, opens two
+`vmtest/tls-after-dlopen.c`, the `tls dlopen` check of `./test.sh --vm`, opens two
 libraries that have thread-local variables and checks them from a thread made after the `dlopen` and from
 one that was already there. Before the change the first found wrong values in the variables, and the
 second fell on a null pointer; with it both pass.
