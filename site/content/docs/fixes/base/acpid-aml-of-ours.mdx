@@ -1,0 +1,66 @@
+---
+title: An ACPI string that is not UTF-8
+description: On the Beelink, acpid ended at start, and without it the machine cannot be switched off. Its table interpreter unwrapped the conversion of a string the firmware's maker had written in another encoding.
+---
+
+<Facts
+  part={<>The ACPI driver, <code>acpid</code>, and the interpreter of ACPI tables it is built with, Redox's copy of the <code>acpi</code> crate (<a href="https://gitlab.redox-os.org/redox-os/acpi/-/blob/90cbe88e13468c7cc80a68c801a3dd2ea8f51d02/src/aml/mod.rs#L1208"><code>src/aml/mod.rs</code></a>)</>}
+  patch="base/acpid-aml-of-ours.patch"
+  test="None automatic. Tried in QEMU with a table made for it (-acpitable): the panic before, none after."
+/>
+
+## What was seen
+
+On the real PC, a Beelink SER9 with a Ryzen AI 9 HX 370, `acpid` ended at start with a panic. `acpid`
+is what reads the machine's ACPI tables and what switches the machine off; without it the system cannot
+shut down.
+
+## Where it came from
+
+A machine's firmware describes its hardware in ACPI tables, partly as code in a language called AML.
+`acpid` runs that code with the AML interpreter of the `acpi` crate, in Redox's own copy of it. When the
+interpreter meets a string in the code, it converts its bytes to a Rust `String` and unwraps the result
+([`src/aml/mod.rs`, line 1208](https://gitlab.redox-os.org/redox-os/acpi/-/blob/90cbe88e13468c7cc80a68c801a3dd2ea8f51d02/src/aml/mod.rs#L1208)):
+
+```rust title="src/aml/mod.rs in Redox's acpi crate (before the change)"
+// TODO: handle err
+let str = String::from(
+    str::from_utf8(&context.current_block.stream()[str_start..(context.current_block.pc - 1)])
+        .unwrap(),
+);
+```
+
+A string in a machine's tables is whatever bytes its maker put there, and not always UTF-8. The Beelink
+has one that is not. The `unwrap` then panicked, and the interpreter and `acpid` with it.
+
+## The change
+
+Two patches. The one that mends it is in the crate, `recipe/base/acpi/aml-string-not-utf8.patch`: bytes
+that are not UTF-8 are shown as the replacement mark, and the interpreter goes on.
+
+```rust title="src/aml/mod.rs in Redox's acpi crate (after the change)"
+let str = String::from_utf8_lossy(
+    &context.current_block.stream()[str_start..(context.current_block.pc - 1)],
+)
+.into_owned();
+```
+
+The crate is not part of base's source: base's lock file fetches it from Redox's server, at commit
+`90cbe88`. So `build-image.sh` puts a copy of it, at that commit and with the change, beside base's source
+as `helox-acpi`, and this page's patch, `acpid-aml-of-ours.patch`, has base build with that copy:
+
+```toml title="Cargo.toml of base (after the change)"
+# The interpreter of ACPI tables with a change of ours: a copy the image's build script puts here.
+[patch."https://gitlab.redox-os.org/redox-os/acpi.git"]
+acpi = { path = "helox-acpi" }
+```
+
+The crate patch also takes the crate's own workspace and test tools out of its `Cargo.toml`; the copy
+holds only `Cargo.toml`, `src` and the licences.
+
+## The test that stands guard
+
+There is no automatic test. The panic was shown in QEMU with an ACPI table made to hold such a string
+(QEMU's `-acpitable`): `acpid` panicked before the change and not after. On the real PC, `acpid` starts,
+and the machine shuts down when told to (seen on 2026-12-10, together with the
+[sleep type fix](/docs/fixes/base/acpid-shutdown-sleep-type)).

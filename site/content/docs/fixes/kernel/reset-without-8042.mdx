@@ -1,0 +1,63 @@
+---
+title: Restart on a machine without a PS/2 controller
+description: Told to restart, the real PC would have hung for ever. The kernel asked a PS/2 keyboard controller for the reset first, and waited with no limit for one that is not there.
+---
+
+<Facts
+  part={<>The kernel (<a href="https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/arch/x86_shared/stop.rs#L9"><code>src/arch/x86_shared/stop.rs</code></a>)</>}
+  patch="kernel/reset-without-8042.patch"
+  test={<>No test of its own. The <code>install</code> check of <code>./test.sh --vm</code> restarts the VM this way; restart seen on the real PC on 2026-12-07</>}
+/>
+
+## What was seen
+
+On the real PC, told to shut down, Helox stayed on the picture of the rings for ever (that was the ACPI driver,
+mended apart). Looking at why, a restart turned out to be no better: it would have hung too, because the
+kernel waited for a PS/2 controller that this PC does not have.
+
+## Where it came from
+
+Redox's kernel restarts the machine the oldest way there is: it asks the keyboard controller (the 8042)
+to pull the processor's reset line, and if that does nothing, it makes the processor fault three times
+in a row. Before it writes the request it waits until the controller is ready to take it
+([`src/arch/x86_shared/stop.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/arch/x86_shared/stop.rs#L9)):
+
+```rust title="src/arch/x86_shared/stop.rs (before the change)"
+// 8042 reset
+{
+    println!("Reset with 8042");
+    let mut port = Pio::<u8>::new(0x64);
+    while port.readf(2) {}
+    port.write(0xFE);
+}
+```
+
+On a machine with no such controller the port reads `0xFF` for ever, so the "busy" bit never clears and
+the wait never ends. Where the firmware plays a controller instead, the request may hang the machine.
+
+## The change
+
+The kernel now tries the ways a machine of today has, in this order, and pauses after each to let it
+take effect:
+
+1. the reset register the firmware names in its ACPI tables (the FADT's), when it is a port;
+2. the chipset's reset control register, port `0xCF9`: a warm reset, then a cold one;
+3. the keyboard controller, as before, but giving up the wait after a while;
+4. the triple fault, which was already the last resort.
+
+```rust title="src/arch/x86_shared/stop.rs (after the change)"
+if let Some((port, value)) = acpi_reset_port() {
+    println!("Reset with ACPI: {:#X} to port {:#X}", value, port);
+    Pio::<u8>::new(port).write(value);
+    reset_pause();
+}
+```
+
+The kernel's log says which way was taken. In QEMU it is the first: `Reset with ACPI: 0xF to port
+0xCF9`.
+
+## The test that stands guard
+
+There is no test of its own. The `install` check of `./test.sh --vm` ends by writing `reset` to
+`/scheme/sys/kstop` and waits for the machine to start again from the disk, so every run goes through
+this code (in QEMU, by the first way). On the real PC, restarting worked from 2026-12-07 on.

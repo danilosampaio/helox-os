@@ -1,0 +1,80 @@
+---
+title: A USB event before its reader
+description: USB keyboards and pointers stopped answering for good. The controller's driver threw away an event that came before its waiter, and trusted a wake-up that a fork could lose.
+---
+
+<Facts
+  part={<>The USB controller driver, <code>xhcid</code> (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs#L386"><code>drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs</code></a>)</>}
+  patch="base/xhcid-usb-input.patch"
+  test={<>None of its own. The kernel's lost wake-up after a fork is checked by <a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/futex-after-fork.c"><code>vmtest/futex-after-fork.c</code></a>, the <code>forktest</code> check of <code>./test.sh --vm</code></>}
+/>
+
+## What was seen
+
+USB keyboards and pointers stopped answering, and did not come back until a restart. What stood still
+was the USB controller's driver as a whole: one of its tasks waited for ever, and every device of the
+controller waited behind it.
+
+## Where it came from
+
+Two things in `xhcid`, each enough to stop it.
+
+**An event without a waiter was thrown away.** The controller reports each finished transfer as an event
+in a ring. The driver's IRQ reactor reads the ring and hands each event to the task that waits for it
+([`acknowledge`, line 386](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs#L386)).
+If it found no such task, it logged `Lost event TRB` and dropped the event
+([line 504](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs#L504)).
+
+But a transfer is put on its ring before the reactor is told that someone waits for it, and the
+controller can run it in between. An interrupt endpoint, which a keyboard or mouse uses, is woken by its
+device without a doorbell, so a key pressed at that moment finishes the transfer at once. The event then
+arrived before its waiter, was dropped, and the waiter waited for ever. Since the scheme answers its
+requests on one thread, the whole scheme waited with it.
+
+<Sequence
+  title="Before the change"
+  lanes={['Scheme thread', 'Controller', 'IRQ reactor']}
+  steps={[
+    { lane: 0, text: 'puts a transfer on the keyboard\'s ring' },
+    { lane: 1, text: 'key pressed: runs the transfer at once', note: 'An interrupt endpoint needs no doorbell.' },
+    { lane: 1, text: 'reports the event' },
+    { lane: 2, text: 'nobody waits for it yet: "Lost event TRB", dropped', kind: 'stuck' },
+    { lane: 0, text: 'tells the reactor it waits for that transfer' },
+    { lane: 0, text: 'waits for an event that is gone', kind: 'stuck', note: 'And every other device of the controller waits behind it.' },
+  ]}
+/>
+
+**A wake-up after a fork.** The scheme thread ran its futures with `futures::executor::block_on`
+([`scheme.rs`, line 25](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/src/xhci/scheme.rs#L25)),
+which parks the thread until it is woken. At times it stayed parked for ever, with its transfer finished
+and its event handled, right after another thread of the driver had started the driver of a newly found
+device, which is a fork. The patch's notes put it down, probably, to the kernel losing the futex
+wake-up: the kernel found waiters by physical address, and a fork makes the page copy-on-write. That was
+later found and mended in the kernel itself (`kernel/futex-private-key.patch`: waits on a process's own
+memory are now filed by address space and address, not by the frame).
+
+## The change
+
+An event that nobody waits for stays at the head of the ring and is looked at again on the next round,
+about every 2 ms, until its waiter shows up. Only after about one second (500 rounds) is it given up as
+lost, with the same warning as before.
+
+```rust title="drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs (after the change)"
+if !self.acknowledge(event_trb.clone()) {
+    self.unclaimed_rounds += 1;
+    if self.unclaimed_rounds < UNCLAIMED_ROUNDS_MAX {
+        return EventProcessResult::Unclaimed;
+    }
+    warn!("Lost event TRB type {}, ...", ...);
+}
+```
+
+And the driver runs its futures with a `block_on` of its own, which does not trust the wake-up alone: it
+looks at its flag again every 5 ms. It is used by the scheme and by the thread that attaches and detaches
+devices.
+
+## The test that stands guard
+
+There is no test of this patch itself. The kernel defect behind the second half is checked by
+`vmtest/futex-after-fork.c`, run by `./test.sh --vm` as the `forktest` check: a thread waits on a
+semaphore, the main thread forks, then posts, and the waiter must wake at once, 200 rounds in a row. The driver's own `block_on` stays all the same.

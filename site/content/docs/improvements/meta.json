@@ -1,0 +1,12 @@
+{
+  "title": "Improvements to Redox",
+  "pages": [
+    "kernel",
+    "redoxfs",
+    "base",
+    "orbital",
+    "gtk3",
+    "bootloader",
+    "pkgutils"
+  ]
+}

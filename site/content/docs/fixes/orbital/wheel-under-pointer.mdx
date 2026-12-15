@@ -1,0 +1,75 @@
+---
+title: The mouse wheel turns what the pointer is over
+description: No mouse wheel turned anything in any window. Orbital gave the wheel to the first window in its drawing order, and GTK keeps a window in front that nobody sees.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1684"><code>src/scheme.rs</code></a>)</>}
+  patch="orbital/5-wheel-under-pointer.patch"
+  test="None automatic"
+/>
+
+## What was seen
+
+On Helox the mouse wheel did nothing: no window scrolled with it, neither the desktop's page nor a
+program's window, whichever window the pointer was over.
+
+## Where it came from
+
+Orbital keeps its windows in a drawing order, sorted by level: what is kept in front first, then the
+normal windows, then what is kept at the back
+([`rezbuffer` in `src/window_order.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window_order.rs#L52)).
+A turn of the wheel went to the first window in that order
+([`src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1684)):
+
+```rust title="src/scheme.rs (Redox)"
+EventOption::Scroll(_)
+| EventOption::ControllerAxis(_)
+| EventOption::ControllerButton(_) => {
+    if let Some(id) = self.order.iter_front_to_back().next() {
+```
+
+That is the window in use only while no window is kept in front. GTK's Orbital back end makes windows of
+that kind for what pops up
+([`gdkwindow-orbital.c`](https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkwindow-orbital.c#L287)),
+and keeps one, never seen, for what is copied. With that window open, every turn of the wheel went to it.
+
+<Sequence
+  title="Before the change"
+  lanes={['Orbital', "GTK's hidden window", 'Window under the pointer']}
+  steps={[
+    { lane: 2, text: 'the pointer is over it' },
+    { lane: 0, text: 'the wheel turns' },
+    { lane: 0, text: 'to the first window in drawing order', note: 'A window kept in front comes first, seen or not.' },
+    { lane: 1, text: 'gets the turn, and has nothing to scroll', kind: 'stuck' },
+    { lane: 2, text: 'never told', kind: 'stuck' },
+  ]}
+/>
+
+## The change
+
+The wheel goes to the window the pointer is over, which Orbital already keeps track of (`hover`), and when
+the pointer is over no window, to the window with the keyboard. A game controller's sticks and buttons go
+to the window with the keyboard.
+
+```rust title="src/scheme.rs (after the change)"
+let target = match event_union.to_option() {
+    EventOption::Scroll(_) => self.hover.or_else(|| self.order.focused()),
+    _ => self.order.focused(),
+};
+```
+
+<Sequence
+  title="After the change"
+  lanes={['Orbital', "GTK's hidden window", 'Window under the pointer']}
+  steps={[
+    { lane: 2, text: 'the pointer is over it' },
+    { lane: 0, text: 'the wheel turns' },
+    { lane: 0, text: 'to the window under the pointer', kind: 'fix' },
+    { lane: 2, text: 'scrolls' },
+  ]}
+/>
+
+## The test that stands guard
+
+There is no automatic test for it.

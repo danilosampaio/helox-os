@@ -1,0 +1,69 @@
+---
+title: A tally of the file system's queue
+description: Every ten seconds the file system logs what kept its one queue busy, and who opened what when the opens were many. This is how the file manager's slow clicks were traced to one missing icon.
+---
+
+<Facts
+  part={<>redoxfs, the file system (<a href="https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/mod.rs#L42"><code>src/mount/redox/mod.rs</code></a>)</>}
+  patch="redoxfs/zz-queue-tally.patch"
+  test={<>The <code>files</code> check of <code>./test.sh --vm</code> (<a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/suite.py"><code>vmtest/suite.py</code></a>) wants a line of the tally in the log</>}
+/>
+
+## What was seen
+
+In COSMIC's file manager, next to Firefox, a click on a folder could take seconds to have an effect.
+
+## Where it came from
+
+The file system answers one request at a time. Its loop takes the next request from the scheme's socket,
+handles it, writes the answer, and only then takes the next one
+([`mod.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/mod.rs#L42)).
+Time spent on one request is time every other program waits. A program that asks a great deal, or a kind
+of request that is slow, slows every program that touches a file, and the file system said nothing about
+how its time was spent.
+
+## The change
+
+Three patches, each built on the one before.
+
+**The queue's tally** ([`zz-queue-tally.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/redoxfs/zz-queue-tally.patch)).
+The loop takes each request apart itself, as `handle_sync` would, so that it knows its kind and can time
+it. Every ten seconds in which anything was asked, it writes one line: how long the queue was busy, and
+for each kind of request (open, read, write, stat, list, fsync, close-like, path, other) how many came and
+how many milliseconds they took. The line ends with how many transactions and blocks were written to the
+disk:
+
+```text
+redoxfs: in the last 10 s the queue was busy … ms; open … (… ms, …% of the busy time) …; … transactions written to the disk, … blocks
+```
+
+This is how the slow clicks were traced to the file system: on the real PC its queue was busy for half
+of each ten seconds. The counts of transactions and blocks are the ones quoted for
+[group commit](/docs/improvements/redoxfs/group-commit).
+
+**Mapping counted apart** ([`zz-u-map-tally.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/redoxfs/zz-u-map-tally.patch)).
+Mapping a file reads everything that is mapped before it answers, and it was counted among the close-like
+requests, which are otherwise cheap. It now has a kind of its own, "map".
+
+**Who opened what** ([`zz-t-open-paths.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/redoxfs/zz-t-open-paths.patch)).
+The file system counts every open by the process that asked, the path, and whether the path was there.
+When a ten-second span has more than 5000 opens, it also logs who made them: the opens of each process,
+the folders where most opens found nothing, the icons not found by name, and the paths opened most.
+
+That found the cause. The file manager asks for the icon `navbar-open-symbolic` every time it draws its
+header. Redox's COSMIC theme did not have it, and the icon lookup does not remember names it failed to
+find: it tried every folder of the theme and of the themes it inherits, about 900 of them, with three
+extensions each. In a VM, clicking through folders for 30 seconds made 43,900 opens, 40,600 of them that
+one icon and its two fallbacks. On the real PC it was 18,000 to 40,000 opens every ten seconds. Helox now
+installs the icons the theme lacks
+([`theme/cosmic-icons-extra/`](https://github.com/danilosampaio/helox-os/blob/main/theme/cosmic-icons-extra/README.md)),
+and a line `redoxfs: icon NAME not found N times` in the log tells which ones are still missing.
+
+Redox's newest redoxfs was rewritten as asynchronous, and these patches no longer apply to it (found on
+2026-12-14 with `./patches.py upstream redoxfs`).
+
+## The test that stands guard
+
+The tally only reports, so there is little to test. The `files` check of `./test.sh --vm` writes 2000 files
+and reads them back, and fails when no line of the tally ("transactions written to the disk") is in the
+log. The list of opens has no automatic check.

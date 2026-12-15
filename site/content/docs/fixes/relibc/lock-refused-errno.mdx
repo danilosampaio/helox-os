@@ -1,0 +1,53 @@
+---
+title: A refused lock says EAGAIN
+description: Firefox said its bookmarks and history would not work. A file lock held by another program was refused with EWOULDBLOCK, a number SQLite does not know, and SQLite took the refusal for a failing disk.
+---
+
+<Facts
+  part={<>relibc, the C library (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/platform/redox/mod.rs#L387"><code>src/platform/redox/mod.rs</code></a>)</>}
+  patch="relibc/9a-lock-refused-errno.patch"
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/fslocks.c"><code>vmtest/fslocks.c</code></a>, the <code>fslocks</code> check of <code>./test.sh --vm</code></>}
+/>
+
+## What was seen
+
+Firefox keeps nearly everything in SQLite databases: history, cookies, what pages store. Pages got errors
+from `localStorage` and IndexedDB (YouTube gave up on a video after half a minute), and from its second
+start on Firefox said that its bookmarks and history would not work.
+
+Three small defects made the databases fail. This page is about the one in the C library; the other two
+are in the file system (`fsync` on a directory was refused,
+[`redoxfs/sync-directory.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/redoxfs/sync-directory.patch))
+and in the kernel (the locks of a program that ended without unlocking were kept for ever,
+[`kernel/lock-notice-kept.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/kernel/lock-notice-kept.patch)).
+
+## Where it came from
+
+SQLite locks parts of its files with `fcntl` and `F_SETLK`. When another program holds the lock, POSIX has
+the call refused with `EAGAIN` or `EACCES`, and SQLite reads those two as "the database is locked": it
+waits and tries again. Any other error it takes for a failure of input or output.
+
+relibc passes the lock to the file system and hands back whatever error comes from there
+([`src/platform/redox/mod.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/platform/redox/mod.rs#L387)).
+The file system says `EWOULDBLOCK`, which on Redox is another number than `EAGAIN`. SQLite did not know it,
+and said the disk had failed.
+
+## The change
+
+A lock refused with `EWOULDBLOCK` is reported with `EAGAIN`.
+
+```rust title="src/platform/redox/mod.rs (after the change)"
+return r.map(|_| 0).map_err(|error| {
+    Errno(if error.errno == syscall::EWOULDBLOCK {
+        syscall::EAGAIN
+    } else {
+        error.errno
+    })
+});
+```
+
+## The test that stands guard
+
+`vmtest/fslocks.c` checks three things a database needs from files, one for each of the three defects.
+Its second is this one: a lock held by another program is refused with `EAGAIN` or `EACCES`. It says "ok"
+on Linux, and `./test.sh --vm` runs it on each image as the `fslocks` check.

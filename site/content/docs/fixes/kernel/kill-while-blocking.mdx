@@ -1,0 +1,87 @@
+---
+title: A kill lost while going to sleep
+description: Programs with threads never finished ending, and whatever waited for them waited for ever. A thread marked to be killed by another processor, just as it went to sleep, slept for good.
+---
+
+<Facts
+  part={<>The kernel (<a href="https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/context/context.rs#L276"><code>src/context/context.rs</code></a>)</>}
+  patch="kernel/kill-while-blocking.patch"
+  test={<>No automatic test. Checked by hand with four loops of <code>echo b | sort -u</code> and with <a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/killview.sh"><code>vmtest/killview.sh</code></a></>}
+/>
+
+## What was seen
+
+With more than one processor, programs hung when they ended, and whatever waited for them waited for
+ever. Four loops of `echo b | sort -u` side by side all stopped within 15 seconds. `sort` keeps a
+thread that waits for work: the programs that hung had more than one thread.
+
+This was the hang behind the one-processor build: until 2026-12-03 Helox built its kernel for one
+processor only.
+
+## Where it came from
+
+When a program's main thread ends, the kernel marks each of its other threads to be killed
+(`being_sigkilled`) and makes it runnable, once
+([`src/scheme/proc.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/scheme/proc.rs#L1338)).
+The mark is acted on where a system call ends. But what is read there is not the thread's own mark: it
+is a copy that each processor takes when it switches to a thread
+([`src/context/switch.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/context/switch.rs#L1302),
+read at [`src/syscall/mod.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/syscall/mod.rs#L289)).
+
+A thread that is marked by another processor while it is running has no such copy. If that happens
+just as it goes to sleep, between marking itself blocked and switching away, it finds itself runnable
+again, goes back to its program as if it had been woken, and comes round to wait again. This time
+nobody makes it runnable: the kill was made once, and is spent. It sleeps for good, its program never
+finishes ending, and whatever waits for that program waits for ever.
+
+`Context::block`, which puts a thread to sleep, only looked at whether it was runnable
+([`src/context/context.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/context/context.rs#L276)).
+
+<Sequence
+  title="Before the change"
+  lanes={['Processor A: a thread of the program', 'Processor B: the program ends']}
+  steps={[
+    { lane: 0, text: 'about to wait: marks itself blocked' },
+    { lane: 1, text: 'marks the thread to be killed, makes it runnable', note: "Done once. Processor A took its copy of the mark before this." },
+    { lane: 0, text: 'switch: it is runnable, so it goes on', note: "The processor's copy of the mark is still false." },
+    { lane: 0, text: 'system call ends: no kill seen', note: 'It goes back to its program as if woken.' },
+    { lane: 0, text: 'waits again: blocked, switches away', kind: 'stuck' },
+    { lane: 1, text: 'waits for the thread to end', kind: 'stuck', note: 'Nobody will make it runnable again.' },
+  ]}
+/>
+
+## The change
+
+A thread that is marked to be killed does not go to sleep. `Context::block` looks at the mark first,
+leaves the thread runnable, and, when the thread is the one running on this processor, sets this
+processor's copy of the mark too, so that the system call it is in ends it.
+
+```rust title="src/context/context.rs (after the change)"
+if self.being_sigkilled {
+    if self.running && self.cpu_id == Some(crate::cpu_id()) {
+        PercpuBlock::current()
+            .switch_internals
+            .being_sigkilled
+            .set(true);
+    }
+    return false;
+}
+```
+
+<Sequence
+  title="After the change"
+  lanes={['Processor A: a thread of the program', 'Processor B: the program ends']}
+  steps={[
+    { lane: 1, text: 'marks the thread to be killed, makes it runnable' },
+    { lane: 0, text: 'about to wait: block() sees the mark', kind: 'fix', note: "It stays runnable, and the processor's copy is set." },
+    { lane: 0, text: 'system call ends: the thread is ended', kind: 'fix' },
+    { lane: 1, text: 'the program has ended' },
+  ]}
+/>
+
+## The test that stands guard
+
+There is no automatic test in `./test.sh`. With the change, more than 10 000 runs of the four
+`echo b | sort -u` loops went by without a stop; the change was tried on VMs of 4 and 16 processors.
+`vmtest/killview.sh` kills the desktop's window process, which has many threads, again and again while
+the session starts it again; it passed its 25 rounds. It is run by hand on a running VM.

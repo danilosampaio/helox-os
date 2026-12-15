@@ -1,0 +1,60 @@
+---
+title: Wireless networking on the Intel AX200
+description: Redox has no wireless networking. Helox has a first driver, for the Intel Wi-Fi 6 AX200, written after OpenBSD's iwx(4), with its own WPA2 handshake, built inside Redox's base package.
+---
+
+<Facts
+  part={<>Redox's base package, which builds the drivers (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/Makefile#L21"><code>Makefile</code></a>, <code>Cargo.toml</code>); the driver itself is ours, in <a href="https://github.com/danilosampaio/helox-os/tree/main/wifi"><code>wifi/</code></a></>}
+  patch="base/wifi-crates.patch"
+  test={<><code>cargo test</code> in <code>wifi/wpa</code>, <code>wifi/ieee80211</code> and <code>wifi/iwlwifid/hosttest</code>, run by <code>./test.sh</code>; the radio only on the real card</>}
+/>
+
+## What was missing
+
+The real PC's wireless card is an Intel Wi-Fi 6 AX200 (PCI `8086:2723`). Redox has no wireless networking
+at all: no driver for any card, no WPA, no 802.11 frames.
+
+## What Helox adds
+
+Three crates of our own, in [`wifi/`](https://github.com/danilosampaio/helox-os/tree/main/wifi):
+
+- **`wifi/iwlwifid`**, the driver, in Rust, after OpenBSD's `iwx(4)`. It loads the card's firmware
+  (`iwlwifi-cc-a0-77.ucode`, Intel's, installed with its licence to `/usr/lib/firmware/`), scans, joins a
+  network on order and carries Ethernet frames for the network stack as `network.<card>_iwlwifi`, which
+  the stack names `wlan0`.
+- **`wifi/wpa`**, the WPA2-Personal key handshake: the 4-way and group key handshakes for PSK with CCMP.
+  It has no dependencies: SHA-1, HMAC, PBKDF2, AES and the AES key wrap are written there and tested
+  against published vectors.
+- **`wifi/ieee80211`**, the 802.11 frames a station needs to scan, authenticate, associate and move data.
+
+What it can do: open networks and WPA2 with a passphrase, on 2.4 and 5 GHz, at the plain 802.11a/g rates.
+On the real card it joined the real network at about 12 Mb/s. Not yet: the faster modes (HT, VHT, HE),
+WPA3, WPA1/TKIP, hidden networks, roaming between access points, power saving.
+
+The driver has a scheme of its own, `wifi`, with three files: `status` and `networks` for anyone to read,
+and `control`, for root to write (`scan`, `connect`, `disconnect`). Settings, the network panel of the
+strip and `helox-net` use them; how is in "The wireless network" of
+[`docs/real-hardware`](https://github.com/danilosampaio/helox-os/blob/main/docs/real-hardware/README.md).
+
+## The change to Redox
+
+The driver is built inside Redox's base package, as one more of base's drivers, beside the libraries it
+uses from there (`driver-network`, `pcid`, `redox-scheme` and others). `build-image.sh` copies the three
+crates into base's source, under `drivers/net/`, and this patch names them: as members of the workspace,
+in the lock file, and in the list of drivers the Makefile builds.
+
+```diff title="Makefile"
+-DRIVERS_BINS = e1000d ihdad ihdgd ixgbed rtl8139d rtl8168d \
++DRIVERS_BINS = e1000d ihdad ihdgd ixgbed iwlwifid rtl8139d rtl8168d \
+ 	usbhidd usbhubd usbscsid virtio-netd xhcid
+```
+
+The driver's own `config.toml`, copied beside it, names the card it is for: `8086:2723`.
+
+## How it was checked
+
+`./test.sh` runs `cargo test` on the build machine in `wifi/wpa`, `wifi/ieee80211` and
+`wifi/iwlwifid/hosttest`. The last builds the driver's parts that do not touch the card (the firmware
+file, the layouts of commands and of received frames, the arithmetic of joining and sending, the list of
+networks and the scheme's texts) and tests them on their own. What touches the radio can only run on the
+real card: on the real PC it joined the real network, at about 12 Mb/s.

@@ -1,0 +1,54 @@
+---
+title: A thread stack below the minimum
+description: Firefox ended itself because it could not make one of its drawing threads. Rust asked for a 32 KiB stack, below the C library's minimum, and the C library refused.
+---
+
+<Facts
+  part={<>relibc, the C library (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/pthread/attr.rs#L466"><code>src/header/pthread/attr.rs</code></a>)</>}
+  patch="relibc/4-small-thread-stack.patch"
+  test={<>No automatic test: a test program kept with the notes of the Firefox work (<code>stacktest.c</code>)</>}
+/>
+
+## What was seen
+
+Firefox got a little further each time a defect before it was mended, and then ended itself on purpose. The
+reason it gave was
+
+```text
+Failed creating SwComposite thread: Error { kind: InvalidInput, message: "invalid stack size" }
+```
+
+`SwComposite` is a thread of WebRender, the part of Firefox that draws pages.
+
+## Where it came from
+
+WebRender asks Rust's standard library for a thread with a 32 KiB stack. Rust's `libc` crate says that the
+smallest stack on Redox is 4096 bytes (`PTHREAD_STACK_MIN`), so the standard library passes 32 KiB on to
+`pthread_attr_setstacksize` as it is. relibc's own minimum is 64 KiB
+([`src/header/limits/mod.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/limits/mod.rs#L165)),
+and it refused anything smaller with `EINVAL`
+([`src/header/pthread/attr.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/pthread/attr.rs#L470)).
+The standard library reads `EINVAL` as "invalid stack size", and Firefox stops when it cannot make that
+thread.
+
+So the two halves of the system disagree on one number: the refusal would not happen if the `libc` crate
+said 64 KiB, and the request would be fine if relibc's minimum were 4 KiB.
+
+## The change
+
+A request below the minimum is raised to the minimum instead of being refused: the thread gets a larger
+stack than it asked for.
+
+```rust title="src/header/pthread/attr.rs (after the change)"
+let stacksize = stacksize.max(PTHREAD_STACK_MIN as size_t);
+unsafe {
+    (*attr.cast::<RlctAttr>()).stacksize = stacksize;
+}
+0
+```
+
+## The test that stands guard
+
+There is no automatic test in `./test.sh`. `stacktest.c`, kept with the notes of the Firefox work, asks
+for a 32 KiB stack as Rust does for WebRender's thread, makes a thread with it and joins it. It failed
+with `EINVAL` before the change and passes with it.

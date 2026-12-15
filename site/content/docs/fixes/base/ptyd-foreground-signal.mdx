@@ -1,0 +1,97 @@
+---
+title: Ctrl+C that went to the shell, and a window size nobody was told of
+description: In the terminal, Ctrl+C did not stop the command, and htop kept the size it started with when the window was maximized. The pseudo-terminal daemon sent its signals to the wrong group, and some not at all.
+---
+
+<Facts
+  part={<>ptyd, the pseudo-terminal daemon (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/ptyd/src/pty.rs#L159"><code>ptyd/src/pty.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/ptyd/src/winsize.rs#L55"><code>ptyd/src/winsize.rs</code></a>)</>}
+  patch="base/ptyd-foreground-signal.patch"
+  test={<>None automatic. <a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/winch.c"><code>vmtest/winch.c</code></a> is a check run by hand.</>}
+/>
+
+## What was seen
+
+In COSMIC Term, Ctrl+C did not stop the command that was running. `Ctrl+\` and Ctrl+Z did not reach it
+either.
+
+And a program that fills the terminal, such as htop or an editor, kept the size the window had when it
+started: maximize the window, and htop went on at its old size.
+
+## Where it came from
+
+A shell with job control, such as bash, runs each command in a process group of its own and names that
+group as the terminal's foreground group (`tcsetpgrp`). Ctrl+C, `Ctrl+\` and Ctrl+Z are meant for that
+group: the command, not the shell.
+
+Redox's pseudo-terminal daemon, `ptyd`, knows two groups. One is the group a shell names; `tcsetpgrp`
+writes it
+([`pgrp.rs` line 70](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/ptyd/src/pgrp.rs#L70)).
+The other is a handle it is given when a session leader makes the pseudo-terminal its controlling
+terminal
+([`scheme.rs` line 326](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/ptyd/src/scheme.rs#L326)).
+That handle stands for the leader's own group, the shell's. COSMIC Term's shell does make that call. When a
+key that sends a signal came in, the daemon used the handle first, and the named group only when there was
+no handle
+([`pty.rs` line 159](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/ptyd/src/pty.rs#L159)).
+So the signal went to the shell's group, and the command never got it.
+
+The desktop's own terminal never met this, because it left that call out.
+
+<Sequence
+  title="Before the change"
+  lanes={['Pseudo-terminal daemon', 'Shell', 'Command']}
+  steps={[
+    { lane: 1, text: 'makes the terminal its controlling terminal', note: "The daemon is given a handle for the shell's own group." },
+    { lane: 1, text: 'starts the command in a group of its own' },
+    { lane: 1, text: 'names that group with tcsetpgrp', note: 'The daemon notes the group, but the handle comes first.' },
+    { lane: 0, text: 'Ctrl+C: SIGINT through the handle', kind: 'stuck', note: "That is the shell's group." },
+    { lane: 2, text: 'never gets it, and goes on', kind: 'stuck' },
+  ]}
+/>
+
+The window's size was a second gap. The terminal writes the new size to the daemon when its window
+changes, and the daemon stored it and told nobody
+([`winsize.rs` line 62](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/ptyd/src/winsize.rs#L62)).
+A program that fills the screen learns of a new size from a signal, SIGWINCH, and reads the size then.
+With no signal, it never looked again.
+
+## The change
+
+Signals for the foreground go first to the group a shell named, and through the handle only on a terminal
+where no group was ever named:
+
+```rust title="ptyd/src/pty.rs (after the change)"
+pub(crate) fn signal(&self, sig: usize) {
+    if self.pgrp != 0 {
+        let _ = libredox::call::kill(-(self.pgrp as isize) as usize, sig as _);
+    } else if let Some(fd) = &self.pgrp_handle {
+        let _ = Pty::kill(fd, ProcKillTarget::ThisGroup, sig);
+    }
+}
+```
+
+Ctrl+C, `Ctrl+\` and Ctrl+Z all go through it. So does SIGWINCH, which the daemon now sends when the size
+written to it differs from the one it had. A program that does not ask for SIGWINCH is not disturbed by it:
+that signal is ignored unless a program asks for it.
+
+<Sequence
+  title="After the change"
+  lanes={['Pseudo-terminal daemon', 'Shell', 'Command']}
+  steps={[
+    { lane: 1, text: 'makes the terminal its controlling terminal' },
+    { lane: 1, text: 'starts the command in a group of its own' },
+    { lane: 1, text: 'names that group with tcsetpgrp' },
+    { lane: 0, text: 'Ctrl+C: SIGINT to the named group', kind: 'fix' },
+    { lane: 2, text: 'gets it, and stops' },
+  ]}
+/>
+
+For htop to redraw, one more change was needed, in the C library: a signal that ends `poll`, `select` or
+`epoll_wait` never had its handler run (`relibc/9d-wait-runs-signal-handler.patch`).
+
+## The test that stands guard
+
+There is no automatic test, and the window-size half was checked in a VM only. `vmtest/winch.c` is a check
+to run by hand: it waits for keys the way a full-screen program does, with a handler for SIGWINCH, and
+writes down what each wait returned. Run it in a terminal and change the window's size: each change must give one wait ended by the
+signal, the count of signals one higher, and the new size.

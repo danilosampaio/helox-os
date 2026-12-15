@@ -1,0 +1,64 @@
+---
+title: Large NVMe transfers
+description: Reading from an NVMe disk is about four times as fast. Redox's driver moved 8 KiB per command and waited for each; it now moves as much as the disk takes, up to 1 MiB.
+---
+
+<Facts
+  part={<>The NVMe driver (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/nvmed/src/nvme/mod.rs#L495"><code>drivers/storage/nvmed/src/nvme/mod.rs</code></a>)</>}
+  patch="base/storage-nvme-transfers.patch"
+  test={<>The <code>on the disk</code> and <code>read whole</code> checks of <code>./test.sh --vm</code> (<a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/suite.py"><code>vmtest/suite.py</code></a>), on an NVMe disk</>}
+/>
+
+## What was missing
+
+An installed Helox reads everything from the machine's disk, and on the Beelink SER9 that disk is NVMe.
+In a VM, reading from an NVMe disk ran at 55 to 100 MB/s. With this change it runs at 300 to 430 MB/s.
+
+## What Redox had
+
+An NVMe command can move a large piece of data in one go. It names the memory by pages: the first one or
+two pages in the command itself, and the rest in a list of pages (a PRP list). How much one command may
+move is the disk's to say, in the MDTS field of its identify data.
+
+Redox's driver cut every read and write into pieces of 8 KiB and waited for each before it sent the next:
+
+- the copying read and write, through the driver's own buffer:
+  `buf.chunks_mut(/* TODO: buf len */ 8192)`
+  ([`mod.rs`, line 495](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/nvmed/src/nvme/mod.rs#L495)
+  and [line 523](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/nvmed/src/nvme/mod.rs#L523));
+- the read and write straight into the caller's memory:
+  `let max_blocks = 8192 / namespace.block_size;` under a `// TODO: PRP`
+  ([line 590](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/nvmed/src/nvme/mod.rs#L590)).
+
+Each 8 KiB cost a whole command and a wait for its completion.
+
+## The change
+
+- The driver reads MDTS when it identifies the controller, and from then on gives each command as much as
+  the disk takes, in whole blocks, up to 1 MiB. Until the disk has said, it keeps to 128 KiB, which every
+  disk is taken to accept. The log says the figure: `Most per command: ... KiB`. (To reach MDTS, the
+  structure of the identify data had to be mended: its model number was 48 bytes long, where NVMe has
+  40.)
+- One function sends one command for one stretch of memory, and names its pages as NVMe asks: one page in
+  the command, two in the command, or the first in the command and the others in a page list.
+- The copying path takes a 1 MiB buffer for each command under way, kept for the next, in place of the
+  one 2 MiB buffer it had; the direct path no longer cuts at 8 KiB.
+
+```rust title="drivers/storage/nvmed/src/nvme/mod.rs (after the change)"
+let mut left = num_sectors * namespace.block_size;
+while left > 0 {
+    let bytes = left.min(self.most(namespace));
+    self.transfer(namespace, lba, bytes, write, phys_addr).await?;
+    phys_addr += bytes;
+    lba += bytes / namespace.block_size;
+    left -= bytes;
+}
+```
+
+## The test that stands guard
+
+`./test.sh --vm` installs Helox on the VM's NVMe disk and starts it from there. Two checks then read
+through the driver's large transfers: `on the disk` runs `vmtest/keptpages.c`, which writes, maps and
+reads files and checks that each holds what it should, and `read whole` compares Firefox's two largest
+files (`libxul.so`, `omni.ja`) as read from that disk, byte for byte, with what was built. The speeds
+above were measured in a VM; this test checks the data, not the speed.

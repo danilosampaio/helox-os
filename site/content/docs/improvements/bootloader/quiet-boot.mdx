@@ -1,0 +1,83 @@
+---
+title: The boot picture
+description: The boot loader takes the screen's own resolution without asking, and shows Helox's picture while it copies a live image to memory, with the moon coming out of an eclipse as the copy goes on.
+---
+
+<Facts
+  part={<>The boot loader (<a href="https://gitlab.redox-os.org/redox-os/bootloader/-/blob/f3d9261b5fc81418c259c5059f46ee7087e86ed8/src/main.rs#L126"><code>src/main.rs</code></a>)</>}
+  patch="bootloader/quiet-boot.patch"
+  test={<>No automatic test. What each start's copy cost is in the system's report, <code>helox-report</code></>}
+/>
+
+## What was seen
+
+Redox's boot loader starts with a list of the screen's resolutions, and waits there for a key, however
+long it takes. Then, from a USB stick, it copies the whole live image to memory, which on a real stick
+takes a minute or more, with a line of text counting the mebibytes copied. Only after that does the
+screen change to its final mode.
+
+Helox's start is meant to ask nothing and to be one picture from the boot loader to the sign-in screen:
+the desktop's dark ground, the dock's mesh of light along the bottom, and the backdrop's moon, in its
+place, coming out of an eclipse as the start goes on. The boot loader draws the first part of it, the
+kernel draws nothing ([No kernel log over the boot picture](/docs/improvements/kernel/quiet-screen)),
+and Redox's boot log program, with a patch of its own, the rest.
+
+## What Redox does
+
+`select_mode` already finds the mode that matches the resolution the screen reports, and marks it as the
+one chosen. Then it shows the list anyway, with that mode lit, and waits for Enter
+([`src/main.rs`](https://gitlab.redox-os.org/redox-os/bootloader/-/blob/f3d9261b5fc81418c259c5059f46ee7087e86ed8/src/main.rs#L159)).
+The list also offers to turn live mode off and to edit the boot environment. The copy of a live image
+prints its progress as text
+([`src/main.rs`](https://gitlab.redox-os.org/redox-os/bootloader/-/blob/f3d9261b5fc81418c259c5059f46ee7087e86ed8/src/main.rs#L514)),
+and the screen's mode is set only later, before the kernel is started
+([`src/main.rs`](https://gitlab.redox-os.org/redox-os/bootloader/-/blob/f3d9261b5fc81418c259c5059f46ee7087e86ed8/src/main.rs#L597)).
+
+## The change
+
+**No list.** When the screen reports its resolution and a mode matches it, that mode is taken, and the
+list is not shown. It still is when the screen does not say.
+
+```rust title="src/main.rs (after the change)"
+if mode.width == best_width && mode.height == best_height {
+    println!();
+    return Some(*mode);
+}
+```
+
+**The picture first.** On UEFI the screen changes to its final mode right after the mode is chosen,
+before anything long is read, and the boot loader paints the picture: the dark ground, the dock's mesh
+at the bottom, and the moon wholly in the Earth's shadow, dim and red as an eclipsed moon is. From then
+on the lines that only tell of progress are not printed, since they would be written across it.
+
+**The copy shown.** For each mebibyte of a live image it copies, the boot loader paints again: the mesh
+moves, the part of its horizon that is lit brighter from the left says how far the copy has come, and
+the shadow leaves the moon, 88 parts in a hundred of the way. Redox's boot log program, which comes after
+the kernel, brings it the rest of the way out.
+
+**A budget.** Painting must not slow the copy. On the real PC (a Beelink mini PC) the copy once took
+five minutes, while every frame was written whole, ten times a second. Two things made painting slow:
+
+- The boot loader is built without the processor's arithmetic for fractions: each sum with one is a
+  routine, some forty times slower. What has fractions (the moon's face, the light around it by
+  distance) is worked out once and kept, and a frame is whole numbers only.
+- The screen's memory is slow to write before the system is up. Each frame is painted aside and only
+  the pixels that differ from the last frame are written to the screen.
+
+And it paints ten times a second at most, and never for more than a twentieth of the time: the next
+frame waits a tenth of a second, or twenty times as long as the last frame took, whichever is longer.
+
+**What it cost.** The boot loader hands the kernel `BOOT_PICTURE=1`, so that the kernel keeps its log
+off the screen, and, after a copy, how many seconds it took by the firmware's clock, how many frames
+were painted and what part of the time went into painting (`BOOT_COPY_SECONDS`, `BOOT_PAINT_FRAMES`,
+`BOOT_PAINT_PERCENT`). The system's report, `helox-report`, says them in words.
+
+What is given up: when the screen reports its resolution there is no list, so no other resolution, no
+way to turn live mode off and no editing of the boot environment at start. To get them back, build
+without this patch.
+
+## The test that stands guard
+
+There is no automatic test. Each start says in `helox-report` how long the copy took and what part of
+it went into painting, for whoever wants to know why a start was slow. In the VM
+the sign-in screen is there about five and a half seconds after power-on.

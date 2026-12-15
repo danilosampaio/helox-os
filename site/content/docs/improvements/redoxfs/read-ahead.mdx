@@ -1,0 +1,69 @@
+---
+title: Reading ahead
+description: A file is read up to 2 MiB at a time, all its records asked of the disk at once, and the blocks that say where the records are are read once instead of for every record.
+---
+
+<Facts
+  part={<>redoxfs, the file system (<a href="https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/transaction.rs#L1720"><code>src/transaction.rs</code></a>)</>}
+  patch="redoxfs/zz-w-read-ahead.patch"
+  test={<><code>reading_ahead_reads_what_was_written_and_asks_less_of_the_disk</code> in redoxfs's tests (<code>./test.sh</code>)</>}
+/>
+
+## What was seen
+
+Firefox read some 400 MB from the disk when it started, and its first start from an NVMe disk in a VM
+took 17.8 seconds to show its window.
+
+## Where it came from
+
+A file's data is kept in records of up to 128 KiB
+([`lib.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/lib.rs#L16)).
+To read a file, `read_node_inner` goes through them one at a time: it finds where the record is, asks the
+disk for it, waits for the answer, and only then goes on to the next
+([`transaction.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/transaction.rs#L1760)).
+Between two records the disk had nothing to do.
+
+To find where a record is, `node_record_ptr` reads the blocks of pointers that lead to it
+([`transaction.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/transaction.rs#L1539)).
+Neighbouring records share those blocks, but they were read again for every record.
+
+## The change
+
+When a read covers more than one record, the file system first finds where all of them are, up to 2 MiB
+ahead, and asks the disk for all of them in one go. On Redox the requests go through the ring shared with
+the disk driver, which holds 4 MiB, so 2 MiB is half of it. The records are then taken from memory as the
+reading reaches them.
+
+```rust title="src/transaction.rs (after the change)"
+/// Helox: how much of a file is asked of the disk at once (half of what the ring to the driver holds), and
+/// how many blocks of pointers are remembered while a file is read.
+const AHEAD_AT_MOST: u64 = 2 * 1024 * 1024;
+const POINTERS_AT_MOST: usize = 64;
+```
+
+Records that are still only in memory, because [group commit](/docs/improvements/redoxfs/group-commit)
+has not written them yet, are not asked of the disk. While one read lasts, up to 64 blocks of pointers
+are kept, so each is read once. Both the records read ahead and the pointers are dropped when the read
+ends. Nothing is written during a read, so neither can be out of date.
+
+The `Disk` trait has a new `read_at_batched`. For the ring to the driver it is one batch of requests; for
+other disks it reads one place after another, as before.
+
+The NVMe driver, for its part, now asks the disk for as much as it takes in one command instead of 8 KiB
+([`base/storage-nvme-transfers.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/base/storage-nvme-transfers.patch)),
+so the larger batches reach the disk as larger commands. No measure of reading ahead alone was kept. With
+it, the NVMe change, [kept pages](/docs/improvements/redoxfs/kept-pages) and the browser's files read while
+the person signs in, Firefox's first start from an NVMe disk in a VM went from 17.8 s to its window to
+4.4 s.
+
+Redox's newest redoxfs was rewritten as asynchronous, and this patch no longer applies to it (found on
+2026-12-14 with `./patches.py upstream redoxfs`).
+
+## The test that stands guard
+
+`reading_ahead_reads_what_was_written_and_asks_less_of_the_disk`, in redoxfs's own tests, writes a 24 MiB
+file made of parts that compress, parts that do not, and holes, with a password and without one. It opens
+the file system again on a disk that counts how often it is asked, reads the whole file, and checks every
+byte and that the disk was asked fewer than 30 times. Then it reads 300 pieces of random size from random
+places, writing over parts of the file now and then in kept transactions, and checks each piece against
+what was written. `./test.sh` runs it.

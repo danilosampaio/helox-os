@@ -1,0 +1,53 @@
+---
+title: The first weak definition wins
+description: Firefox fell when a page started OpenGL. Of several weak definitions of a symbol the dynamic linker took the last, and a copy of the C library inside NSPR got to free what the real one had allocated.
+---
+
+<Facts
+  part={<>relibc, the dynamic linker (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/ld_so/linker.rs#L271"><code>src/ld_so/linker.rs</code></a>)</>}
+  patch="relibc/9-first-weak-definition.patch"
+  test={<>No automatic test: Firefox opening YouTube, over and over</>}
+/>
+
+## What was seen
+
+Firefox fell in its first half minute about every other time it opened a page that starts OpenGL, YouTube
+for one. In a virtual machine with one processor it fell 8 times in 8. Its heap had been written over, in
+two ways, both from Mesa being loaded. One is on this page; the other is in
+[thread-local variables after dlopen](/docs/fixes/relibc/dlopen-tls).
+
+## Where it came from
+
+When a symbol is defined in more than one loaded object, the dynamic linker looks through them in order
+and takes the first global definition it meets. A weak definition is taken only when there is no global
+one, and of several weak ones it kept the last: each one it met took the place of the one before
+([`src/ld_so/linker.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/ld_so/linker.rs#L271)).
+
+```rust title="src/ld_so/linker.rs (before the change)"
+if binding.is_global() {
+    return Some((sym, binding, obj.clone()));
+}
+
+res = Some((sym, binding, obj.clone()));
+```
+
+That mattered because of one prebuilt package. The three libraries of `nspr` (`libplds4`, `libplc4`,
+`libnspr4`, 5.5 MB each) each carry a whole copy of the C library inside them. `regcomp`, `regexec` and
+`regfree` are weak in the C library, so for every program that loads NSPR they were taken from one of those
+copies, not from the C library itself. Mesa reads its configuration with them when OpenGL starts. The
+real C library allocated the memory, and the copy's `regfree` gave it back to the copy's own heap, which had
+never been used and knew nothing of it.
+
+## The change
+
+Of several weak definitions the first one is taken, as it is of several global ones.
+
+```rust title="src/ld_so/linker.rs (after the change)"
+res.get_or_insert((sym, binding, obj.clone()));
+```
+
+## The test that stands guard
+
+There is no automatic test. Firefox opening YouTube in a virtual machine with one processor fell 8 times
+in 8 before, 4 times in 8 with this change alone, and not once in 16 with the correction of 2026-12-07 to
+[the thread-local variables of libraries opened with dlopen](/docs/fixes/relibc/dlopen-tls) as well.

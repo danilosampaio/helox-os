@@ -1,0 +1,72 @@
+---
+title: A disk's cache written out
+description: A power cut could leave the file system unreadable. Nothing in Redox ever told a disk to write out its own cache, and an NVMe drive may keep a header and lose what it points to.
+---
+
+<Facts
+  part={<>The disk drivers' shared code (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/driver-block/src/lib.rs#L89"><code>drivers/storage/driver-block</code></a>) and the NVMe driver (<code>nvmed</code>)</>}
+  patch="base/storage-flush.patch"
+  test={<><code>power_cut_with_a_volatile_disk_cache_keeps_what_was_committed</code> in redoxfs (from <a href="https://github.com/danilosampaio/helox-os/blob/main/recipe/redoxfs/zz-s-disk-flush.patch"><code>recipe/redoxfs/zz-s-disk-flush.patch</code></a>), run by <code>./test.sh</code>; the <code>power cut</code> checks of <code>./test.sh --vm</code></>}
+/>
+
+## What was seen
+
+In a virtual machine whose disk keeps writes in a cache of its own, as an NVMe drive does, the machine
+was cut off while it wrote files. At the next start the file system would not open again: RedoxFS
+said `INCORRECT HASH`.
+
+## Where it came from
+
+A disk with a volatile write cache says a write is done when the data is in its cache, not on the
+medium. It puts the cache on the medium later, in any order it likes. A program that needs one write to
+last before another has to ask the disk to flush its cache in between. NVMe has a command for that,
+Flush.
+
+RedoxFS writes a transaction as new blocks and then a new header that points to them. That is only safe
+if the blocks reach the medium before the header. Nothing in Redox could ask for it:
+
+- the trait every disk driver implements,
+  [`Disk`](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/driver-block/src/lib.rs#L89),
+  has `read` and `write` and no flush;
+- the disk schemes answer no `fsync`: neither the plain one
+  ([`lib.rs`](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/driver-block/src/lib.rs#L674))
+  nor the ring of requests the file system uses
+  ([`ring.rs`](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/driver-block/src/ring.rs#L879));
+- the NVMe driver never sends Flush;
+- and RedoxFS writes its header without asking for one.
+
+So a power cut could keep the new header and lose some of the blocks it points to. The header's hash
+then does not match what the blocks hold, and the file system refuses to open.
+
+## The change
+
+This patch gives the drivers a way to flush, and its twin in RedoxFS (`redoxfs/zz-s-disk-flush.patch`)
+uses it.
+
+- `Disk` gets `flush`, which does nothing unless a driver says otherwise.
+- `fsync` on a disk or on one of its partitions reaches its driver's `flush`. `fsync` on a ring flushes
+  the disks of the ring's file table: whatever was written through the ring and completed before it.
+- The NVMe driver sends Flush (opcode 0) for its namespace and waits for it to complete.
+
+```rust title="drivers/storage/nvmed/src/main.rs (after the change)"
+async fn flush(&mut self) -> syscall::Result<()> {
+    self.nvme.namespace_flush(&self.ns).await
+}
+```
+
+RedoxFS then asks for a flush before it writes a header, so the blocks are on the medium first, and once
+more after it, so the header is there before anyone hears that the transaction lasts.
+
+AHCI and USB disks still do nothing on a flush.
+
+## The test that stands guard
+
+The test in RedoxFS has a disk that behaves like an NVMe drive with a cache: writes wait in the cache,
+`flush` puts them on the medium, and when the power goes the medium keeps a pseudo-random part of what was
+still cached. It writes up to 200 files, one transaction each, cuts the power after 3 to 800 writes, and
+opens what is left. Every file whose transaction had returned must be there with its content. Without the
+flushes it fails. `./test.sh` runs it with the rest of RedoxFS's tests.
+
+The `power cut` checks of `./test.sh --vm` (`vmtest/suite.py --disk`) do the same with the real system:
+an installed disk whose writes wait in QEMU's write-back cache, which killing the VM throws away, is cut
+off three times while files are written, and is then opened on the build machine and every file checked.

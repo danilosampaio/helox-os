@@ -1,0 +1,94 @@
+---
+title: A quiet USB device holds up the others
+description: On the real PC the USB keyboard and mouse stopped answering within seconds of the sign-in screen. The controller's driver answered one request at a time, and a mouse standing still never ends its read.
+---
+
+<Facts
+  part={<>The USB controller driver, <code>xhcid</code> (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/src/main.rs#L103"><code>drivers/usb/xhcid/src/main.rs</code></a>), and the USB keyboard and mouse driver, <code>usbhidd</code></>}
+  patch="base/xhcid-usb-quiet-devices.patch"
+  test="None automatic. Checked on the real PC, a Beelink SER9."
+/>
+
+## What was seen
+
+The first two times Helox was started on the real PC (2026-12-03 and 04), the USB keyboard and mouse
+stopped answering within seconds of the sign-in screen.
+
+## Where it came from
+
+Three things, which together stopped every USB device of the controller.
+
+**One request at a time, each to its end.** `xhcid` serves the scheme that device drivers read and write
+through, and it answered its requests one after the other, each to its end
+([`main.rs`, lines 103 and 120](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/src/main.rs#L103)).
+A keyboard or mouse driver reads its device's reports from an interrupt endpoint, and such a read ends
+only when the device has something to say
+([`endpoint.rs`, line 567](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/src/xhci/scheme/endpoint.rs#L567)).
+A mouse standing still, a keyboard between two keys, a receiver's extra interface that never speaks: each
+held every other request of the controller for as long as it kept quiet.
+
+<Sequence
+  title="Before the change"
+  lanes={['Mouse driver', 'Keyboard driver', 'xhcid', 'Mouse']}
+  steps={[
+    { lane: 0, text: 'reads the next report' },
+    { lane: 2, text: 'starts the transfer, waits for it to end', note: 'Nothing else is answered meanwhile.' },
+    { lane: 3, text: 'stands still: no report', kind: 'wait' },
+    { lane: 1, text: 'key pressed: reads the report', note: 'Its request waits in line behind the mouse\'s.' },
+    { lane: 2, text: 'still waiting for the mouse', kind: 'stuck' },
+    { lane: 1, text: 'never answered', kind: 'stuck', note: 'The keyboard is dead until the mouse moves.' },
+  ]}
+/>
+
+**A request every 4 ms, to hide it.** `usbhidd` asked each device to send a report every 4 ms whether
+anything had changed or not (SET_IDLE), so that its read would end soon. Its own comment says why:
+`//TODO: dynamically create good values, fix xhcid so it does not block on each request`
+([`interface.rs`, line 118](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/input/usbhidd/src/device/interface.rs#L118)).
+Real devices often refuse that request, or ignore it, and then they did hold the others up.
+
+**A refused request halted the device.** A device refuses a request it does not know with a stall: many
+mice refuse SET_IDLE. The controller then halts the device's control endpoint until it is told to go on.
+`xhcid` reported the failure
+([`transfer.rs`, line 145](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/src/xhci/transfer.rs#L145))
+and left the endpoint halted, so the next request to that device never ended, and nothing else was
+answered meanwhile.
+
+## The change
+
+- The read of an endpoint that its device answers only when it has something to say (interrupt, towards
+  the host) is set aside, with its transfer under way, and answered when the transfer is over. Every other
+  request is answered as before. It all still happens on one thread; a second thread only reads the
+  requests from the socket, so that the first can wait for a request and for a finished transfer at once
+  (`xhcid/src/xhci/scheme/serve.rs`, new). A read that is called off leaves its transfer running, and the
+  next read gets what the device said.
+- `usbhidd` asks devices to report only on a change (SET_IDLE with a duration of 0).
+- After a refused control request, `xhcid` tells the controller to reset the halted endpoint and to go on
+  at the place in the ring where the next request will be written.
+
+```rust title="drivers/input/usbhidd/src/device/interface.rs (after the change)"
+// A report only when something changed.
+if let Err(err) = requests::set_idle(handle, 0, 0, u16::from(interface_num)) {
+```
+
+With reports only on a change, a key held down on a USB keyboard no longer repeated, and nothing in
+Redox repeated it: a USB keyboard says when a key goes down and when it comes up, and nothing in between.
+`usbhidd` now repeats the key held last itself, after 400 ms and then every 33 ms, on a thread of its own.
+
+<Sequence
+  title="After the change"
+  lanes={['Mouse driver', 'Keyboard driver', 'xhcid', 'Mouse']}
+  steps={[
+    { lane: 0, text: 'reads the next report' },
+    { lane: 2, text: 'starts the transfer, sets the read aside', kind: 'fix' },
+    { lane: 3, text: 'stands still: no report', kind: 'wait' },
+    { lane: 1, text: 'key pressed: reads the report' },
+    { lane: 2, text: 'answers the keyboard', note: 'The mouse\'s read is still waiting, and holds nobody up.' },
+    { lane: 3, text: 'moves' },
+    { lane: 2, text: 'transfer over: answers the mouse\'s read' },
+  ]}
+/>
+
+## The test that stands guard
+
+There is no automatic test. The defect showed on the real PC's own devices, and the change was checked
+there: at the next start the keyboard and mouse worked, and the desktop was used.

@@ -1,0 +1,58 @@
+---
+title: A borrowed second in a time difference
+description: A thread that looked at its work every 4 ms waited 2 s about once a second. Taking one time from another got a sign wrong when a second had to be borrowed, and timed waits by the wall clock lasted up to two seconds too long.
+---
+
+<Facts
+  part={<>relibc, the C library (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/bits_timespec/mod.rs#L34"><code>src/header/bits_timespec/mod.rs</code></a>)</>}
+  patch="relibc/9c-time-difference-borrow.patch"
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/timedwait.c"><code>vmtest/timedwait.c</code></a>, the <code>timedwait</code> check of <code>./test.sh --vm</code></>}
+/>
+
+## What was seen
+
+A thread that waits on a condition variable with a limit of 4 ms, to look at its work, should come back
+every few milliseconds. About once a second it came back after 2 seconds instead. `vmtest/timedwait.c`
+does just that: its longest round was 1998 ms.
+
+## Where it came from
+
+Many timed waits, `pthread_cond_timedwait` among them, are given their limit as a date on the wall clock. relibc turns that date into a point on
+the clock that counts from the start of the system, by taking the wall clock's present time from the limit
+and adding what is left to the other clock
+([`timespec_realtime_to_monotonic`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/time/mod.rs#L949)).
+The subtraction is `timespec::subtract`, and it had a wrong sign where a second has to be borrowed
+([`src/header/bits_timespec/mod.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/bits_timespec/mod.rs#L42)):
+
+```rust title="src/header/bits_timespec/mod.rs (before the change)"
+let time = if delta_nsec < 0 {
+    let roundup_sec = -delta_nsec / NANOSECONDS + 1;
+    timespec {
+        tv_sec: delta_sec - time_t::from(roundup_sec),
+        tv_nsec: roundup_sec * NANOSECONDS - delta_nsec,
+    }
+```
+
+Take 4.9 s from 5.1 s. The seconds give 1 and the nanoseconds give -0.8 s, so one second is borrowed: 0 s
+and 1 - (-0.8) = 1.8 s, where the answer is 0.2 s. The wait was longer than it should be by twice what the
+nanoseconds were short, up to two seconds. It happened only when the limit lay past the turn of a second,
+which for a limit of 4 ms comes about once a second.
+
+Everything that takes one time from another this way was hit: `pthread_cond_timedwait` on a condition variable
+of the usual kind, `pthread_mutex_timedlock`, `sem_timedwait`, the timed read-write locks, and what a timer
+says it has left.
+
+## The change
+
+One sign: the borrowed seconds, less what was short.
+
+```rust title="src/header/bits_timespec/mod.rs (after the change)"
+tv_nsec: roundup_sec * NANOSECONDS + delta_nsec,
+```
+
+## The test that stands guard
+
+`vmtest/timedwait.c` has one thread wait on a condition variable with a 4 ms limit, over and over, while
+another takes and gives back the same mutex at odd moments, and prints the longest round each second for
+eight seconds. The longest round was 1998 ms before the change and 12 ms after. `./test.sh --vm` runs it on
+each image as the `timedwait` check, which fails if the longest round reaches 200 ms.

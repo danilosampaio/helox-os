@@ -1,0 +1,97 @@
+---
+title: An acknowledgement that went out half a second late
+description: Once its clock ran, the network stack still did what it does by the clock too late. It asked for its next look at the clock only at each look, never when a packet made something due sooner.
+---
+
+<Facts
+  part={<>netstack, the network stack (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/mod.rs#L174"><code>netstack/src/scheme/mod.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/tcp.rs#L82"><code>netstack/src/scheme/tcp.rs</code></a>)</>}
+  patch="base/netstack-wake-in-time.patch"
+  test="None automatic."
+/>
+
+## What was seen
+
+After [the stack's clock was made to run](/docs/fixes/base/netstack-tcp-timing), what TCP does by the
+clock still happened late. An acknowledgement that smoltcp holds back for 10 ms went out up to half a
+second later, and the other side of a connection waits for that acknowledgement before it sends the rest
+of an answer.
+
+A second limit showed in the same work: a connection could hold only 64 KiB of what came in and was not
+read yet. That is also the most the other side may send before it waits for us, and 64 KiB is the most TCP
+can offer without window scaling: across 20 ms, 25 Mb/s at best, whatever the line.
+
+## Where it came from
+
+The stack wakes for three kinds of things: a packet from a network card, a request from a program (open,
+read, write on a socket), and the clock. Each of them runs `poll`, which hands smoltcp the time and returns
+how soon smoltcp wants to be looked at again (between 10 ms and 500 ms). Only the clock's wake-up used that
+answer to ask the clock for the next one
+([`on_time_event`](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/mod.rs#L203)).
+After a packet or a request the answer was thrown away
+([lines 174 to 201](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/mod.rs#L174)).
+
+So when a packet came in and made an acknowledgement due in 10 ms, nothing asked the clock for a look in
+10 ms. The look already asked for stood, and with nothing going on that one was up to half a second away.
+
+The buffers were `vec![0; 0xffff]`, both ways, for every TCP socket
+([`tcp.rs` lines 82 and 83](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/tcp.rs#L82)).
+
+<Sequence
+  title="Before the change"
+  lanes={['Network stack', 'Clock', 'Other side']}
+  steps={[
+    { lane: 0, text: 'looks at the clock: nothing due, next look in 500 ms', note: 'At rest, the longest wait.' },
+    { lane: 2, text: 'sends the first part of an answer' },
+    { lane: 0, text: 'packet in: an acknowledgement is due in 10 ms', kind: 'wait', note: 'poll says so, and the stack throws that away.' },
+    { lane: 2, text: 'waits for the acknowledgement', kind: 'wait' },
+    { lane: 1, text: 'wakes the stack, 500 ms after it was asked', kind: 'stuck', note: 'The look asked for before the packet came.' },
+    { lane: 0, text: 'sends the acknowledgement, almost half a second late' },
+    { lane: 2, text: 'sends the rest of the answer' },
+  ]}
+/>
+
+## The change
+
+After every packet and every request the stack now does what it did only at the clock's wake-up: it asks
+for a look in time, when what is due comes sooner than the look already asked for. `timer` now means
+when the clock is next looked at.
+
+```rust title="netstack/src/scheme/mod.rs (after the change)"
+fn look_again_in(&mut self, timeout: Duration) -> Result<()> {
+    let now = ::std::time::Instant::now();
+    let at = now + ::std::time::Duration::from_millis(timeout.total_millis());
+    let lost = now > self.timer + ::std::time::Duration::from_secs(1);
+    if at + Self::CLOCK_SLACK < self.timer || lost {
+        self.timer = at;
+        self.schedule_time_event(timeout)?;
+    }
+    Ok(())
+}
+```
+
+The clock may wake the stack up to 3 ms early (`CLOCK_SLACK`). A wake-up that was asked for before a
+sooner one replaced it is not taken as the look that was due: the sooner one is still to come. If the
+look that was due is more than a second overdue, as if it had been lost, a new one is asked for anyway.
+
+The buffers grow to 1 MiB for what comes in and 512 KiB for what goes out, for a connection a program
+opens and for each one a listener accepts.
+
+<Sequence
+  title="After the change"
+  lanes={['Network stack', 'Clock', 'Other side']}
+  steps={[
+    { lane: 0, text: 'looks at the clock: nothing due, next look in 500 ms' },
+    { lane: 2, text: 'sends the first part of an answer' },
+    { lane: 0, text: 'packet in: an acknowledgement is due in 10 ms', kind: 'fix', note: 'Sooner than the look asked for, so a look in 10 ms is asked for.' },
+    { lane: 1, text: 'wakes the stack 10 ms later' },
+    { lane: 0, text: 'sends the acknowledgement' },
+    { lane: 2, text: 'sends the rest of the answer' },
+    { lane: 1, text: 'the look asked for first comes too', note: 'Not the one that was due: the stack does not take it as such.' },
+  ]}
+/>
+
+## The test that stands guard
+
+There is no automatic test for this, and no measurement of before and after is kept in the repository.
+The `network` check of `./test.sh --vm` fetches its test programs from the host over TCP, through this
+stack, so a stack that no longer moved data would fail it.

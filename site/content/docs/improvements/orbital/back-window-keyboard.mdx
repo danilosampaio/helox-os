@@ -1,0 +1,83 @@
+---
+title: A desktop at the back that takes the keyboard
+description: Orbital never gave the keyboard to a window it keeps behind the others. Helox's desktop is such a window, and it has fields to type into.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window_order.rs#L25"><code>src/window_order.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1498"><code>src/scheme.rs</code></a>)</>}
+  patch="orbital/1-back-window-focus.patch"
+  test="None of its own (see below)"
+/>
+
+## What it is for
+
+Helox's desktop is one window that holds a web page: the strip at the top, the dock, the app list, the
+sign-in screen. That window has to stay behind every app's window, and our change to GTK makes
+it a window Orbital keeps at the back ([a desktop window in GTK](/docs/improvements/gtk3/desktop-window)).
+But the desktop also has things to type into, the name and password at sign-in first of all. Orbital kept a window at the back behind the others, and it also kept the
+keyboard away from it.
+
+## How Redox did it before
+
+Orbital gives each window a level: at the back, normal, or in front
+([`src/window_order.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window_order.rs#L5)).
+It keeps two orders. The focus order says who has the keyboard: the first window in it
+([`focused`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window_order.rs#L62)).
+The drawing order is the focus order sorted by level
+([`rezbuffer`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window_order.rs#L52)).
+
+A window at the back was left out of the keyboard in two places:
+
+1. When it opened, it went to the end of the focus order, not the front
+   ([`add_window`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window_order.rs#L25)).
+2. When it was clicked, the keyboard moved to it only "if a front or normal window"
+   ([`src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1498)).
+
+That is right for a picture behind the windows, which has nothing to type into. It is wrong for a desktop.
+
+<Sequence
+  title="Before the change"
+  lanes={['Orbital', 'Desktop window', 'App window']}
+  steps={[
+    { lane: 2, text: 'has the keyboard' },
+    { lane: 0, text: "a click on a field of the desktop's page", note: 'The desktop is kept at the back.' },
+    { lane: 0, text: 'window at the back: the keyboard stays where it was', kind: 'stuck' },
+    { lane: 1, text: 'gets the click, and no key', kind: 'stuck' },
+    { lane: 2, text: 'gets what is typed next', note: 'The letters go to the app, not to the field.' },
+  ]}
+/>
+
+## The change
+
+Both places now treat a window at the back like any other. Its level still decides where it is drawn,
+so it stays behind the app windows while it has the keyboard.
+
+```rust title="src/window_order.rs (after the change)"
+pub(crate) fn add_window(&mut self, id: WindowId, zorder: WindowZOrder) {
+    // A window at the back takes the keyboard like any other: only where it is drawn differs
+    // (the web desktop is such a window, and has things to type into).
+    let _ = zorder;
+    self.focus_order.push_front(id);
+}
+```
+
+In `src/scheme.rs` the test on the level is gone: a click on a window at the back calls
+`make_focused` as for any window.
+
+<Sequence
+  title="After the change"
+  lanes={['Orbital', 'Desktop window', 'App window']}
+  steps={[
+    { lane: 2, text: 'has the keyboard' },
+    { lane: 0, text: "a click on a field of the desktop's page" },
+    { lane: 0, text: "the keyboard goes to the desktop's window", kind: 'fix' },
+    { lane: 1, text: 'gets what is typed', note: 'It is still drawn behind the app window.' },
+  ]}
+/>
+
+## How it was checked
+
+No test checks this alone. The `sign-in` check of
+[`vmtest/suite.py`](https://github.com/danilosampaio/helox-os/blob/main/vmtest/suite.py) leans on it: it
+presses Enter on the sign-in page, which is in the desktop's window, and wants the desktop to come up after
+it. That only happens when the key reaches that window.

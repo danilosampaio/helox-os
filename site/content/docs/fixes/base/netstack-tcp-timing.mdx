@@ -1,0 +1,88 @@
+---
+title: The network stack's clock stood still
+description: Answers came one question late, the terminal was one keystroke behind, and apps took 9 to 14 s to open. The stack gave its TCP library the same time at every look.
+---
+
+<Facts
+  part={<>netstack, the network stack (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/mod.rs#L240"><code>netstack/src/scheme/mod.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/tcp.rs#L86"><code>netstack/src/scheme/tcp.rs</code></a>)</>}
+  patch="base/netstack-tcp-timing.patch"
+  test="None automatic. Measured by hand in a VM, before and after."
+/>
+
+## What was seen
+
+The desktop's pages talk to the bridge, the program that reaches the system for them, over TCP
+connections on the machine itself. Everything over those connections was slow in an odd way: an answer
+came one question late, the terminal was one keystroke behind what was typed, and an app took 9 to 14 s to
+open after the click.
+
+## Where it came from
+
+Redox's network stack is built on smoltcp, a TCP library that keeps no clock of its own: at each look
+(`poll`) the stack tells it what time it is, and smoltcp does what has come due by then. The stack told it
+`Instant::from(self.timer)`
+([`mod.rs` line 240](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/mod.rs#L240)),
+and `timer` is the moment the stack started, set once
+([line 135](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/mod.rs#L135))
+and never changed. smoltcp's conversion of a moment does not say how long ago that moment was: it counts
+from a point of its own, taken at its first call
+([`smoltcp/src/time.rs` in 0.14.0](https://docs.rs/smoltcp/0.14.0/src/smoltcp/time.rs.html#106)). The same
+moment gives the same time at every look, so for smoltcp the clock stood still, and nothing that waits
+for a time ever happened.
+
+One such thing is the delayed acknowledgement: smoltcp holds back the acknowledgement of what came in for
+[10 ms](https://docs.rs/smoltcp/0.14.0/src/smoltcp/socket/tcp.rs.html#300), so that it can go out with the
+answer. Another is the usual rule on the sending side (Nagle's): a small piece is not sent while an
+earlier one is not acknowledged. Together, on a stopped clock, the second small piece on a connection
+waited until the other side had something to say.
+
+<Sequence
+  title="Before the change"
+  lanes={['Writer', 'Network stack', 'Reader']}
+  steps={[
+    { lane: 0, text: 'writes a small piece: question 1', note: 'Nothing is waiting for an acknowledgement, so it goes out at once.' },
+    { lane: 1, text: 'question 1 arrives: hold the acknowledgement back for 10 ms', kind: 'wait', note: 'To send it with an answer, if one comes soon.' },
+    { lane: 0, text: 'writes a small piece: question 2', kind: 'wait', note: 'Held: question 1 is not acknowledged yet.' },
+    { lane: 1, text: 'every look at the clock gives the same time', kind: 'stuck', note: 'The 10 ms never pass, so the acknowledgement never goes out by itself.' },
+    { lane: 2, text: 'answers question 1', note: 'The acknowledgement goes out with the answer.' },
+    { lane: 0, text: 'question 2 goes out only now', note: 'One answer late: what was seen as a terminal one keystroke behind.' },
+  ]}
+/>
+
+## The change
+
+The stack now gives smoltcp the time it is at each look:
+
+```rust title="netstack/src/scheme/mod.rs (after the change)"
+let timestamp = Instant::from(::std::time::Instant::now());
+```
+
+The patch also turns Nagle's rule off for every TCP socket the stack makes, for a connection a program
+opens and for each one a listener accepts (`socket.set_nagle_enabled(false)`). A program cannot ask for
+that itself here: `TCP_NODELAY` is unknown to Redox's C library. And when nothing else stirs the stack, it
+looks at its clock only every half second
+([`MAX_CHECK_TIMEOUT`](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/mod.rs#L75)),
+so a held piece could still wait that long. Why the clock was looked at so late is a story of its own:
+[An acknowledgement that went out half a second late](/docs/fixes/base/netstack-wake-in-time).
+
+<Sequence
+  title="After the change"
+  lanes={['Writer', 'Network stack', 'Reader']}
+  steps={[
+    { lane: 0, text: 'writes a small piece: question 1' },
+    { lane: 1, text: 'question 1 arrives: hold the acknowledgement back for 10 ms', kind: 'wait' },
+    { lane: 0, text: 'writes question 2: it goes out at once', kind: 'fix', note: 'Nagle is off: a small piece does not wait for the one before.' },
+    { lane: 1, text: 'the clock moves: after 10 ms the acknowledgement goes out', kind: 'fix' },
+    { lane: 2, text: 'answers both questions' },
+  ]}
+/>
+
+## The test that stands guard
+
+There is no automatic test for this. After the change, measured in a VM: twenty questions over the
+bridge's connections were answered in under a millisecond each, the desktop was there 2 s after signing
+in, and Terminal and Files opened 0.2 to 0.7 s after the click, against 9 to 14 s before.
+[`vmtest/apptime.py`](https://github.com/danilosampaio/helox-os/blob/main/vmtest/apptime.py) measures that
+last time (from choosing an app in the app list to its content on the screen), but it is not part of
+`./test.sh`. The `network` check of `./test.sh --vm` fetches its test programs from the host over TCP,
+through this stack.

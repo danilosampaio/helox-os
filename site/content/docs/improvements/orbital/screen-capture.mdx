@@ -1,0 +1,73 @@
+---
+title: Screenshots and screen recordings
+description: Orbital gave no program the screen. It now gives a picture of it, counts the keys that ask for one, and draws a thin bar while a recording runs.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/core.rs#L55"><code>src/core.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/compositor/mod.rs"><code>src/compositor/mod.rs</code></a>)</>}
+  patch="orbital/7-screen-capture.patch"
+  test="None automatic"
+/>
+
+## What it is for
+
+Helox keeps a record of each session on the stick it starts from: the log, and screenshots and screen
+recordings with what the person wrote about each, tied by event numbers. That is how a problem seen on a
+real machine is read afterwards. Screenshots and recordings are also for everyone: Ctrl+Alt+S, Print
+Screen or the camera in the strip keep a picture of the whole screen in the Pictures folder, and Ctrl+Alt+R
+starts and ends a recording in the Videos folder
+([`docs/real-hardware/README.md`](https://github.com/danilosampaio/helox-os/blob/main/docs/real-hardware/README.md),
+"The record of a session").
+
+The program that takes them is `helox-logs`. It needs the screen as it stands, every program's windows and
+the pointer included, and it needs the keys to work wherever the keyboard is, also when the desktop's page
+has died.
+
+## How Redox did it before
+
+Orbital served windows and nothing more: a path opened in its scheme made a window, or gave the size of a
+display ([`openat` in `src/core.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/core.rs#L326);
+the kinds of handle are in
+[`src/core.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/core.rs#L55)).
+A program could see its own windows, not the screen. A key went to the window with the keyboard
+([`src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1090)).
+
+## The change
+
+**The screen.** `/scheme/orbital/screen` reads as the first display as it was when the file was opened:
+its width and its height, four bytes each with the low byte first, then its pixels, four bytes each (blue,
+green, red, and one that means nothing). The pointer is in the picture also when the display's own
+hardware draws it: Orbital blends it in.
+
+**The keys.** A program that keeps captures writes `capture on` to the list of windows
+([a list of the windows that takes orders](/docs/improvements/orbital/window-list)). From then on
+Ctrl+Alt+S and Ctrl+Alt+R are counted, and go to no window. `capture shot` and `capture record`, written to
+the same list, count the same; the desktop's buttons use them. `/scheme/orbital/capture` reads as the two
+counts since Orbital started:
+
+```text
+shots 3 records 1
+```
+
+`helox-logs` reads that file, and when a count has grown it reads the screen. It takes the screenshot, or
+starts or ends the recording, itself.
+
+**The bar.** `capture bar RRGGBB` draws a bar four dots high along the top of the screen, over everything,
+in that colour; `capture bar off` takes it away. That is how a person sees that a recording runs.
+
+```rust title="src/scheme.rs (after the change)"
+fn capture_command(&mut self, what: &str) -> Result<()> {
+    match what {
+        "on" => self.capture = true,
+        "off" => self.capture = false,
+        "shot" if self.capture => self.capture_shots += 1,
+        "record" if self.capture => self.capture_records += 1,
+        "shot" | "record" => {}
+        // ... "bar RRGGBB" and "bar off"
+```
+
+## How it was checked
+
+There is no automatic test. It was tried in a VM shaped like the real PC (24 processors, 1920x1080) before
+it went on the stick, and the screenshots and recordings of the record of a session have been made with it
+since.

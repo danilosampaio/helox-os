@@ -1,0 +1,51 @@
+---
+title: GTK takes the keyboard layout it is told
+description: GTK's Orbital back end had the American layout written in, so a Brazilian keyboard typed as an American one in the desktop. It now reads XKB_DEFAULT_LAYOUT.
+---
+
+<Facts
+  part={<>GTK's Orbital back end (<a href="https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkkeys-orbital.c#L548"><code>gdk/orbital/gdkkeys-orbital.c</code></a>)</>}
+  patch="gtk3/keyboard-layout.patch"
+  test="None automatic"
+/>
+
+## What was seen
+
+Helox's image is set for a Brazilian ABNT2 keyboard. Outside the desktop, Redox's input daemon has the
+Brazilian table, with its dead keys. In the desktop and in any other GTK window, the keys gave what they
+give on an American keyboard.
+
+## Where it came from
+
+Redox's input daemon turns each key into a character by its own table, and passes both on. GTK does not use
+the daemon's character: it takes the key's number and looks it up in the keyboard tables of X, through
+libxkbcommon. The back end chose those tables once, with the layout written in
+([`_gdk_orbital_keymap_new`](https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkkeys-orbital.c#L548)):
+
+```c title="gdk/orbital/gdkkeys-orbital.c (Redox)"
+names.rules = "evdev";
+names.model = "pc105";
+names.layout = "us";
+names.variant = "";
+```
+
+## The change
+
+The layout is the one `XKB_DEFAULT_LAYOUT` names, with the variant `XKB_DEFAULT_VARIANT` names, as
+libxkbcommon would take them by itself. When nothing is said, or what is said is a layout libxkbcommon does
+not know, the back end falls back to the American one, so a wrong name never leaves GTK without a keyboard.
+
+```c title="gdk/orbital/gdkkeys-orbital.c (after the change)"
+names.layout = g_getenv ("XKB_DEFAULT_LAYOUT") ? g_getenv ("XKB_DEFAULT_LAYOUT") : "us";
+names.variant = g_getenv ("XKB_DEFAULT_VARIANT") ? g_getenv ("XKB_DEFAULT_VARIANT") : "";
+```
+
+The layout is chosen in one place, `/etc/webdesk/keymap` (`br` in the image), and Settings changes it. The
+session script, `websession`, turns it into `XKB_DEFAULT_LAYOUT` and `XKB_DEFAULT_VARIANT` for GTK
+([`recipe/webdesk/websession`](https://github.com/danilosampaio/helox-os/blob/main/recipe/webdesk/websession));
+the input daemon got its Brazilian table from another patch, `recipe/base/inputd-keymap-br.patch`.
+
+## The test that stands guard
+
+There is no automatic test. It was seen working on Redox in a VM, with the rest of the first version of the
+desktop.

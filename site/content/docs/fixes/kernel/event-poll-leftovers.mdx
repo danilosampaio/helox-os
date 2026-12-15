@@ -1,0 +1,89 @@
+---
+title: A poll that left things behind
+description: Every GTK program, Firefox's page process among them, polled millions of times without ever sleeping, and after some fifteen minutes the kernel ran out of memory. A poll that did not wait left its timeout and its files registered.
+---
+
+<Facts
+  part={<>The kernel (<a href="https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/scheme/event.rs#L109"><code>src/scheme/event.rs</code></a>)</>}
+  patch="kernel/event-poll-leftovers.patch"
+  test="No automatic test"
+/>
+
+## What was seen
+
+Two things, with one cause. Programs built on GLib's main loop, which is every GTK program and so
+Firefox's page process, kept a processor busy while doing nothing: one of Firefox's processes made 3.7
+million `poll` calls in 40 seconds. And after some fifteen minutes of a session the kernel ran out of
+memory, `failed to allocate kernel heap` in `WaitQueue::send_locked`, and everything stopped.
+
+## Where it came from
+
+The kernel serves `poll` as one call on an event queue kept for the thread. The call registers the
+files it was given (and a timeout, as one more event), waits for an event, and then registers the files
+again with no flags, which takes them off
+([`src/scheme/event.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/scheme/event.rs#L109)).
+But the wait could end the call before it got there:
+
+```rust title="src/scheme/event.rs (before the change)"
+let bytes_read = match queue.read(output_remain, block, token) {
+    Ok(bytes) => bytes,
+    Err(Error { errno: EAGAIN }) => return Ok(nval_count * size_of::<Event>()),
+    Err(e) => return Err(e),
+};
+```
+
+`EAGAIN` is what comes back when nothing was ready and the caller would not wait. A signal that ends the
+wait comes back as the other error. In both cases the call left with everything still registered.
+
+The timeout was the worse half. A timeout is kept in the queue until a wait that blocks takes it
+([`src/event.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/event.rs#L46));
+a call that does not wait never takes it. So the zero timeout of a poll that would not wait stayed for
+the next poll, and that one, however long it meant to wait, found a timeout of zero and came back at
+once with nothing. GLib's main loop does exactly this: it asks first without waiting, then waits with no
+limit. It never slept again.
+
+<Sequence
+  title="Before the change"
+  lanes={['GLib main loop', 'Kernel']}
+  steps={[
+    { lane: 0, text: 'poll(files, timeout 0): just looking' },
+    { lane: 1, text: 'registers the files and a timeout of 0' },
+    { lane: 1, text: 'nothing ready, no wait: EAGAIN, returns at once', note: 'The files and the timeout stay registered.' },
+    { lane: 0, text: 'poll(files, no limit): now wait' },
+    { lane: 1, text: 'takes the timeout it finds: 0', kind: 'stuck' },
+    { lane: 1, text: 'returns at once: timed out, nothing ready', kind: 'stuck' },
+    { lane: 0, text: 'goes round again, and again', kind: 'stuck', note: '3.7 million polls in 40 seconds.' },
+  ]}
+/>
+
+The files were the other half. Left registered, they went on sending their events to the queue, which is
+read only at the thread's next poll, if ever. A thread that polled once and went on working let the
+events pile up in the kernel's memory until there was none.
+
+## The change
+
+What a call registers goes when the call ends, however it ends: the read's result is kept, the files are
+taken off, and only then is the result looked at.
+
+```rust title="src/scheme/event.rs (after the change)"
+let read = queue.read(output_remain, block, token);
+
+if write_len > 0 {
+    // ... register every file again with no flags, which takes it off
+}
+
+let bytes_read = match read {
+    Ok(bytes) => bytes,
+    Err(Error { errno: EAGAIN }) => 0,
+    Err(e) => return Err(e),
+};
+```
+
+And a call starts by throwing away what an earlier one left in the queue, the timeout and any events
+(`EventQueue::clear`). An event that came for an earlier call, after that call had read its answer, says
+nothing about the files of this one.
+
+## The test that stands guard
+
+There is no automatic test. The defect was found by counting the polls of one of Firefox's processes
+(3.7 million in 40 seconds), and by the kernel's own error when its memory ran out.

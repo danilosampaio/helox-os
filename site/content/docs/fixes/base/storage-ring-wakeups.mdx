@@ -1,0 +1,87 @@
+---
+title: Lost wake-ups on the disk ring
+description: Every file of the system could wait 15 seconds. The file system and the disk driver each said "I sleep" and then looked at the other, with nothing to keep the processor from doing the two in the other order.
+---
+
+<Facts
+  part={<>The ring between the file system and a disk driver (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/driver-block/src/ring.rs#L37"><code>drivers/storage/driver-block/src/ring.rs</code></a>)</>}
+  patch="base/storage-ring-wakeups.patch"
+  test="None automatic: found by reading the code."
+/>
+
+## What was seen
+
+Once, in a virtual machine, the system went silent for some 28 seconds and then went on. It was not
+seen again. Reading the code for what could explain it found a wait that
+can be missed on both sides, with a deadline of 15 seconds behind it.
+
+## Where it came from
+
+RedoxFS and the disk's driver talk through a ring in shared memory: requests go one way, answers the
+other. Neither spins while the other works. A side that finds the ring empty marks in the ring's header
+that it waits, looks once more whether something came meanwhile, and goes to sleep. A side that puts
+something in the ring then looks whether the other waits, and if so wakes it.
+
+That is two programs, each writing one word and then reading the other's. The `redox-rings` crate
+writes the "I wait" mark with release order and reads the ring's tail with acquire order
+(`pop_async` in its `src/sync/mod.rs`). Those orders do not keep a write and a later read of another
+word in place: a processor may let the read go first, while the write still sits in its store buffer.
+If both sides do that at the same moment, neither sees the other. The driver sleeps with a request in its
+ring, and the file system, which did not see the mark, sends no wake-up.
+
+The file system's wait for an answer has a deadline: 15 seconds
+([`src/disk/ring.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/disk/ring.rs#L264)
+in RedoxFS). When it passes, it wakes the driver anyway, which is why the system came back. A comment
+there already asks whether to "always notify_on_tail ahead to avoid race condition from is_wait_head?".
+Meanwhile every program that touches a file waits, since every file goes through this one ring.
+
+<Sequence
+  title="Before the change"
+  lanes={['File system', 'Disk driver']}
+  steps={[
+    { lane: 1, text: 'ring empty: marks "I wait" in the header', note: 'The mark is written, but may still sit in the processor.' },
+    { lane: 0, text: 'puts a request in the ring', note: 'Its write of the tail may also still sit in its processor.' },
+    { lane: 1, text: 'looks at the tail again: nothing new', note: 'The read went ahead of the other side\'s write.' },
+    { lane: 0, text: 'looks for the mark: not there, no wake-up', note: 'And this read went ahead of the driver\'s mark.' },
+    { lane: 1, text: 'sleeps on its pipe', kind: 'stuck' },
+    { lane: 0, text: 'waits for the answer', kind: 'stuck', note: 'Every file of the system waits behind it.' },
+    { lane: 0, text: '15 seconds later: wakes the driver anyway', kind: 'wait' },
+  ]}
+/>
+
+## The change
+
+On both sides a full memory barrier now stands between writing one's own word and reading the other's,
+and the reading is done again after it. With the barrier, at least one of the two sees the other: either
+the driver sees the request and does not sleep, or the file system sees the mark and wakes it.
+
+```rust title="drivers/storage/driver-block/src/ring.rs (after the change)"
+fence(Ordering::SeqCst);
+if self.1.load(Ordering::Acquire) & INDEX_MASK != expected_tail {
+    return FutexWaitResult::Stale;
+}
+```
+
+The driver does the same for answers: after it puts one in the ring, a barrier, and a fresh look whether
+the file system waits for it. Its twin in RedoxFS (`redoxfs/zz-v-ring-wakeups.patch`) puts the barrier
+before the file system looks for the driver's mark, and makes the deadline one second: when it passes the
+wait simply goes on, so a short one costs nothing and bounds what a lost wake-up can cost.
+
+<Sequence
+  title="After the change"
+  lanes={['File system', 'Disk driver']}
+  steps={[
+    { lane: 1, text: 'ring empty: marks "I wait" in the header' },
+    { lane: 0, text: 'puts a request in the ring' },
+    { lane: 1, text: 'barrier, then looks at the tail again', kind: 'fix' },
+    { lane: 0, text: 'barrier, then looks for the mark', kind: 'fix', note: 'At least one of the two looks now sees the other side.' },
+    { lane: 1, text: 'sees the request: does not sleep', note: 'Or the file system sees the mark and wakes it.' },
+    { lane: 1, text: 'answers' },
+  ]}
+/>
+
+## The test that stands guard
+
+There is none. The stall was seen once and could not be brought back, so the change rests on reading
+the code. The file system's checks of `./test.sh --vm` (`kept pages`, `files`, `read whole`) go through
+this ring all the time, but nothing in them provokes the race.

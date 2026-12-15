@@ -1,0 +1,113 @@
+---
+title: A driver for the Realtek RTL8125
+description: The real PC's cable network card, a Realtek RTL8125 (2.5 Gb/s), had no driver in Redox. Helox adds one, as a second chip inside Redox's RTL8168 driver, and the real card taught it three things.
+---
+
+<Facts
+  part={<>The Realtek network driver, <code>rtl8168d</code> (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/net/rtl8168d/src/main.rs#L66"><code>drivers/net/rtl8168d</code></a>)</>}
+  patch="base/rtl8125.patch"
+  test="None automatic: no VM has the card. Checked on the real card handed to a VM, and in sessions on the real PC."
+/>
+
+## What was missing
+
+The real PC, a Beelink SER9, has two network cards: a Realtek RTL8125 for the cable and an Intel AX200
+for wireless. Redox had a driver for neither. Before Helox's network stack learned to start without an
+adapter, that meant no sign-in screen at all; after it, a machine with no network.
+
+## What Redox had
+
+Redox's `rtl8168d` drives the RTL8168 and RTL8169
+([`config.toml`](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/net/rtl8168d/config.toml)).
+The RTL8125 keeps the same rings of descriptors in memory, but its interrupt and transmit registers are
+elsewhere, and it is started through the chip's indirect ("OCP") registers.
+
+## The driver
+
+`device8125.rs` is a second chip inside `rtl8168d`, picked by the card's device id, `0x8125`. Its start
+follows Linux's `r8169` for the RTL8125B, without that driver's tuning of the cable side: the chip's own
+defaults negotiate the link. The negotiation is left alone when it is already under way, since starting
+it over takes the link away for about three seconds.
+
+It says in the log, every ten seconds in which anything changed, how many interrupts came and for what
+causes, how many packets it received (and how many damaged) and sent (and gave up), where it stands in
+the receive ring, and the state and speed of the link. On a machine with no way to look into the driver,
+the log is all there is, and the three changes below came from it.
+
+## What the real card taught it
+
+**An interrupt that never came again.** The chip tells of a cause (a packet received, a packet sent, the
+link changed) by a message, and only at the moment it goes from having no cause standing to having one.
+The first driver read the causes and then cleared them. A cause that arrived between the two was left
+standing, nobody was told, and that moment never came again. On the real PC (2026-12-07) nothing was
+received from the first busy seconds on.
+
+<Sequence
+  title="Before the change"
+  lanes={['RTL8125', 'Driver']}
+  steps={[
+    { lane: 0, text: 'packet in: a cause stands, a message is sent' },
+    { lane: 1, text: 'reads the causes' },
+    { lane: 0, text: 'another packet: a new cause, no message', note: 'A cause was already standing, so nothing changed for the chip.' },
+    { lane: 1, text: 'clears the causes it read' },
+    { lane: 0, text: 'the new cause still stands: no message ever again', kind: 'stuck' },
+    { lane: 1, text: 'waits for an interrupt', kind: 'stuck', note: 'Nothing received from then on.' },
+  ]}
+/>
+
+Now the chip is kept from interrupting while its causes are read, cleared and acted on, and let interrupt
+again after that: a cause that stands is told of at that moment. The driver also looks at the chip every
+100 ms whether it interrupted or not, so a lost interrupt costs a tenth of a second and not the network.
+And it always answers the kernel for an interrupt; Redox's main loop answered only when the chip said the
+interrupt was its own
+([`main.rs`, line 106](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/net/rtl8168d/src/main.rs#L106),
+under `//TODO: This may be causing spurious interrupts`), and an interrupt left without an answer may be
+the last one the kernel passes on.
+
+<Sequence
+  title="After the change"
+  lanes={['RTL8125', 'Driver']}
+  steps={[
+    { lane: 0, text: 'packet in: a cause stands, a message is sent' },
+    { lane: 1, text: 'tells the chip to keep quiet', kind: 'fix' },
+    { lane: 1, text: 'reads and clears the causes' },
+    { lane: 0, text: 'another packet: a new cause, kept back' },
+    { lane: 1, text: 'reads the ring, then lets the chip speak', kind: 'fix' },
+    { lane: 0, text: 'the cause stands: a message at once' },
+  ]}
+/>
+
+**An interrupt storm.** On 2026-12-09 a session on the real PC had the driver take about 170 000
+interrupts a second for eleven minutes while hardly a packet arrived: a whole processor, and the
+desktop's processor gauge swinging between 5% and 46% with nothing open. The chip stood on a cause and
+told of it again each time it was let speak. Which cause, the record does not say, since the driver then
+kept only their sum. The one that fits among those seen is "no room in the receive ring", which the
+driver cannot act on (the ring's places come back as the network stack reads), so the driver no longer
+asks to be told of it. Whatever the cause, more than 3000 interrupts between two looks of the clock now
+keep the chip quiet until the next look. The report counts each cause by its bit, and the times the chip
+was kept quiet.
+
+**A ring too short.** The next session (2026-12-10) had no storm: 21 000 interrupts in six minutes. Its
+counts said that the receive ring had run full 346 times in two minutes of video, and that 16 times the
+driver had found the chip putting packets at a place other than the one it waited at, and had gone there
+(`catch_up`, written for just that case). The chip reads eight places ahead, and the ring had 64: a few
+thousandths of a second of a fast download, each place given back only when the network stack had read
+it. It now has 256, as Linux's driver has.
+
+```rust title="drivers/net/rtl8168d/src/device8125.rs"
+// Receive ok and error, transmit ok and error, receive overflow, link change, system error.
+// Not among them: "no room in the receive ring" (bit 4).
+const INTERRUPTS: u32 = 1 << 15 | 1 << 6 | 1 << 5 | 1 << 3 | 1 << 2 | 1 << 1 | 1;
+const MOST_BETWEEN_LOOKS: u32 = 3000;
+const RECEIVE_PLACES: usize = 256;
+```
+
+What the driver does when the cable is pulled out and put back is on its own page:
+[a pulled cable gives its address back](/docs/fixes/base/wired-link-state).
+
+## How it was checked
+
+There is no automatic test: no VM has an RTL8125. The driver was first tried on the real card handed to a
+VM (`vmtest/pci-to-vm.sh`): an address by DHCP, HTTPS, and a 20 MB download at 0.6 to 2.3 MB/s, which is
+slow and not yet looked into. The three changes above each came from the record of a session on the real
+PC. The longer ring had not yet been on the card when it was committed.

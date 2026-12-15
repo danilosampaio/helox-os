@@ -1,0 +1,60 @@
+---
+title: The process manager died of an interrupted wait
+description: After a panic of Redox's process manager, nothing could start a process. A signal that arrived while it waited for work was taken as a failure.
+---
+
+<Facts
+  part={<>bootstrap, the process manager (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/bootstrap/src/procmgr.rs#L102"><code>bootstrap/src/procmgr.rs</code></a>)</>}
+  patch="base/procmgr-eintr.patch"
+  test="None automatic: the panic could not be provoked on purpose. Backed by reading the code."
+/>
+
+## What was seen
+
+Three times in one test run, the serial console said:
+
+```
+panicked at src/procmgr.rs:102:40: failed to get next event: Interrupted system call
+```
+
+After it nothing could start a process.
+
+## Where it came from
+
+On Redox, processes are kept by a program of their own, the process manager, which runs in `bootstrap`.
+Starting a process, ending one, waiting for one and sending a signal are all requests to it. Its main loop
+waits on an event queue for the next thing to do, and took any error from that wait as fatal:
+
+```rust title="bootstrap/src/procmgr.rs (before the change)"
+let event = queue.next_event().expect("failed to get next event");
+```
+
+([line 102](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/bootstrap/src/procmgr.rs#L102)).
+A signal that arrives during a wait ends the wait with `EINTR`, "interrupted", which is not a failure:
+the usual answer is to wait again. The read of requests a few lines below does just that
+([line 110](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/bootstrap/src/procmgr.rs#L110)).
+The wait for events did not, so the process manager died, and with it every later attempt to start a
+process.
+
+## The change
+
+The wait for the next event is tried again when a signal interrupts it. Any other error still ends the
+process manager, as before.
+
+```rust title="bootstrap/src/procmgr.rs (after the change)"
+let event = loop {
+    match queue.next_event() {
+        Ok(event) => break event,
+        Err(e) if e.errno == EINTR => continue,
+        Err(e) => panic!("failed to get next event: {e}"),
+    }
+};
+```
+
+## The test that stands guard
+
+There is no automatic test. The panic could not be provoked on purpose afterwards, with or without the
+change, so the change rests on reading the code. It was found while programs hung with more than one
+processor, and it was not the cause of those hangs.
+
+The same holds for Redox's drivers: one that unwraps the result of a read is one signal away from a panic.

@@ -1,0 +1,67 @@
+---
+title: A desktop window, and a window kept in front
+description: GTK's Orbital back end ignored a window marked as a desktop and the request to keep a window above the others. Both now become what Orbital has for them.
+---
+
+<Facts
+  part={<>GTK's Orbital back end (<a href="https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkwindow-orbital.c#L280"><code>gdk/orbital/gdkwindow-orbital.c</code></a>)</>}
+  patch="gtk3/desktop-window.patch"
+  test="None automatic"
+/>
+
+## What it is for
+
+Helox's desktop is a GTK program, `webdesk-view`, with one window that holds a web page. That window has to
+stay behind every app's window, with no title bar and no way to close it. And for what it shows over
+everything, the app list and the locked screen, it has to come in front of all the windows for a while and
+then go back behind them.
+
+GTK has a word for each. A program marks a window as a desktop with
+`gtk_window_set_type_hint(window, GDK_WINDOW_TYPE_HINT_DESKTOP)`, and asks for it to be kept above the
+others with `gtk_window_set_keep_above`. Orbital has what both need: a window can be kept at the back or in
+front, borderless and unclosable. Between them, GTK's Orbital back end passed neither on.
+
+## How Redox did it before
+
+When the back end makes Orbital's window, it gives a pop-up window no border, no close button and a place
+in front, and gives any other window a border it can be resized by
+([`gdk_orbital_window_create_surface`](https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkwindow-orbital.c#L280)):
+
+```c title="gdk/orbital/gdkwindow-orbital.c (Redox)"
+flags |= is_popup ? (ORB_WINDOW_BORDERLESS | ORB_WINDOW_UNCLOSABLE | ORB_WINDOW_FRONT)
+                  : ORB_WINDOW_RESIZABLE;
+```
+
+A desktop was an ordinary window. And keeping a window above did nothing at all
+([`gdkwindow-orbital.c`](https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkwindow-orbital.c#L1058)):
+
+```c title="gdk/orbital/gdkwindow-orbital.c (Redox)"
+static void gdk_orbital_window_set_keep_above (GdkWindow *window, gboolean setting) {}
+```
+
+## The change
+
+A window marked as a desktop is made borderless, unclosable and kept at the back
+(`ORB_WINDOW_BORDERLESS | ORB_WINDOW_UNCLOSABLE | ORB_WINDOW_BACK`).
+
+`gtk_window_set_keep_above` now sets Orbital's flag for a window in front, and clears it. A desktop that
+stops being kept above goes back to the back, where it came from:
+
+```c title="gdk/orbital/gdkwindow-orbital.c (after the change)"
+if (!setting && impl->hint == GDK_WINDOW_TYPE_HINT_DESKTOP)
+  orb_window_set_flag (impl->orb_window, ORB_WINDOW_BACK, true);
+else
+  orb_window_set_flag (impl->orb_window, ORB_WINDOW_FRONT, setting);
+```
+
+`webdesk-view` marks its window as a desktop, and turns the page's `front 0 1` and `front 0 0` into
+`gtk_window_set_keep_above`
+([`recipe/webdesk/webdesk-view.c`](https://github.com/danilosampaio/helox-os/blob/main/recipe/webdesk/webdesk-view.c)).
+
+Orbital needed changes of its own for such a desktop to be used: a window at the back did not get the
+keyboard ([a desktop at the back that takes the keyboard](/docs/improvements/orbital/back-window-keyboard)),
+and a window put in front now gets it ([the desktop's key combinations](/docs/improvements/orbital/desktop-keys)).
+
+## How it was checked
+
+There is no automatic test. The desktop's window is made this way in every session.

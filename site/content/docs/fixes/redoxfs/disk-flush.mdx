@@ -1,0 +1,100 @@
+---
+title: A power cut with the disk's cache full
+description: After a power cut the file system would not open again ("INCORRECT HASH"). Nothing told the disk to write out its own cache, and it may write what it holds in any order.
+---
+
+<Facts
+  part={<>redoxfs, the file system (<a href="https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/transaction.rs#L267"><code>src/transaction.rs</code></a>), with the disk drivers</>}
+  patch="redoxfs/zz-s-disk-flush.patch"
+  test={<><code>power_cut_with_a_volatile_disk_cache_keeps_what_was_committed</code> in redoxfs's tests (<code>./test.sh</code>); the <code>power cut</code> checks of <a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/suite.py"><code>vmtest/suite.py</code></a> with <code>--disk</code></>}
+/>
+
+## What was seen
+
+In a virtual machine whose disk keeps writes in a cache of its own, as an NVMe drive does, the power was
+cut while files were being written. At the next start the file system would not open: "INCORRECT HASH".
+
+## Where it came from
+
+redoxfs never writes over what is in use. A change is written to free blocks, and then a new header, which
+points to them, is written in one of the header places at the start of the file system. The header is the moment
+the change takes effect. If the power goes before it, the old header still points to the old blocks and
+nothing is lost.
+
+That only holds if the blocks are on the medium before the header. A disk with a volatile write cache
+answers "written" as soon as a write is in its cache, and puts the cache on the medium later, in whatever
+order suits it. Only a flush command makes it write everything it holds before it answers.
+
+Nothing in Redox ever sent one. The file system wrote the blocks and then the header, one after the
+other, with nothing between them
+([`transaction.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/transaction.rs#L286)).
+Its `Disk` trait had no way to ask for a flush
+([`disk/mod.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/disk/mod.rs#L28)),
+`fsync` on a disk did not reach its driver, and the NVMe driver had no Flush command.
+
+<Sequence
+  title="Before the change"
+  lanes={['File system', 'Disk cache', 'Medium']}
+  steps={[
+    { lane: 0, text: 'writes the new blocks' },
+    { lane: 1, text: 'blocks held in the cache', kind: 'wait', note: 'The disk answers at once: the write is done, as far as it says.' },
+    { lane: 0, text: 'writes the new header, which points to them' },
+    { lane: 1, text: 'header held in the cache', kind: 'wait' },
+    { lane: 2, text: 'the header is written out first', note: 'The disk may empty its cache in any order.' },
+    { lane: 2, text: 'power cut: the blocks never arrive', kind: 'stuck', note: 'The header on the medium points to blocks that hold something else: INCORRECT HASH.' },
+  ]}
+/>
+
+## The change
+
+The file system asks the disk for a flush twice in each commit: before it writes the header, so that the
+blocks the header points to are on the medium, and after, so that the header itself is there before
+whoever asked hears that the change lasts.
+
+```rust title="src/transaction.rs (after the change)"
+// The blocks the new header points to must be on the medium before it, or a power cut could
+// keep the header and lose them.
+self.fs.disk.flush()?;
+```
+
+The `Disk` trait has a `flush`, which does nothing by default. A disk image in a file calls `sync_all`.
+On Redox, the disk is reached through a ring of requests shared with the driver, and its `flush` is an
+`fsync` on that ring.
+
+The rest is in the drivers, in [`base/storage-flush.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/base/storage-flush.patch):
+`fsync` on a disk, on one of its partitions, or on a ring of requests reaches the driver, and the NVMe
+driver sends the Flush command. AHCI and USB disks still do nothing on a flush.
+
+<Sequence
+  title="After the change"
+  lanes={['File system', 'Disk cache', 'Medium']}
+  steps={[
+    { lane: 0, text: 'writes the new blocks' },
+    { lane: 1, text: 'blocks held in the cache', kind: 'wait' },
+    { lane: 0, text: 'flush', kind: 'fix' },
+    { lane: 2, text: 'the blocks are written out', note: 'The flush answers only when they are on the medium.' },
+    { lane: 0, text: 'writes the new header' },
+    { lane: 0, text: 'flush', kind: 'fix' },
+    { lane: 2, text: 'the header is written out', note: 'A cut before this leaves the old header, and the old blocks it points to.' },
+  ]}
+/>
+
+[Group commit](/docs/improvements/redoxfs/group-commit) makes commits far fewer, so the two flushes each
+commit costs are few too.
+
+Redox's newest redoxfs was rewritten as asynchronous, and this patch no longer applies to it (found on
+2026-12-14 with `./patches.py upstream redoxfs`).
+
+## The test that stands guard
+
+`power_cut_with_a_volatile_disk_cache_keeps_what_was_committed`, in redoxfs's own tests, gives the file
+system a disk with a volatile cache: writes wait in the cache, a flush puts them on the medium. It writes
+up to 200 files, one transaction each, and cuts the power after a number of writes to the disk, from 3 to 800. Of what
+was still in the cache, a pseudo-random choice reaches the medium, four choices for each cut. Then it
+opens the file system from what the medium holds, and every file whose transaction had returned must be
+there, whole. It fails without the flushes. `./test.sh` runs it.
+
+`vmtest/suite.py IMAGE --disk harddrive.img` does the same to a real installed system in a VM whose disk
+has a write-back cache, which killing the VM throws away. It cuts the power three times while files are
+being written, then opens the disk on the host with RedoxFS's own tool and reads every file. Only the file
+being written at the moment of the cut may be short.

@@ -1,0 +1,26 @@
+{
+  "title": "Drivers and daemons (base)",
+  "pages": [
+    "netstack-tcp-timing",
+    "netstack-wake-in-time",
+    "netstack-two-adapters",
+    "netstack-wrong-port-count",
+    "dhcpd-interfaces",
+    "dhcpd-name-server-file",
+    "procmgr-eintr",
+    "procmgr-open-files-limit",
+    "ptyd-foreground-signal",
+    "rtcd-clock-not-ahead",
+    "storage-flush",
+    "storage-ring-wakeups",
+    "usbscsid-real-sticks",
+    "xhcid-usb-transfer-size",
+    "xhcid-usb-input",
+    "xhcid-usb-quiet-devices",
+    "xhcid-usb-starter",
+    "wired-link-state",
+    "ihdad-output-pin",
+    "acpid-aml-of-ours",
+    "acpid-shutdown-sleep-type"
+  ]
+}

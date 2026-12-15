@@ -1,0 +1,85 @@
+---
+title: A signal that ends poll runs its handler
+description: Maximizing the terminal closed htop without a word. A signal that ended poll, select or epoll_wait never had its handler run, and every wait after it ended at once.
+---
+
+<Facts
+  part={<>relibc, the C library (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/platform/redox/poll.rs#L108"><code>src/platform/redox/poll.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/platform/redox/epoll.rs#L127"><code>src/platform/redox/epoll.rs</code></a>)</>}
+  patch="relibc/9d-wait-runs-signal-handler.patch"
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/winch.c"><code>vmtest/winch.c</code></a>, run by hand in a terminal (not in <code>./test.sh</code>)</>}
+/>
+
+## What was seen
+
+htop, in the terminal, kept the size the window had when it started. Once the terminal was made to tell
+the program in front of a new size (by the signal `SIGWINCH`,
+[`base/ptyd-foreground-signal.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/base/ptyd-foreground-signal.patch)),
+it was worse: maximizing the window closed htop, without a word.
+
+`vmtest/winch.c` waits for keys the way a full-screen program does, with a handler for that signal. After
+the first change of size, 400 of its waits ended in a fifth of a second, and its handler never ran.
+
+## Where it came from
+
+On Redox a signal does not run its handler by itself. The kernel only ends the call the thread is blocked
+in, with `EINTR`, and the C library then enters the handler itself before it returns. Every call the
+library makes through its usual wrapper does that
+([`redox-rt/src/sys.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/redox-rt/src/sys.rs#L32)).
+
+`poll` and `epoll_wait`, and `select`, which is built on them, made a bare call when they were given no
+signal mask
+([`poll.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/platform/redox/poll.rs#L112),
+[`epoll.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/platform/redox/epoll.rs#L132)).
+The call came back with `EINTR` and the handler was never entered. The signal stayed waiting, and every
+wait after it ended at once with `EINTR` again. A program that waits for keys this way, anything made with
+ncurses, spun. htop counts a hundred such empty waits and then leaves.
+
+<Sequence
+  title="Before the change"
+  lanes={['Program', 'C library', 'Kernel']}
+  steps={[
+    { lane: 0, text: 'poll: wait for a key, 1.5 s at most' },
+    { lane: 1, text: 'bare call: waits on the event queue', kind: 'wait' },
+    { lane: 2, text: 'SIGWINCH: ends the call with EINTR', note: 'The kernel only ends the call; the handler is the library’s to run.' },
+    { lane: 1, text: 'returns EINTR, handler not run', kind: 'stuck', note: 'The signal stays waiting.' },
+    { lane: 0, text: 'poll again' },
+    { lane: 2, text: 'a signal is waiting: EINTR at once', kind: 'stuck', note: 'And again, and again: htop leaves after a hundred.' },
+  ]}
+/>
+
+## The change
+
+Without a mask too, the wait goes through a wrapper that runs the handler of the signal that ended it. It
+never begins the wait again, whatever `SA_RESTART` says: POSIX has `poll` and `select` end with `EINTR`
+always.
+
+```rust title="redox-rt/src/sys.rs (after the change)"
+pub fn posix_wait<T>(f: impl FnMut() -> Result<T>) -> Result<T> {
+    wrapper(false, false, f)
+}
+```
+
+```rust title="src/platform/redox/poll.rs (after the change)"
+// The handler of the signal that ended the wait is run here too (see redox_epoll_pwait).
+redox_rt::sys::posix_wait(callback)
+```
+
+<Sequence
+  title="After the change"
+  lanes={['Program', 'C library', 'Kernel']}
+  steps={[
+    { lane: 0, text: 'poll: wait for a key, 1.5 s at most' },
+    { lane: 1, text: 'waits on the event queue', kind: 'wait' },
+    { lane: 2, text: 'SIGWINCH: ends the call with EINTR' },
+    { lane: 1, text: 'enters the handler, then returns EINTR', kind: 'fix' },
+    { lane: 0, text: 'handler has run: redraws at the new size' },
+    { lane: 0, text: 'poll again: waits for a key', kind: 'wait' },
+  ]}
+/>
+
+## The test that stands guard
+
+`vmtest/winch.c` is run by hand in a terminal whose window is then made larger and smaller; it writes to a
+file what each wait returned. Before the change: 400 ended waits in a fifth of a second and no signal
+seen. After it: for each change of size, one wait ended by the signal and one signal counted. It is not
+part of `./test.sh`, and the change was checked in a virtual machine only.

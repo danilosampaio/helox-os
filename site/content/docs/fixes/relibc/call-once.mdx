@@ -1,0 +1,92 @@
+---
+title: std::call_once inside another
+description: WebKit's page process stopped for ever at one start in twenty. A lock that libstdc++ keeps while it calls pthread_once, and a thread that slept with it.
+---
+
+<Facts
+  part={<>relibc, the C library (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/pthread/once.rs#L38"><code>src/header/pthread/once.rs</code></a>)</>}
+  patch="relibc/9f-call-once-lock.patch"
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/callonce.cpp"><code>vmtest/callonce.cpp</code></a>, the <code>call_once</code> check of <code>./test.sh --vm</code></>}
+/>
+
+## What was seen
+
+Now and then the sign-in screen came up as an empty window that never filled. The desktop is a WebKit
+view, and WebKit puts each page in a process of its own: that process had started and then did nothing,
+with no error, until it was killed. It happened at about one start in twenty, more often on the real
+machine than in the virtual one.
+
+Stopping the page process seven times and looking at its threads gave the same picture seven times: its
+main thread and one more were waiting on `std::__get_once_mutex()::once_mutex`, a lock inside libstdc++,
+and a third was waiting on a `pthread_once` flag.
+
+## Where it came from
+
+C++'s `std::call_once` runs a function once, however many threads ask. libstdc++ builds it on the C
+library's `pthread_once`, and it has two ways of handing the function over. Where the compiler gives it
+thread-local storage it keeps the function there. Where it does not, as with Redox's compiler, it keeps it
+in one global variable, `std::__once_functor`, and guards that variable with one lock for the whole program
+([`libstdc++-v3/src/c++11/mutex.cc`](https://gitlab.redox-os.org/redox-os/gcc/-/blob/redox-13.2.0/libstdc++-v3/src/c++11/mutex.cc) in Redox's GCC):
+
+1. `call_once` takes the lock, puts the function in the variable, and calls `pthread_once` with
+   `__once_proxy`.
+2. `__once_proxy`, run by whoever wins, takes the function out, **lets go of the lock**, and calls it.
+
+When a second thread arrives while the first is still running the function, `pthread_once` does not run
+`__once_proxy` for it: it makes it wait until the first is done. The second thread waits **with the lock
+still taken**. If the function the first thread runs calls `std::call_once` in its turn, which WebKit does
+when it starts, the first thread now needs the lock, and the second will not let go of it until the first
+is done. Neither goes on.
+
+<Sequence
+  title="Before the change"
+  lanes={['Thread 1', 'Thread 2']}
+  steps={[
+    { lane: 0, text: 'call_once(outer): takes the lock', note: 'Only one call_once at a time sets the global variable.' },
+    { lane: 0, text: '__once_proxy: lets go of the lock, runs outer()' },
+    { lane: 1, text: 'call_once(outer): takes the lock', note: 'The lock is free again, so thread 2 gets it.' },
+    { lane: 1, text: 'pthread_once: outer is under way, wait', kind: 'wait', note: 'It sleeps, and the lock stays taken.' },
+    { lane: 0, text: 'inside outer(): call_once(inner) wants the lock', kind: 'stuck', note: 'Thread 1 waits for thread 2…' },
+    { lane: 1, text: 'still waiting for outer to finish', kind: 'stuck', note: '…and thread 2 waits for thread 1. For ever.' },
+  ]}
+/>
+
+Linux is not caught by this because its compiler gives libstdc++ thread-local storage, and the global
+variable and its lock are never used.
+
+## The change
+
+relibc's `pthread_once` now gets a chance to act just before a thread starts waiting. If the program has
+libstdc++'s lock and this thread holds it, the thread does what `__once_proxy` would have done for it: it
+puts a function that does nothing in the global variable and calls libstdc++'s own `__once_proxy`, which
+lets go of the lock. The function that thread asked for is not needed: the thread that is already running
+it does the work.
+
+```rust title="src/header/pthread/once.rs (after the change)"
+once.call_once_or_wait(|| init_routine(), || unsafe { let_go_of_call_once() });
+```
+
+<Sequence
+  title="After the change"
+  lanes={['Thread 1', 'Thread 2']}
+  steps={[
+    { lane: 0, text: 'call_once(outer): takes the lock' },
+    { lane: 0, text: '__once_proxy: lets go of the lock, runs outer()' },
+    { lane: 1, text: 'call_once(outer): takes the lock' },
+    { lane: 1, text: 'about to wait: calls __once_proxy with nothing to do', kind: 'fix', note: 'This lets go of the lock before sleeping.' },
+    { lane: 1, text: 'pthread_once: wait for outer', kind: 'wait' },
+    { lane: 0, text: 'inside outer(): call_once(inner) takes the lock', note: 'The lock is free.' },
+    { lane: 0, text: 'outer() returns' },
+    { lane: 1, text: 'woken: outer is done' },
+  ]}
+/>
+
+The symbols are found by name with the dynamic linker (`_ZSt16__get_once_mutexv`, `_ZSt14__once_functor`,
+`__once_proxy`), so a program without C++ is not touched. A program linked with the C library inside it
+(statically) is not helped.
+
+## The test that stands guard
+
+`vmtest/callonce.cpp` makes four threads ask for the same outer `std::call_once` at once, and the outer
+function asks for three inner ones, round after round. Before the change it stopped for ever in its first
+round. Now it finishes every round, and `./test.sh --vm` runs it on each image as the `call_once` check.

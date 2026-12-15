@@ -1,0 +1,80 @@
+---
+title: File locks kept after their program ended
+description: From its second start on, Firefox said its bookmarks and history would not work. The locks on its databases outlived the Firefox that took them, because one fstat made the kernel forget to tell the file system the file was closed.
+---
+
+<Facts
+  part={<>The kernel (<a href="https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/scheme/user.rs#L1930"><code>src/scheme/user.rs</code></a>)</>}
+  patch="kernel/lock-notice-kept.patch"
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/fslocks.c"><code>vmtest/fslocks.c</code></a>, the <code>fslocks</code> check of <code>./test.sh --vm</code></>}
+/>
+
+## What was seen
+
+Firefox keeps nearly everything in SQLite databases: history, cookies, what pages store. From its second
+start on it said its bookmarks and history would not work, and pages got errors from `localStorage` and
+IndexedDB. The next Firefox found its own databases locked, by a Firefox that was no longer running.
+
+It was one of three small defects that broke those databases; the other two were in the file system and
+in the C library.
+
+## Where it came from
+
+A program locks part of a file with `fcntl` (`F_SETLK`), and the lock must end with the program, whether
+it unlocks or not. Firefox never does. On Redox the file system keeps the locks, so it has to be told when
+the file is closed. It asks for that in its answer to the lock: the answer carries a flag, and the kernel
+marks the open file with `NOTIFY_ON_NEXT_DETACH`, to send a notice when the file is let go.
+
+But the kernel set that mark from every answer on the file, not only the one that asked
+([`src/scheme/user.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/scheme/user.rs#L1930)):
+
+```rust title="src/scheme/user.rs (before the change)"
+let on_response = |notify_on_detach: bool, token: &mut CleanLockToken| {
+    desc.write(token.token())
+        .internal_flags
+        .set(InternalFlags::NOTIFY_ON_NEXT_DETACH, notify_on_detach);
+};
+```
+
+Any later call on the file whose answer did not ask again, an `fstat` for one, took the request back.
+The program then ended, the file was closed, no notice went out, and the file system held the lock until
+the next start of the system.
+
+<Sequence
+  title="Before the change"
+  lanes={['Program', 'Kernel', 'File system']}
+  steps={[
+    { lane: 0, text: 'fcntl(F_SETLK): lock' },
+    { lane: 2, text: 'takes the lock; asks to be told of the close' },
+    { lane: 1, text: 'marks the file: notify on close' },
+    { lane: 0, text: 'fstat on the file' },
+    { lane: 2, text: 'answers the fstat; asks nothing' },
+    { lane: 1, text: 'clears the mark', kind: 'stuck', note: 'The answer said false, and the mark took it.' },
+    { lane: 0, text: 'ends without unlocking' },
+    { lane: 2, text: 'never told: holds the lock for good', kind: 'stuck' },
+  ]}
+/>
+
+## The change
+
+A request to be told is kept once it is made. A later answer that does not ask again leaves the mark as
+it is.
+
+```rust title="src/scheme/user.rs (after the change)"
+let on_response = |notify_on_detach: bool, token: &mut CleanLockToken| {
+    if notify_on_detach {
+        desc.write(token.token())
+            .internal_flags
+            .insert(InternalFlags::NOTIFY_ON_NEXT_DETACH);
+    }
+};
+```
+
+The notice may now also be sent for a file whose locks were already let go.
+
+## The test that stands guard
+
+`vmtest/fslocks.c` checks the three things SQLite needs from files. The first is this one: a child
+locks a file, does something more to it, and ends without unlocking; then the parent must get the lock.
+It is tried four ways: with nothing more done, with an `fstat`, with other bytes unlocked, and with a
+read. It says "ok" on Linux. `./test.sh --vm` runs it on each image as the `fslocks` check.

@@ -1,0 +1,46 @@
+---
+title: The bottom edge belongs to the desktop
+description: A pointer that moves along the last two rows of the screen goes to the desktop, whatever window lies there. That is how the dock is called up over a window.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1167"><code>src/scheme.rs</code></a>)</>}
+  patch="orbital/9-desktop-bottom-edge.patch"
+  test="None automatic"
+/>
+
+## What it is for
+
+The dock is at the bottom of Helox's desktop, and windows may lie over it: a window made as large as it
+goes covers it. The dock is called up again by taking the pointer down to the bottom edge of the screen.
+For that, the desktop has to hear the pointer there, though another window lies over that place.
+
+## How Redox did it before
+
+A moving pointer is told to the first window under it, from the front to the back
+([`mouse_event` in `src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1174)).
+The desktop is kept behind every other window, so wherever a window lay, the desktop heard nothing.
+
+## The change
+
+This builds on [the desktop over the windows](/docs/improvements/orbital/desktop-over-windows), which
+gave Orbital `windows_under`: the windows in the order the pointer meets them, the desktop first at the
+places it named. A pointer that only moves now also meets the desktop first on the last two rows of the
+screen. A press of a button there does not: a click on the bottom rows of a window still goes to that
+window.
+
+```rust title="src/scheme.rs (after the change)"
+fn windows_under(&self, x: i32, y: i32, moving: bool) -> Vec<WindowId> {
+    let edge = moving && y >= self.compositor.screen_rect().iheight() - 2;
+    let over = self
+        .desktop
+        .filter(|_| edge || self.over.iter().any(|place| place.contains(x, y)));
+```
+
+The desktop, told that the pointer is at the edge, shows the dock, and names the dock's place with `over`,
+so that Orbital draws it over the window and hands it the pointer there until it goes away.
+
+## How it was checked
+
+There is no automatic test. It was tried in a VM shaped like the real PC (24 processors, 1920x1080) before
+it went on the stick.

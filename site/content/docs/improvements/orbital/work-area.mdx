@@ -1,0 +1,69 @@
+---
+title: Rows kept for the strip and the dock
+description: Orbital guessed the height of its own launcher's bar. It now reads, from its configuration, the rows at the top and at the bottom of the screen that windows stay out of.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/compositor/mod.rs#L114"><code>src/compositor/mod.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1754"><code>src/scheme.rs</code></a>)</>}
+  patch="orbital/2-work-area.patch"
+  test="None automatic"
+/>
+
+## What it is for
+
+Helox's desktop draws a strip along the top of the screen, and the dock along the bottom. A window that
+opens, or that is made as large as it goes, should not lie over the strip. Orbital only knew of one bar,
+its own launcher's, and it did not ask how high that was: it guessed.
+
+## How Redox did it before
+
+Where windows may go is one rectangle, from
+[`get_window_rect_from_screen_rect`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/compositor/mod.rs#L114).
+It was the screen less a bar at the bottom, 48 pixels high for every 1600 rows of the screen, with a note
+in the code that says it all:
+
+```rust title="src/compositor/mod.rs (Redox)"
+// TODO: This is a hack, orblauncher should
+// talk with orbital to register this value
+let taskbar_h = 48 * ((height / 1600) + 1);
+```
+
+Nothing could be kept free at the top. And where a new window is placed, Orbital counted from the top of
+the screen, not from the top of that rectangle
+([`src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1761)),
+and when it moved a window down to make room for another, it went back to the top when the window passed
+the bottom of the screen
+([`src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1799)).
+A window made as large as it goes takes the same rectangle
+([`tile_window`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L960)).
+
+## The change
+
+Two settings in `/usr/share/ui/orbital.toml`, `work_area_top` and `work_area_bottom`, name the rows at the
+top and at the bottom that windows leave free, in pixels before Orbital's scale. When either is there, the
+rectangle is the screen less those rows; when neither is, Orbital guesses as before.
+
+```rust title="src/compositor/mod.rs (after the change)"
+if let Some((top, bottom)) = self.work_area {
+    return Rect::new(
+        screen_rect.left(),
+        screen_rect.top() + top as i32,
+        screen_rect.width(),
+        height.saturating_sub(top + bottom),
+    );
+}
+```
+
+A new window is centred in that rectangle, its top included, and a window moved down to make room goes
+back to the rectangle's top when it passes the rectangle's bottom.
+
+The image's configuration
+([`config/my-webdesk.toml`](https://github.com/danilosampaio/helox-os/blob/main/config/my-webdesk.toml))
+sets `work_area_top = 33` for the strip and `work_area_bottom = 0`: windows may lie over the dock, which a
+person calls up by taking the pointer to the bottom edge
+([the bottom edge is the desktop's](/docs/improvements/orbital/desktop-bottom-edge)).
+
+## How it was checked
+
+There is no automatic test. The two settings are read once, when Orbital starts; with neither in the
+configuration Orbital behaves as Redox's does.

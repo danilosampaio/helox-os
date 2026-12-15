@@ -1,0 +1,53 @@
+---
+title: The log names every card and its driver
+description: On a machine nobody has tried, the record of a session could not tell an unsupported network card from one whose driver failed. The log now names the card each driver was started for, and each card nothing drives.
+---
+
+<Facts
+  part={<>The program that starts PCI drivers, <code>pcid-spawner</code> (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/pcid-spawner/src/main.rs#L64"><code>drivers/pcid-spawner/src/main.rs</code></a>)</>}
+  patch="base/pcid-spawner-says-what-has-no-driver.patch"
+  test="None automatic. Checked in a VM."
+/>
+
+## What was missing
+
+Helox was to be tried on another computer, one whose hardware nobody had tried Redox on. All there is to read afterwards is the record the session keeps on the stick. If that machine has no
+network, the record has to say why: a card Redox has no driver for, or a driver that started and failed.
+
+## What Redox had
+
+`pcid-spawner` goes through the PCI devices, and for each one that matches a driver's entry, starts that
+driver. It logged only the driver's program
+([line 87](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/pcid-spawner/src/main.rs#L87)),
+not which card it was for. Of a card with no driver it said nothing, unless asked for its finest level of
+detail
+([line 69](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/pcid-spawner/src/main.rs#L69)).
+
+## The change
+
+Each driver started is logged with the card's address, vendor and device:
+
+```
+pcid-spawner: spawn "…/rtl8168d" for PCI 0000:63:00.0 10EC:8125 …
+```
+
+And once the drivers of the whole system have had their turn, every card that nothing drives is named:
+`pcid-spawner: no driver for PCI …`. Bridges (class 6) are left out, since they need no driver. The first
+pass, made early with only the drivers the system starts from (`--initfs`), still says nothing of what it
+leaves, since the second pass will take it up.
+
+```rust title="drivers/pcid-spawner/src/main.rs (after the change)"
+if !initfs && full_device_id.class != 0x06 {
+    log::info!(
+        "pcid-spawner: no driver for PCI {} {}",
+        handle.config().func.addr,
+        full_device_id.display()
+    );
+}
+```
+
+`read-stick-logs.py`, which reads the record back on Linux, writes these lines out under "The machine".
+
+## How it was checked
+
+There is no automatic test. It was checked in a VM.

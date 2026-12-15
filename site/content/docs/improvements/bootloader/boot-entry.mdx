@@ -1,0 +1,69 @@
+---
+title: Helox in the boot list
+description: The boot loader, at every start, looks for a Helox installed on a disk of the machine and adds a "Helox" entry to the firmware's boot list when there is none.
+---
+
+<Facts
+  part={<>The boot loader (<a href="https://gitlab.redox-os.org/redox-os/bootloader/-/blob/f3d9261b5fc81418c259c5059f46ee7087e86ed8/src/os/uefi/mod.rs#L419"><code>src/os/uefi/mod.rs</code></a>, and a new <code>src/os/uefi/helox.rs</code>)</>}
+  patch="bootloader/boot-entry.patch"
+  test="No automatic test. Checked on the real PC"
+/>
+
+## What was seen
+
+Helox is installed beside another system, and that system goes on starting the machine. Helox is to be
+chosen in the firmware's boot menu, so the firmware has to list it. When this patch was written, the
+installer, which runs under Redox, could not tell the firmware anything: Redox had no way to reach the
+firmware's variables. The installed system could not be started without the stick.
+
+## What Redox had
+
+Redox's boot loader is a UEFI program. While it runs, before the system, the firmware's boot services
+are there, and with them its variables: the entries `Boot####` and the order `BootOrder`. Redox's boot
+loader reads and writes none of them: its entry point sets the text console's largest mode and goes on to load the system
+([`src/os/uefi/mod.rs`](https://gitlab.redox-os.org/redox-os/bootloader/-/blob/f3d9261b5fc81418c259c5059f46ee7087e86ed8/src/os/uefi/mod.rs#L419)).
+
+## The change
+
+At every start, from the stick or from a disk, and before anything else is started, the boot loader
+calls `helox::register()`:
+
+1. If it is itself the installed loader (the file it was started from is under `\EFI\HELOX\`), the entry
+   that started it is there, and there is nothing to do.
+2. It has the firmware bring up every device it knows. Started from a USB stick, the firmware has
+   brought up the stick and little else, and the disk Helox was installed on may not be among its file
+   systems yet.
+3. On every file system it looks for `\EFI\helox\bootx64.efi`, the file the installer leaves.
+4. For each one it finds, it builds the path the firmware would start (the partition, then the file) and
+   looks through the entries `Boot0000` to `Boot00FF`, in the boot order or out of it, for one that
+   names it.
+5. When none does, it writes a new entry, active, called "Helox", at a free number, and puts it at the
+   end of the boot order.
+
+```rust title="src/os/uefi/helox.rs (after the change)"
+let mut new_order = order;
+new_order.push(number);
+match vars::set_boot_item(number, &entry).and_then(|_| vars::set_boot_order(&new_order)) {
+    Ok(_) => log::info!("{}", format!("Helox: boot entry Boot{number:04X} added for {LOADER}")),
+    Err(status) => log::warn!("Helox: the firmware refused the boot entry: {:?}", status),
+}
+```
+
+The system that started the machine before goes on starting it. A firmware that refuses is said in the
+log, and nothing else changes.
+
+Since the running system can write the firmware's variables itself
+([The firmware's variables, from the running system](/docs/improvements/kernel/firmware-variables)), the
+installer makes the entry, and this is the way that is left where a firmware refuses that: one more start
+from the stick. For that the search was changed to compare paths from the partition on, because the
+installer and Linux write entries that begin there, and the firmware looks for the partition on every
+disk. An entry so written is taken for the one this would add.
+
+## The test that stands guard
+
+There is no automatic test: in the `install` check of `./test.sh --vm` the entry is made by the
+installer, and the boot loader finds it there.
+
+On the real PC (a Beelink SER9, AMI firmware, beside Fedora on an NVMe disk), when only the stick's boot
+loader could make the entry: after the installation and one more start from the stick, the firmware had
+its "Helox" entry at the end of the boot order, and started Helox from the disk.

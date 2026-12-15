@@ -1,0 +1,56 @@
+---
+title: A small picture of each window
+description: Orbital had nothing of a window to give but its name. It now gives a small picture of it, which the desktop shows when a person chooses among the windows with Alt+Tab.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/core.rs#L326"><code>src/core.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window.rs"><code>src/window.rs</code></a>)</>}
+  patch="orbital/9d-window-pictures.patch"
+  test="None automatic"
+/>
+
+## What it is for
+
+Holding Alt and pressing Tab on Helox shows the open windows as pictures, one behind the other over a
+floor that mirrors them; each Tab brings the next one forward, and letting go of Alt brings that window up
+([`docs/desktop/README.md`](https://github.com/danilosampaio/helox-os/blob/main/docs/desktop/README.md),
+"Alt+Tab"). The desktop draws that, but the pictures of the windows, of any program, only Orbital has.
+
+## How Redox did it before
+
+Orbital's own way to go round the windows, Super+Tab, shows a list of their titles, drawn by Orbital in the
+middle of the screen
+([`draw_window_list_osd` in `src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L757)).
+No program could read a window it had not made: a path opened in Orbital's scheme makes a new window
+([`openat` in `src/core.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/core.rs#L326)).
+With [the list of windows](/docs/improvements/orbital/window-list) the desktop had their names, and nothing
+else.
+
+## The change
+
+`/scheme/orbital/picture/N` reads as a small picture of window N, as it was when the file was opened. It
+begins with its width and its height, four bytes each with the low byte first, then its points, row after
+row, four bytes each (blue, green, red, and a fourth), as Orbital keeps a window's points. It is at most 720
+by 450. Each point is the mean of the block of the window's points it stands for, the block being as large
+as it has to be for the picture to fit.
+
+```rust title="src/window.rs (after the change)"
+let block = max(
+    1,
+    max(wide.div_ceil(max(most_wide, 1) as usize), high.div_ceil(max(most_high, 1) as usize)),
+);
+```
+
+Only the windows of the list can be read so, not the desktop behind them nor the menus in front. A window
+that is put away can be read too: its picture stays as it was.
+
+The desktop's window program, `webdesk-view`, hands the picture to the page as `helox-window:N`, a BMP
+file made of the same points under a heading
+([`recipe/webdesk/webdesk-view.c`](https://github.com/danilosampaio/helox-os/blob/main/recipe/webdesk/webdesk-view.c)).
+
+The whole picture has to be taken in one read, with room for the largest. Asked for in pieces, Orbital
+gives the first piece again, whatever place the read names.
+
+## How it was checked
+
+There is no automatic test. It was checked in a VM.

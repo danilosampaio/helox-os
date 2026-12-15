@@ -1,0 +1,104 @@
+---
+title: The firmware's variables, from the running system
+description: An installed Helox needed one more start from the stick before the firmware listed it. The kernel now reads and writes the firmware's variables, so the installer adds the boot entry itself.
+---
+
+<Facts
+  part={<>The kernel (<a href="https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/scheme/sys/mod.rs#L120"><code>src/scheme/sys/mod.rs</code></a>, and a new <code>src/arch/x86_64/efi.rs</code>) and the boot loader (<a href="https://gitlab.redox-os.org/redox-os/bootloader/-/blob/f3d9261b5fc81418c259c5059f46ee7087e86ed8/src/os/uefi/memory_map.rs#L84"><code>src/os/uefi/memory_map.rs</code></a>)</>}
+  patch="kernel/uefi-variables.patch"
+  test={<>The <code>install</code> check of <code>./test.sh --vm</code>, on a VM whose firmware guards its variables; confirmed on the real PC on 2026-12-14</>}
+/>
+
+## What was seen
+
+Installing Helox beside another system ends with an entry named "Helox" in the firmware's boot list, so
+that it can be chosen in the firmware's boot menu. The installer runs under Redox, and Redox had no way
+to reach the firmware's variables, where that list is kept. So the installer left Helox's boot loader in
+the disk's EFI partition and nothing more, and the person had to start from the stick once more: the
+stick's boot loader, which runs before the system and can reach the firmware, then found the installed
+one and added the entry ([Helox in the boot list](/docs/improvements/bootloader/boot-entry)).
+
+## What Redox had
+
+UEFI firmware leaves two services behind for the running system, among others: `GetVariable` and
+`SetVariable`. Linux uses them for `efibootmgr` and its `efivarfs`. Redox's boot loader already does what
+the firmware asks before they can be used: it tells the firmware, with `SetVirtualAddressMap`, that every
+region of memory stays at its own address
+([`src/os/uefi/memory_map.rs`](https://gitlab.redox-os.org/redox-os/bootloader/-/blob/f3d9261b5fc81418c259c5059f46ee7087e86ed8/src/os/uefi/memory_map.rs#L84)).
+But it did not tell the kernel where the services are, and the kernel had no way to call them.
+
+## The change
+
+Two patches, one in each program.
+
+**The boot loader** ([`recipe/bootloader/variable-services.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/bootloader/variable-services.patch))
+puts the two services' addresses in the environment it hands the kernel, as `UEFI_GET_VARIABLE` and
+`UEFI_SET_VARIABLE`. It leaves them out when a region the firmware keeps for itself lies beyond the
+first 512 GiB of memory, which the kernel would not map for it.
+
+**The kernel** shows each variable as a file, in the manner of Linux's efivarfs:
+`/scheme/sys/efivar/NAME-GUID`, for example `BootOrder-8be4df61-93ca-11d2-aa0d-00e098032b8c`. Reading
+gives the variable's attributes, four bytes, and then its data; one write sets both, and a write of the
+attributes alone removes the variable. Only root may open these files, to read as to write.
+
+```rust title="src/scheme/sys/mod.rs (after the change)"
+if let Some(file) = path.strip_prefix("efivar/") {
+    if ctx.uid != 0 {
+        return Err(Error::new(EPERM));
+    }
+    if !crate::arch::efi::available() {
+        return Err(Error::new(ENODEV));
+    }
+    let variable = crate::arch::efi::Variable::parse(file).ok_or(Error::new(EINVAL))?;
+    // ...
+}
+```
+
+How the kernel calls the firmware:
+
+- with page tables made for it: the kernel's half as it is, and the first 512 GiB of memory at their own
+  addresses, in pages of 1 GiB, as the firmware itself runs;
+- with the name, the GUID and the data copied into a buffer of 16 KiB at an address the firmware sees
+  as the memory's own (so a variable holds 12 KiB at most);
+- one call at a time, with interrupts off;
+- the firmware's error codes are turned into the usual ones: `ENOENT` for a variable that is not there,
+  `EPERM` for one the firmware refuses, `ENOSPC` when it has no room.
+
+A fault inside the firmware's code (an invalid instruction, a protection fault, a page fault) ends the
+call and not the system. The fault handlers ask the firmware module first; when the fault is the
+firmware's, in a call of ours on this processor, the processor goes on where the call returns, with the
+kernel's own stack and page tables, and the call answers `EIO`. The kernel logs `efi: the firmware
+faulted at ...: no more of it is asked`, and from then on nothing more is asked of it.
+
+The installer ([`installer/src/entry.rs`](https://github.com/danilosampaio/helox-os/blob/main/installer/src/entry.rs))
+writes three variables through these files: the entry (`Boot####`), the boot order with the entry at its
+end (`BootOrder`), and the choice for the next start only (`BootNext`). The system that was there goes
+on starting the machine; the restart that ends the installation goes into Helox once. On Linux the
+installer can be pointed at a folder of the same shape, which is how its own tests run. Where a firmware
+refuses, the installer says so, and one more start from the
+stick still adds the entry as before.
+
+The boot loader's own search was changed to match: it now takes an entry that names only the partition
+and the file, as the installer and Linux write them, for the one it would have added, instead of adding
+a second.
+
+## The test that stands guard
+
+The `install` check of `./test.sh --vm` starts the live image on a VM with a disk that holds an EFI
+partition and another system's partition. Its firmware keeps its variables and guards them in system
+management mode, as most PCs' do (`FIRMWARE=smm` in `vmtest/live/start.sh`). The check installs Helox
+with `helox-install`, which must say it made the entry and the choice for the next start, restarts, and
+passes only when the firmware starts `"Helox"` from the disk with the stick still in and the other
+partition is as it was.
+
+`installer/tests/install.rs`, run by `./test.sh`, checks the installer's side against such a folder:
+the entry goes after the other system's, the next start is asked for, installing again over itself
+leaves one entry (also when the entry there is one the boot loader wrote, which begins with the disk
+and how it is connected), and where the firmware takes nothing the installation is done and says so.
+
+The fault path was tried by hand in a VM, by breaking the firmware's code while Helox ran: once with an
+invalid instruction, once with a page that is not there.
+
+On the real PC (a Beelink SER9, AMI firmware, beside Fedora), on 2026-12-14: installed again with the
+old entry and loader removed beforehand, one restart went into the Helox on the disk, and the next into
+Fedora.

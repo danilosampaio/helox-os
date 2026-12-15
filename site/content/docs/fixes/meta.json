@@ -1,0 +1,11 @@
+{
+  "title": "Fixes to Redox",
+  "pages": [
+    "kernel",
+    "relibc",
+    "redoxfs",
+    "base",
+    "orbital",
+    "gtk3"
+  ]
+}

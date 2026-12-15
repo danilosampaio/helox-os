@@ -1,0 +1,70 @@
+---
+title: A list of the windows that takes orders
+description: Orbital told no program which windows there are. It now gives a list of them, and brings one up, puts one away or closes one when asked.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/core.rs#L326"><code>src/core.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs"><code>src/scheme.rs</code></a>)</>}
+  patch="orbital/3-window-list.patch"
+  test="None automatic"
+/>
+
+## What it is for
+
+The strip at the top of Helox's desktop has a tab for each open window, of any program: the COSMIC apps,
+Firefox, the desktop's own apps. A press on a tab brings that window up; a press on the tab of the window
+in use puts it out of sight. For that the desktop, a web page in a window of its own, has to know which
+windows there are, which one has the keyboard, and has to be able to act on any of them. Only Orbital
+knows that.
+
+## How Redox did it before
+
+Orbital is reached as a scheme, `/scheme/orbital/`. Opening a path there made a new window: the path is
+its flags, its place, its size and its title
+([`openat` in `src/core.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/core.rs#L326)).
+The only other thing to open was the size of a display. A program could act on its own windows and on
+nothing else.
+
+Orbital has a list of windows of its own: Super+Tab goes round them and draws their titles in the middle of
+the screen
+([`super_tab`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L721),
+[`draw_window_list_osd`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L757)).
+No other program could read it.
+
+## The change
+
+`/scheme/orbital/windows` can be opened like a file.
+
+Read, it gives a line for each window a person would call a window: the normal ones, not a window kept at
+the back such as the desktop, nor what is kept in front such as menus. The one with the keyboard comes
+first, the others in the order they last had it. Each line is four fields with tabs between: the window's
+number, 1 if it has the keyboard, 1 if it is hidden, and its title.
+
+```text
+NUMBER	KEYBOARD	HIDDEN	TITLE
+```
+
+Written, it takes one order at a time:
+
+| Order | What Orbital does |
+|---|---|
+| `focus N` | Shows window N again if it was hidden, and gives it the keyboard |
+| `hide N` | Hides window N; if it had the keyboard, the keyboard goes to the next window in sight, or to the desktop behind them |
+| `close N` | Asks window N's program to close it, as its close button does (a quit event) |
+
+Later changes add to it: the third field also tells a window as large as it goes
+([a maximized window without a title bar](/docs/improvements/orbital/maximized-window)), one that draws
+its own bar ([title-bar buttons at the left](/docs/improvements/orbital/title-buttons-left)) and one that
+lets what is behind it show through
+([see-through windows in the list](/docs/improvements/orbital/see-through-in-window-list)); and the same
+file takes `max N`, `over ...` ([the desktop over the windows](/docs/improvements/orbital/desktop-over-windows))
+and `capture ...` ([screen capture](/docs/improvements/orbital/screen-capture)).
+
+The desktop's window program, `webdesk-view`, reads the list every 300 ms and tells the page of each
+change
+([`recipe/webdesk/webdesk-view.c`](https://github.com/danilosampaio/helox-os/blob/main/recipe/webdesk/webdesk-view.c)).
+Orbital has no way yet to tell of a change by itself, so the list is asked for again and again.
+
+## How it was checked
+
+There is no automatic test. The strip's tabs are made of this list in every session.

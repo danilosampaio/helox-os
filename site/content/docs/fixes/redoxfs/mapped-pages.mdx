@@ -1,0 +1,111 @@
+---
+title: Pages of a mapped file, kept too long
+description: A file read or mapped after it changed showed its old bytes, and a new file could show the bytes of a deleted one. The file system kept the pages of mapped files under a number that is given again.
+---
+
+<Facts
+  part={<>redoxfs, the file system (<a href="https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/resource.rs#L501"><code>src/mount/redox/resource.rs</code></a>)</>}
+  patch="redoxfs/mapped-pages.patch"
+  test={<>No check of its own in the suite. <code>mmapstale.c</code>, in the notes of the Firefox work, showed the four defects; <a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/keptpages.c"><code>vmtest/keptpages.c</code></a> now checks three of them on every image</>}
+/>
+
+## What was seen
+
+While Firefox was being brought to Helox, the X server would not start: `xkbcomp` said there was a syntax
+error one line past the end of a keyboard file. The file was sound. Reading it in small pieces gave back
+more bytes than it had: zeros up to the end of its last page. The desktop had mapped those files into
+memory earlier, and from then on every small read of them was wrong. Copying such a file with `cp` gave a
+file of 8192 bytes where there had been 5197.
+
+Firefox made it worse. It creates files, maps them and deletes them all the time, and after that a new
+file could be read as the bytes of a deleted one. Once, a C library that had been replaced while
+programs still had the old one mapped was found broken on the disk, and no program could start; the
+defects below would explain it, though that case was never made to happen again.
+
+A small test program, `mmapstale.c`, showed four separate things wrong:
+
+1. A file written to and mapped again showed its old bytes.
+2. Unmapping a private mapping that could be written wrote the old pages back over the file on the disk.
+   Every library a program loads is such a mapping, so this happened whenever a program ended.
+3. A new file that got the number of a deleted one was read, and mapped, as the deleted file.
+4. A read of a mapped file went on past the file's end, to the end of the page, in zeros.
+
+## Where it came from
+
+To map a file, the file system reads its pages into memory and hands that memory to the kernel. It
+keeps those pages in a table, by the file's number, and also answers later reads and mappings from them.
+The file's number is where its node is on the disk. When a file is deleted, the next file made can get
+the same number at once.
+
+Four things in that table were wrong:
+
+- The entry of a file was never taken out of the table. The line that would do it, when the last user
+  closes the file, is commented out with "TODO: leaks memory, but why?"
+  ([`scheme.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/scheme.rs#L1169)).
+  So the pages stayed under the number, and a new file with that number found them.
+- A new mapping of pages already in the table used them as they were, without reading the file again
+  ([`resource.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/resource.rs#L655)).
+  Each write raises a version number, but the mapping only took the new number; it did not read the
+  new bytes. Truncating a file did not raise the number at all
+  ([`scheme.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/scheme.rs#L1095)).
+- At unmapping, pages were written back to the file whenever the mapping could be written, private or
+  shared ([`resource.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/resource.rs#L403)).
+  A private mapping is the program's own copy. The pages in the table were never changed by it, so
+  writing them back could only put older bytes over newer ones.
+- A read answered from the table copied as many bytes as were asked for, and said it had read them all
+  ([`resource.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/resource.rs#L526)).
+  The table holds whole pages, so the end of the file's last page, past the file's end, came back too.
+
+<Sequence
+  title="Before the change"
+  lanes={['Program A', 'File system', 'Program B']}
+  steps={[
+    { lane: 0, text: 'maps file x' },
+    { lane: 1, text: 'reads the pages of x, keeps them under its number N' },
+    { lane: 0, text: 'unmaps x, closes it, deletes it' },
+    { lane: 1, text: 'the pages stay under N', kind: 'wait', note: 'Nothing takes the entry out of the table.' },
+    { lane: 2, text: 'creates file y, writes to it' },
+    { lane: 1, text: 'y gets the number N', note: 'The node of x is free, and is given again at once.' },
+    { lane: 2, text: 'maps y' },
+    { lane: 1, text: 'finds pages under N, hands them out unread', kind: 'stuck', note: 'Program B sees the bytes of the deleted file x.' },
+  ]}
+/>
+
+## The change
+
+The pages of a file now go when nobody has it open or mapped any more, at the last close and at the last
+unmapping alike:
+
+```rust title="src/mount/redox/resource.rs (after the change)"
+pub fn forget_pages(fmaps: &mut Fmaps, id: u32) {
+    if let Some(info) = fmaps.remove(&id) {
+        if !info.base.is_null() {
+            if let Err(e) = unsafe { libredox::call::munmap(info.base as *mut _, info.size) } {
+```
+
+The rest are mended where they happen:
+
+- A mapping of pages that were read before a write reads them again from the file. Pages mapped by
+  someone at that moment are left alone: they may hold what a program wrote through its mapping and has
+  not yet been written to the file.
+- Only a shared mapping that can be written is written back at unmapping.
+- A read from the table stops at the file's end.
+- Truncating raises the version number, as a write does.
+
+With it the file system daemon also stops growing by the size of every file ever mapped. The next
+change, [kept pages](/docs/improvements/redoxfs/kept-pages), brings back a cache of mapped files, with
+bounds and with these rules.
+
+Redox's newest redoxfs was rewritten as asynchronous, and this patch no longer applies to it (found on
+2026-12-14 with `./patches.py upstream redoxfs`).
+
+## The test that stands guard
+
+`mmapstale.c` lives in the notes of the Firefox work, not in this repository. It makes each of the four
+cases happen and says "ok" or "FAIL" for each.
+
+In the suite, `vmtest/keptpages.c` does to a dozen files, in no order, everything that can be done to
+one: writes, cuts, maps, deletes and creates files that may get a deleted one's number. After each step it
+reads and maps the file, checks every byte against a copy it keeps, checks that a mapping shows zeros
+between the file's end and the end of its last page, and that a read gives no more than the file's size. `./test.sh --vm` runs it on each image as the `kept pages` check. It
+does not unmap a private mapping that can be written, so the second case has no automatic check.

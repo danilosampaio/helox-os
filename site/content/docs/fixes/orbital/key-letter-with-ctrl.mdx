@@ -1,0 +1,78 @@
+---
+title: A key pressed with Ctrl keeps its letter
+description: Ctrl+C, Ctrl+X and Ctrl+U were no key at all in the terminal. Orbital sent every key without its letter, and the COSMIC apps know a key by its letter only.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1090"><code>src/scheme.rs</code></a>)</>}
+  patch="orbital/8-key-letter-with-ctrl.patch"
+  test="None automatic"
+/>
+
+## What was seen
+
+In the terminal (COSMIC Term), Ctrl+X, Ctrl+C and Ctrl+U were no key at all: pressing them did nothing,
+while the same keys without Ctrl typed their letters. It was the same in every program built on winit,
+which on Helox are the COSMIC apps, Ctrl+S among their keys.
+
+## Where it came from
+
+Orbital tells a window of a key in two ways
+([`key_event` in `src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1090)):
+
+1. A text event, with the character typed, when the key is pressed and neither Ctrl nor Alt is held.
+2. A key event, with the key's number, for every press and release. Its field for the character is always
+   empty, with a note to remove it some day.
+
+```rust title="src/scheme.rs (Redox)"
+// TODO: Remove event.character or repurpose it to send all modifiers
+window.event(
+    KeyEvent {
+        character: '\0',
+        pressed: event.pressed,
+        scancode: event.scancode,
+    }
+    .to_event(),
+);
+```
+
+Leaving Ctrl+C out of the text is right: it is no text. But the COSMIC apps are built on winit, and on
+Orbital winit knows which key was pressed by the character of the key event only. With Ctrl held, a
+window got no text event and a key event without a character: to the terminal, no key had been pressed.
+
+<Sequence
+  title="Before the change"
+  lanes={['Orbital', 'Terminal (winit)']}
+  steps={[
+    { lane: 0, text: 'C pressed with Ctrl held' },
+    { lane: 0, text: 'no text: Ctrl is held' },
+    { lane: 0, text: 'key event, character empty' },
+    { lane: 1, text: 'no letter: no key at all', kind: 'stuck', note: 'Nothing happens.' },
+  ]}
+/>
+
+## The change
+
+A key pressed with Ctrl or Alt keeps its letter in the key event. Text is still sent only without them, so
+nothing is typed by Ctrl+C. A key pressed without Ctrl or Alt goes on as before: a text event, and a key
+event without a character.
+
+```rust title="src/scheme.rs (after the change)"
+character: if combination { event.character } else { '\0' },
+```
+
+<Sequence
+  title="After the change"
+  lanes={['Orbital', 'Terminal (winit)']}
+  steps={[
+    { lane: 0, text: 'C pressed with Ctrl held' },
+    { lane: 0, text: 'no text: Ctrl is held' },
+    { lane: 0, text: "key event with the letter c", kind: 'fix' },
+    { lane: 1, text: 'Ctrl+C, as on any other system' },
+  ]}
+/>
+
+## The test that stands guard
+
+There is no automatic test. It was tried in a VM shaped like the real PC (24 processors, 1920x1080) before
+it went on the stick.

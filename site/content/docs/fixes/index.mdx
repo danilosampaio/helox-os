@@ -1,0 +1,71 @@
+---
+title: Fixes to Redox
+description: Each defect of Redox that Helox mends, with what was seen, its cause in Redox's code, the change and its test.
+---
+
+Redox does not take contributions written with the help of language models, so every change Helox makes
+to Redox's own code is kept as a patch in [`recipe/`](https://github.com/danilosampaio/helox-os/tree/main/recipe),
+applied on the revision of Redox each package is built from. These 58 pages are the defects: each says
+what was seen, where in Redox's code it came from, what the change does, and the test that keeps it mended.
+What Helox adds to Redox rather than mends is under [Improvements to Redox](/docs/improvements).
+
+| Part | Page | What was seen |
+|---|---|---|
+| Kernel | [A wait lost across a fork](/docs/fixes/kernel/futex-private-key) | Threads waiting since before a fork were never woken, and programs that start other programs hung |
+| Kernel | [A kill lost while going to sleep](/docs/fixes/kernel/kill-while-blocking) | With more than one processor, programs with threads never finished ending |
+| Kernel | [A wake at memory that is gone](/docs/fixes/kernel/futex-wake-unmapped) | Threads now and then aborted as they ended, and the program stood still |
+| Kernel | [Out of memory with a process on another processor](/docs/fixes/kernel/oom-other-processor) | Running out of memory stopped the machine instead of killing a program |
+| Kernel | [One interrupt vector for every driver](/docs/fixes/kernel/irq-vector-reservation) | Every driver got the same interrupt vector and was woken for every other driver's interrupts |
+| Kernel | [The clock that leapt every five minutes](/docs/fixes/kernel/hpet-counter-rollover) | On the real PC the whole screen froze for minutes a few minutes into a session |
+| Kernel | [Restart on a machine without a PS/2 controller](/docs/fixes/kernel/reset-without-8042) | A restart on the real PC would have hung for ever, waiting for a PS/2 controller |
+| Kernel | [A poll that left things behind](/docs/fixes/kernel/event-poll-leftovers) | GTK programs polled millions of times without sleeping, and the kernel ran out of memory |
+| Kernel | [File locks kept after their program ended](/docs/fixes/kernel/lock-notice-kept) | From its second start on, Firefox found its own databases locked |
+| relibc | [dlopen inside dlopen](/docs/fixes/relibc/nested-dlopen) | Firefox hung before printing anything, even `firefox --version` |
+| relibc | [Thread-local variables after dlopen](/docs/fixes/relibc/dlopen-tls) | Firefox crashed in its first Rust thread, and later its heap got overwritten when a page started OpenGL |
+| relibc | [The first weak definition wins](/docs/fixes/relibc/first-weak-definition) | Firefox crashed on YouTube when Mesa loaded (8 crashes in 8 runs in a 1-CPU VM) |
+| relibc | [A thread stack below the minimum](/docs/fixes/relibc/small-thread-stack) | Firefox shut itself down: "invalid stack size" for WebRender's SwComposite thread |
+| relibc | [A condition variable on the monotonic clock](/docs/fixes/relibc/condvar-clock) | Firefox ran with no window while its timer thread spun at full speed |
+| relibc | [A borrowed second in a time difference](/docs/fixes/relibc/time-difference-borrow) | A 4 ms timed wait took 2 s about once a second |
+| relibc | [A wake on freed memory](/docs/fixes/relibc/wake-on-freed-memory) | A Firefox helper process lost a thread to a relibc panic, 3 times in 12 minutes on the PC |
+| relibc | [A signal that ends poll runs its handler](/docs/fixes/relibc/wait-runs-signal-handler) | Maximizing the terminal closed htop without a word |
+| relibc | [What poll counts](/docs/fixes/relibc/poll-count) | `poll` returned 2 when given one descriptor |
+| relibc | [The file descriptor table's two locks](/docs/fixes/relibc/fd-table-lock-order) | 4 to 8 Firefox threads spun forever, and a page took 70 to 90 s to show |
+| relibc | [Locks held across fork](/docs/fixes/relibc/fork-held-locks) | Forked children hung forever; on the real PC the USB keyboard and mouse never came up |
+| relibc | [A refused lock says EAGAIN](/docs/fixes/relibc/lock-refused-errno) | Firefox said its bookmarks and history would not work |
+| relibc | [Names looked up at the network's name server](/docs/fixes/relibc/name-lookup) | "Could not resolve host" for about half of lookups on a real network |
+| relibc | [A time zone named by numbers](/docs/fixes/relibc/zone-without-letters) | Any program given a Brazilian `TZ` ended with "Wrong timezone" |
+| relibc | [std::call_once inside another](/docs/fixes/relibc/call-once) | WebKit's page process stopped for ever at one start in twenty |
+| RedoxFS | [Pages of a mapped file, kept too long](/docs/fixes/redoxfs/mapped-pages) | A file read or mapped after it changed showed its old bytes, and a new file could show a deleted file's bytes |
+| RedoxFS | [fsync on a directory](/docs/fixes/redoxfs/sync-directory) | Firefox said its bookmarks and history would not work, because SQLite's fsync on a directory was refused |
+| RedoxFS | [Files cut short, and files written through a mapping](/docs/fixes/redoxfs/cut-files) | Deleted or emptied files lost blocks for good, old bytes came back when a file grew, and a shared mapping made files longer |
+| RedoxFS | [A power cut with the disk's cache full](/docs/fixes/redoxfs/disk-flush) | After a power cut the file system would not open ("INCORRECT HASH"), because the disk's cache was never flushed |
+| RedoxFS | [A wake-up lost between the file system and the disk](/docs/fixes/redoxfs/ring-wakeups) | With no memory barrier on the shared ring, every file of the system could wait 15 s |
+| Drivers and daemons (base) | [The network stack's clock stood still](/docs/fixes/base/netstack-tcp-timing) | Answers came one question late, the terminal was one keystroke behind, and apps took 9 to 14 s to open |
+| Drivers and daemons (base) | [An acknowledgement that went out half a second late](/docs/fixes/base/netstack-wake-in-time) | Acknowledgements held back for 10 ms went out up to 500 ms late, capping a connection at about 25 Mb/s |
+| Drivers and daemons (base) | [The network stack gave up without a network card](/docs/fixes/base/netstack-two-adapters) | With no supported card, 127.0.0.1 was gone and the sign-in screen never came |
+| Drivers and daemons (base) | [A TCP port that stayed taken](/docs/fixes/base/netstack-wrong-port-count) | After a sign-out the sign-in screen did not come back: its port stayed "Address already in use" |
+| Drivers and daemons (base) | [The DHCP client asked once, and on eth0 only](/docs/fixes/base/dhcpd-interfaces) | At start-up the machine could stay without an address, and `wlan0` could not ask for one |
+| Drivers and daemons (base) | [The network's name server, for every user](/docs/fixes/base/dhcpd-name-server-file) | The terminal and Firefox failed to resolve names that worked as root |
+| Drivers and daemons (base) | [The process manager died of an interrupted wait](/docs/fixes/base/procmgr-eintr) | "Interrupted system call", after which nothing could start a process |
+| Drivers and daemons (base) | [No limit on open files](/docs/fixes/base/procmgr-open-files-limit) | A Firefox helper set out to close four thousand million descriptors |
+| Drivers and daemons (base) | [Ctrl+C that went to the shell, and a window size nobody was told of](/docs/fixes/base/ptyd-foreground-signal) | Ctrl+C did not stop the command in COSMIC Term, and htop kept its old size |
+| Drivers and daemons (base) | [The clock ran ahead](/docs/fixes/base/rtcd-clock-not-ahead) | The time of day was ahead by the time the machine ran before the kernel |
+| Drivers and daemons (base) | [A disk's cache written out](/docs/fixes/base/storage-flush) | A power cut left the file system unreadable because no disk was ever told to flush its cache |
+| Drivers and daemons (base) | [Lost wake-ups on the disk ring](/docs/fixes/base/storage-ring-wakeups) | A wake-up both sides could miss on the disk ring made every file wait 15 s |
+| Drivers and daemons (base) | [USB sticks as disks](/docs/fixes/base/usbscsid-real-sticks) | Redox's USB storage driver was switched off; turned on, it died at start and panicked on any stall |
+| Drivers and daemons (base) | [The last piece of a USB transfer](/docs/fixes/base/xhcid-usb-transfer-size) | On the PC's AMD controller a USB disk never answered its first command |
+| Drivers and daemons (base) | [A USB event before its reader](/docs/fixes/base/xhcid-usb-input) | USB keyboards and pointers stopped for good |
+| Drivers and daemons (base) | [A quiet USB device holds up the others](/docs/fixes/base/xhcid-usb-quiet-devices) | On the real PC the USB keyboard and mouse died within seconds of the sign-in screen |
+| Drivers and daemons (base) | [Starting USB drivers from one thread](/docs/fixes/base/xhcid-usb-starter) | Now and then no keyboard or mouse came up at all (2 starts in 9) |
+| Drivers and daemons (base) | [A pulled cable gives its address back](/docs/fixes/base/wired-link-state) | With the cable out and Wi-Fi joined nothing reached the network |
+| Drivers and daemons (base) | [A sound output that exists](/docs/fixes/base/ihdad-output-pin) | No sound on the Beelink: the driver took an unconnected pin |
+| Drivers and daemons (base) | [An ACPI string that is not UTF-8](/docs/fixes/base/acpid-aml-of-ours) | acpid panicked at start on the Beelink |
+| Drivers and daemons (base) | [Shutting down a real machine](/docs/fixes/base/acpid-shutdown-sleep-type) | Told to shut down, the real PC stayed on the boot picture for ever |
+| Orbital | [The mouse wheel turns what the pointer is over](/docs/fixes/orbital/wheel-under-pointer) | The mouse wheel scrolled no window, because it went to a hidden GTK window kept in front |
+| Orbital | [A key pressed with Ctrl keeps its letter](/docs/fixes/orbital/key-letter-with-ctrl) | Ctrl+X, Ctrl+C and Ctrl+U did nothing in the terminal or the other COSMIC apps |
+| Orbital | [No blink of black before the desktop](/docs/fixes/orbital/screen-when-drawn) | The screen went black for a moment between the boot picture and the desktop |
+| GTK | [GTK takes the keyboard layout it is told](/docs/fixes/gtk3/keyboard-layout) | A Brazilian keyboard typed as an American one in GTK windows |
+| GTK | [A pointer that leaves is told to be outside](/docs/fixes/gtk3/pointer-leave) | A dock icon stayed lit after the pointer moved up into an app window |
+| GTK | [GTK paints only what changed](/docs/fixes/gtk3/repaint-what-changed) | The desktop at rest took 107% of a processor because each frame repainted the whole window |
+| GTK | [Whole pixels at a fractional scale](/docs/fixes/gtk3/whole-pixels-at-a-fraction) | A thin dark line stayed around regions a page repainted on its own |
+| GTK | [No title bar for an instant at sign-in](/docs/fixes/gtk3/unfullscreen-leaves-no-bar) | A "Web desktop" title bar flashed at the top of the screen at sign-in |

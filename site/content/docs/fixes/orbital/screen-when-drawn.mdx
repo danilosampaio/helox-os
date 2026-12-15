@@ -1,0 +1,81 @@
+---
+title: No blink of black before the desktop
+description: Between the boot's picture and the desktop's, the screen went black for a moment. Orbital took the screen as it started, with nothing yet to draw on it.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/main.rs#L57"><code>src/main.rs</code></a>)</>}
+  patch="orbital/9b-screen-when-drawn.patch"
+  test="None automatic"
+/>
+
+## What was seen
+
+Helox's start draws one picture from the boot loader to the sign-in screen: the dark ground, the dock's
+mesh of light and the moon, each part of the system taking over from the one before
+([`docs/architecture/README.md`](https://github.com/danilosampaio/helox-os/blob/main/docs/architecture/README.md),
+"From power-on to the sign-in screen"). One moment broke it: between the boot's picture and the desktop's,
+the screen blinked black.
+
+## Where it came from
+
+During the boot the screen belongs to Redox's boot log program, `fbbootlogd`, which Helox has draw the
+boot's picture. Orbital takes the screen from it by asking the input daemon, `inputd -A`, and it did so
+straight after opening the display, before any window existed
+([`src/main.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/main.rs#L57)):
+
+```rust title="src/main.rs (Redox)"
+match Command::new("inputd").arg("-A").arg(&vt).status() {
+```
+
+With no window, all Orbital draws is its ground, one colour
+([`redraw` in `src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L635)).
+That stayed on the screen until the first window had drawn itself.
+
+<Sequence
+  title="Before the change"
+  lanes={['fbbootlogd', 'Orbital', 'First window']}
+  steps={[
+    { lane: 0, text: "shows the boot's picture" },
+    { lane: 1, text: 'opens the display' },
+    { lane: 1, text: 'takes the screen at once (inputd -A)' },
+    { lane: 1, text: 'draws its ground: black', kind: 'wait', note: 'The blink: nothing of the picture is left.' },
+    { lane: 2, text: 'opens and draws itself' },
+    { lane: 1, text: 'draws the window' },
+  ]}
+/>
+
+## The change
+
+Orbital no longer takes the screen as it starts. It remembers which screen to take, and takes it when a
+window has drawn itself (it has sent its picture to Orbital) and a redraw has put that window on Orbital's
+picture. Until then the screen goes on showing the boot's picture. If no window comes, a thread takes the
+screen after eight seconds all the same. Whichever comes first does it; later calls do nothing. `inputd`
+is run from a thread of its own, so that nothing in Orbital waits for it.
+
+```rust title="src/scheme.rs (after the change), at the end of redraw"
+// A window has been drawn and is now in the picture: time to show it.
+if WINDOW_DRAWN.load(std::sync::atomic::Ordering::Relaxed) {
+    take_screen();
+}
+```
+
+In Helox the first window is `webdesk-splash`, which the session starts before anything else and which shows the backdrop's picture with the same moon in the
+same place, so the boot's picture gives way to the desktop's with no step between.
+
+<Sequence
+  title="After the change"
+  lanes={['fbbootlogd', 'Orbital', 'First window']}
+  steps={[
+    { lane: 0, text: "shows the boot's picture" },
+    { lane: 1, text: 'opens the display, keeps the screen to take' },
+    { lane: 0, text: 'still on the screen', note: 'Orbital draws, but not on the screen yet.' },
+    { lane: 2, text: 'opens and draws itself' },
+    { lane: 1, text: 'draws the window, then takes the screen', kind: 'fix' },
+  ]}
+/>
+
+## The test that stands guard
+
+There is no automatic test. It was tried in a VM shaped like the real PC (24 processors, 1920x1080) before
+it went on the stick.

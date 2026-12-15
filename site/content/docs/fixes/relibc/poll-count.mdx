@@ -1,0 +1,53 @@
+---
+title: What poll counts
+description: poll answered 2 when it was asked about one descriptor. It counted events, not descriptors, and took in an event left over from an earlier call.
+---
+
+<Facts
+  part={<>relibc, the C library (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/platform/redox/poll.rs#L125"><code>src/platform/redox/poll.rs</code></a>)</>}
+  patch="relibc/7-poll-count.patch"
+  test={<>No automatic test</>}
+/>
+
+## What was seen
+
+A test of Unix sockets written during the Firefox work (`recvmsgtest.c`, kept with its notes) showed `poll`
+answering 2 when it had been given one descriptor. `poll` answers the number of descriptors that have
+something to say, so for one descriptor the answer can only be 0 or 1.
+
+It was found while Firefox's Wayland proxy was failing on `poll`. Whether this was the proxy's trouble was
+not shown: the proxy was turned off instead (`MOZ_DISABLE_WAYLAND_PROXY=1`, which the session still sets).
+
+## Where it came from
+
+On Redox, `poll` is built on the event scheme. The C library keeps one event queue per thread and uses it
+again from call to call
+([`CACHED_EVENT_FD`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/platform/redox/poll.rs#L12)).
+It writes each descriptor into the queue with its place in the caller's array, reads back the events that
+came, and for each one adds its flags to the entry at that place. Then it counted
+([`src/platform/redox/poll.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/platform/redox/poll.rs#L140)):
+
+```rust title="src/platform/redox/poll.rs (before the change)"
+if pfd.revents > 0 {
+    count += 1;
+}
+```
+
+That runs once for each event, not once for each descriptor. One descriptor can have two events, for one
+"readable" and then "hung up", and was counted twice.
+
+And the place an event named was taken on trust. An event that names another descriptor than the one now
+at that place belongs to an earlier call, and its flags went into the wrong entry.
+
+## The change
+
+An event whose descriptor is not the one at its place is left out, and the answer is counted from the
+array, once all events are in.
+
+```rust title="src/platform/redox/poll.rs (after the change)"
+let count = fds.iter().filter(|pfd| pfd.fd >= 0 && pfd.revents != 0).count();
+```
+
+## The test that stands guard
+
+There is no automatic test.

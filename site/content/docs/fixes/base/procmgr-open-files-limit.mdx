@@ -1,0 +1,51 @@
+---
+title: No limit on open files
+description: A helper of Firefox's never got to its work. Redox said a program may have any number of files open, and the helper set out to close four thousand million of them.
+---
+
+<Facts
+  part={<>bootstrap, the process manager (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/bootstrap/src/procmgr.rs#L666"><code>bootstrap/src/procmgr.rs</code></a>)</>}
+  patch="base/procmgr-open-files-limit.patch"
+  test="None automatic."
+/>
+
+## What was seen
+
+A helper process that Firefox starts never got to its work.
+
+## Where it came from
+
+Many programs, after `fork` and before `exec`, close every file descriptor the new program might have
+inherited. They do not know which are open, so they close every number up to the limit on open files
+(`RLIMIT_NOFILE`). Firefox's helpers are among them.
+
+On Redox the limits of a process are kept by the process manager. The first process gets a table of limits
+all set to `Rlimit::const_default()`, that is "no limit"
+([line 666](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/bootstrap/src/procmgr.rs#L666)),
+and every other process inherits its parent's
+([line 814](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/bootstrap/src/procmgr.rs#L814)).
+A program that asked for the limit on open files was told "no limit", and the loop that closes every
+descriptor up to it set out to close four thousand million.
+
+## The change
+
+The first process now starts with a limit on open files of 1024, the customary one, which a program may
+raise up to 65 536, the size of the C library's table of open files. Every other process inherits it, as
+it inherits the rest.
+
+```rust title="bootstrap/src/procmgr.rs (after the change)"
+rlim: {
+    let mut rlim = [Rlimit::const_default(); 16];
+    rlim[7] = Rlimit {
+        rlim_cur: 1024,
+        rlim_max: 65_536,
+    };
+    rlim
+},
+```
+
+Entry 7 is `RLIMIT_NOFILE`. The other limits stay as Redox has them.
+
+## The test that stands guard
+
+There is no automatic test. Firefox, whose helper showed the defect, has run with the change since.

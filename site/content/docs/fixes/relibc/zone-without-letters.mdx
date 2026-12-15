@@ -1,0 +1,64 @@
+---
+title: A time zone named by numbers
+description: Any program told a Brazilian time zone ended at once with "Wrong timezone". The C library wanted letters for the name of a zone's time, and the time zone database has only numbers for many zones.
+---
+
+<Facts
+  part={<>relibc, the C library (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/time/mod.rs#L890"><code>src/header/time/mod.rs</code></a>)</>}
+  patch="relibc/9b-zone-without-letters.patch"
+  test={<>No automatic test</>}
+/>
+
+## What was seen
+
+A program given a time zone of Brazil through `TZ` ended as soon as it set its time zone up (`tzset`),
+with the message "Wrong timezone". WebKit, the engine of the desktop's pages, did. So the session could
+not pass the zone the person chose in Settings on to programs through `TZ`.
+
+It had to. A browser whose time zone is called "UTC" is taken for a machine by YouTube: the video plays for
+half a minute and then the player says "Something went wrong". Redox gives programs no zone, so Firefox
+said UTC.
+
+## Where it came from
+
+The time zone database names the time of a zone by letters where it has them ("GMT", "CEST"), and by its
+numbers where it has none: "-03" for all of Brazil. The library takes the database from the `chrono-tz`
+crate, which gives no name at all for the second kind.
+
+`tzset`, which nearly every program calls, sets the names of the zone's standard and summer time
+([`set_timezone`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/time/mod.rs#L880)),
+and it asked for the letters with `expect`:
+
+```rust title="src/header/time/mod.rs (before the change)"
+guard.0 = Some(CString::new(ut_offset.abbreviation().expect("Wrong timezone")).unwrap());
+```
+
+Where there were none, that ended the program.
+
+## The change
+
+Where a zone's time has no letters, its name is its numbers, as the database writes them: "-03", "+0530".
+
+```rust title="src/header/time/mod.rs (after the change)"
+let name = match offset.abbreviation() {
+    Some(letters) => alloc::string::String::from(letters),
+    None => {
+        let minutes = offset.fix().local_minus_utc() / 60;
+        let (sign, minutes) = if minutes < 0 { ('-', -minutes) } else { ('+', minutes) };
+        if minutes % 60 == 0 {
+            alloc::format!("{sign}{:02}", minutes / 60)
+        } else {
+            alloc::format!("{sign}{:02}{:02}", minutes / 60, minutes % 60)
+        }
+    }
+};
+```
+
+With that, the session tells Firefox and the other programs that are not pages the zone chosen in Settings,
+through `TZ` ([`recipe/webdesk/websession`](https://github.com/danilosampaio/helox-os/blob/main/recipe/webdesk/websession)).
+
+## The test that stands guard
+
+There is no automatic test. Every program the session starts for the person is given the chosen zone, so a
+Brazilian zone in Settings goes through this code at each start of Firefox, the file manager, the terminal
+and the text editor.

@@ -1,0 +1,60 @@
+---
+title: A wake on freed memory
+description: A helper process of Firefox lost a thread three times in twelve minutes, with a panic of the C library. A thread's last wake came back with EFAULT, because the thread that joined it had already freed the memory, and the library died of that.
+---
+
+<Facts
+  part={<>relibc, the C library (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/sync/mod.rs#L101"><code>src/sync/mod.rs</code></a>)</>}
+  patch="relibc/9e-wake-on-freed-memory.patch"
+  test={<>No test provokes it: it was not seen in a virtual machine</>}
+/>
+
+## What was seen
+
+On the real PC, with 24 processors, the session's record showed a panic of the C library three times in
+twelve minutes, each time in a helper process of Firefox: `RELIBC PANIC: panicked at src/sync/mod.rs:103`,
+with `Errno(14)`. Each time one thread of that process was lost. Firefox went on.
+
+## Where it came from
+
+A thread that ends hands its result to whoever joins it through a small value in its own block
+([`Waitval::post`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/sync/waitval.rs#L29)):
+it writes the result, marks it ready, and then wakes the joiner. A joiner that is not asleep yet sees the
+mark at once, takes the result, and frees the ended thread's block, the value in it too. The wake that
+follows then names memory that is gone, and the kernel refuses it with `EFAULT` (errno 14).
+
+The library unwrapped the answer of the wake
+([`futex_wake_ptr`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/sync/mod.rs#L103)),
+so the refusal was a panic. And the panic, reaching for that same freed block, died of a fault in memory.
+
+<Sequence
+  title="Before the change"
+  lanes={['Ending thread', 'Joiner']}
+  steps={[
+    { lane: 0, text: 'writes its result, marks it ready' },
+    { lane: 1, text: 'pthread_join: sees the mark, does not sleep' },
+    { lane: 1, text: 'frees the ended thread’s block', note: 'The value the wake is about lies in that block.' },
+    { lane: 0, text: 'wakes the joiner: EFAULT', note: 'The memory is gone, and the kernel says so.' },
+    { lane: 0, text: 'unwrap: panic', kind: 'stuck', note: 'The panic reaches for the freed block and dies of a fault. The thread is lost.' },
+  ]}
+/>
+
+Helox's kernel already takes a wake at an address that is no longer mapped as one that woke nobody
+([`kernel/futex-wake-unmapped.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/kernel/futex-wake-unmapped.patch)).
+The PC showed that the library could still be given `EFAULT`, so the library now copes with it too. That
+the library frees the block too early is not changed; nothing else was seen to trip on it.
+
+## The change
+
+A wake the kernel refuses counts as one that woke nobody, which is what it was: the joiner is awake
+already.
+
+```rust title="src/sync/mod.rs (after the change)"
+unsafe { Sys::futex_wake(ptr.cast(), n as u32) }.unwrap_or(0) as usize
+```
+
+## The test that stands guard
+
+There is no test that provokes it: the panic could not be made to happen in a virtual machine. The suite's
+`jointest` (`vmtest/thread-join-storm.c`) makes and joins threads by the hundred from several threads at
+once, the race this comes from, and checks that no join is lost.

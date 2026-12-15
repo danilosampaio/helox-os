@@ -1,0 +1,12 @@
+{
+  "title": "Drivers and daemons (base)",
+  "pages": [
+    "netstack-wire-traffic",
+    "inputd-keymap-br",
+    "storage-nvme-transfers",
+    "rtl8125",
+    "wifi-crates",
+    "fbbootlogd-splash",
+    "pcid-spawner-says-what-has-no-driver"
+  ]
+}

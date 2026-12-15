@@ -1,0 +1,51 @@
+---
+title: Whole pixels at a fractional scale
+description: A thin dark line stayed around what a page painted again by itself. At a scale of 1.175, GDK cleared and clipped the changed region with smoothed edges, and the two did not add up.
+---
+
+<Facts
+  part={<>GDK, GTK's drawing layer (<a href="https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/gdkwindow.c#L3523"><code>gdk/gdkwindow.c</code></a>, <a href="https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/gdkdrawingcontext.c#L248"><code>gdk/gdkdrawingcontext.c</code></a>)</>}
+  patch="gtk3/whole-pixels-at-a-fraction.patch"
+  test="None automatic"
+/>
+
+## What was seen
+
+A thin line, a little darker than what was around it, stayed around what a page painted again by itself.
+It was plain on the sign-in page: when the name field gave way to the password field, a dark outline was
+left where the field had been painted.
+
+## Where it came from
+
+Since GTK paints only what changed ([GTK paints only what changed](/docs/fixes/gtk3/repaint-what-changed)),
+a region smaller than the window is painted on its own. GTK's Orbital back end has a scale that is not a
+whole number, 1.175 at 1920x1080, so the edges of such a region fall inside pixels.
+
+GDK does two things with that region, both with edges smoothed:
+
+1. It clears it first, filling it with the window's ground
+   ([`gdk_window_clear_backing_region`](https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/gdkwindow.c#L3556)).
+2. It clips the painting to it
+   ([`gdk_drawing_context_get_cairo_context`](https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/gdkdrawingcontext.c#L248)).
+
+A pixel on the edge was then cleared in part and painted in part. The two parts did not add up to the whole
+pixel, and what was left was a little darker than it should have been. Every pixel along the edge was such a pixel, and
+together they made the line.
+
+## The change
+
+Both are done by whole pixels: a pixel is in the region or out of it, in both places alike. What is drawn
+inside the region is smoothed as before; only the region's own edges are not.
+
+```c title="gdk/gdkdrawingcontext.c (after the change)"
+cairo_set_antialias (context->cr, CAIRO_ANTIALIAS_NONE);
+gdk_cairo_region (context->cr, region);
+cairo_clip (context->cr);
+cairo_set_antialias (context->cr, CAIRO_ANTIALIAS_DEFAULT);
+```
+
+In `gdk_window_clear_backing_region` the fill is done with `CAIRO_ANTIALIAS_NONE` in the same way.
+
+## The test that stands guard
+
+There is no automatic test. It was checked in a VM.

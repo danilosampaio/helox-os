@@ -1,0 +1,72 @@
+---
+title: A pointer that leaves is told to be outside
+description: An icon of the dock stayed lit and raised after the pointer had gone up into a program's window. GTK told the page that the pointer left at the last place it had been, inside the window.
+---
+
+<Facts
+  part={<>GTK's Orbital back end (<a href="https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkeventsource.c#L487"><code>gdk/orbital/gdkeventsource.c</code></a>)</>}
+  patch="gtk3/pointer-leave.patch"
+  test="None automatic"
+/>
+
+## What was seen
+
+The dock's icons light up and rise while the pointer is over them. When the pointer went from an icon
+straight up into a program's window, the icon stayed lit and raised, as if the pointer were still on it.
+
+## Where it came from
+
+When the pointer goes from one window to another, Orbital tells the first window only that the pointer
+left, not where it went
+([`src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1410)).
+GTK's Orbital back end turns that into GTK's leave event, which has a place, and it gave it the last place it
+had seen the pointer at
+([`gdkeventsource.c`](https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkeventsource.c#L508)):
+
+```c title="gdk/orbital/gdkeventsource.c (Redox)"
+event->crossing.x = last_mouse_x;
+event->crossing.y = last_mouse_y;
+```
+
+That place is inside the window, on the icon. WebKit reads the place of a leave event, and went on taking
+the pointer to be over the icon.
+
+<Sequence
+  title="Before the change"
+  lanes={['Orbital', 'Desktop window (GTK, WebKit)', 'App window']}
+  steps={[
+    { lane: 1, text: 'the pointer on a dock icon: lit and raised' },
+    { lane: 0, text: 'the pointer goes up into the app window' },
+    { lane: 0, text: 'tells the desktop: the pointer left' },
+    { lane: 1, text: 'GTK: left, at the last place seen, on the icon' },
+    { lane: 1, text: 'WebKit: still over the icon', kind: 'stuck', note: 'The icon stays lit and raised.' },
+    { lane: 2, text: 'has the pointer' },
+  ]}
+/>
+
+## The change
+
+A leave event is given a place outside the window, one dot above and to the left of it. An enter event
+keeps the last place seen, as before.
+
+```c title="gdk/orbital/gdkeventsource.c (after the change)"
+event->crossing.x = is_hovered ? last_mouse_x : -1;
+event->crossing.y = is_hovered ? last_mouse_y : -1;
+```
+
+<Sequence
+  title="After the change"
+  lanes={['Orbital', 'Desktop window (GTK, WebKit)', 'App window']}
+  steps={[
+    { lane: 1, text: 'the pointer on a dock icon: lit and raised' },
+    { lane: 0, text: 'the pointer goes up into the app window' },
+    { lane: 0, text: 'tells the desktop: the pointer left' },
+    { lane: 1, text: 'GTK: left, at a place outside the window', kind: 'fix' },
+    { lane: 1, text: 'WebKit: over nothing; the icon goes back down' },
+    { lane: 2, text: 'has the pointer' },
+  ]}
+/>
+
+## The test that stands guard
+
+There is no automatic test for it.

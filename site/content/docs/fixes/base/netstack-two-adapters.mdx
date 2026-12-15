@@ -1,0 +1,70 @@
+---
+title: The network stack gave up without a network card
+description: On a machine whose cards Redox had no driver for, the sign-in screen never came. Without a card the network stack did not start, and 127.0.0.1 went with it.
+---
+
+<Facts
+  part={<>netstack, the network stack (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/main.rs#L21"><code>netstack/src/main.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/mod.rs#L123"><code>netstack/src/scheme/mod.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/netcfg/mod.rs#L156"><code>netstack/src/scheme/netcfg/mod.rs</code></a>)</>}
+  patch="base/netstack-two-adapters.patch"
+  test="None automatic. A VM started with -nic none shows the defect."
+/>
+
+## What was seen
+
+On the first real machine Helox was tried on, the screen showed the boot picture, its rings and a pointer,
+for ever. The sign-in screen never came. That machine's cards, a Realtek RTL8125 for the cable and an Intel
+AX200 for Wi-Fi, had no driver in Redox then. A VM started without a network card (`-nic none`) showed the
+same.
+
+Behind the boot picture the session was starting the sign-in screen over and over, every two seconds. The
+sign-in screen is a page, and it reaches the system through the bridge, a program that listens on a TCP
+port of `127.0.0.1`. The bridge could not listen.
+
+## Where it came from
+
+The network stack serves every address, the machine's own `127.0.0.1` included. At its start it looked
+for network cards among the schemes named `network...`, and when it found none it stopped with an error
+([`bail!("no network adapter found")`](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/main.rs#L43)).
+With no stack there is no TCP at all, not even between two programs on the same machine.
+
+When it found more than one card, it took the first and left the others, with a warning
+([line 48](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/main.rs#L48)).
+It made one interface, `eth0`, for that card
+([`scheme/mod.rs` line 123](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/mod.rs#L123)),
+and its configuration scheme, `netcfg`, had files for `eth0` only
+([`netcfg/mod.rs` line 156](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/netcfg/mod.rs#L156)).
+
+## The change
+
+With no card, the stack now writes a warning and goes on: the loopback interface and `127.0.0.1` work, and
+programs on the machine can talk to each other.
+
+It also takes every card it finds, not the first only. The cards are sorted by name, the cable ones are
+named `eth0`, `eth1` and so on, and the wireless ones `wlan0`, `wlan1` and so on. A wireless card is told
+apart by its driver's name at the end of its scheme's name (`_iwlwifi`, Helox's Wi-Fi driver):
+
+```rust title="netstack/src/main.rs (after the change)"
+adapters.sort();
+let wireless = |scheme: &String| scheme.ends_with("_iwlwifi");
+let mut named = vec![];
+for (number, scheme) in adapters.iter().filter(|scheme| !wireless(scheme)).enumerate() {
+    named.push((scheme.clone(), format!("eth{number}")));
+}
+for (number, scheme) in adapters.iter().filter(|scheme| wireless(scheme)).enumerate() {
+    named.push((scheme.clone(), format!("wlan{number}")));
+}
+```
+
+The stack listens for packets on every card. In `netcfg`, the files of an interface (`mac`, `addr/list`,
+`addr/set`) are now made by one function, and there are two sets of them: `ifaces/eth0` and `ifaces/wlan0`.
+A second cable card would be `eth1` and have no files there.
+
+Two interfaces with addresses on the same network confuse Redox's stack: it picks the source address by
+one rule and the way out by another. So Helox gives an address to one interface at a time, the cable
+first ([`recipe/webdesk/helox-net`](https://github.com/danilosampaio/helox-os/blob/main/recipe/webdesk/helox-net)).
+
+## The test that stands guard
+
+There is no automatic test without a network card: the VM of `./test.sh --vm` has one. The defect was
+seen on the real machine and in a VM with `-nic none`, and a VM started that way is how it can be tried
+again.

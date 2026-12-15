@@ -1,0 +1,61 @@
+---
+title: One interrupt vector for every driver
+description: Every driver that asked for an interrupt vector of its own was given the same one, and each was woken for the interrupts of all the others. A mask was shifted twice.
+---
+
+<Facts
+  part={<>The kernel (<a href="https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/arch/x86_shared/idt.rs#L49"><code>src/arch/x86_shared/idt.rs</code></a>)</>}
+  patch="kernel/irq-vector-reservation.patch"
+  test="No automatic test"
+/>
+
+## What was seen
+
+Drivers that ask the kernel for an interrupt vector of their own all got the same one. Each of them was
+then woken for the interrupts of all the others.
+
+## Where it came from
+
+A driver gets its vector from the kernel's `irq:` scheme. It lists the vectors of a processor that are
+still free and opens one; opening it records the vector as taken
+([`src/scheme/irq.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/scheme/irq.rs#L164)),
+and a vector recorded as taken is no longer listed, nor can it be opened again.
+
+The record is a bit for each vector, in eight 32-bit words. Reading it was right. Writing it was not:
+`set_reserved` made the mask, and then shifted 1 by the mask instead of by the bit's number
+([`src/arch/x86_shared/idt.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/arch/x86_shared/idt.rs#L49)):
+
+```rust title="src/arch/x86_shared/idt.rs (before the change)"
+pub(crate) fn set_reserved(&mut self, index: u8, reserved: bool) {
+    let bit = 1 << (index % 32);
+    let word = &mut self.reservations[usize::from(index / 32)];
+
+    if reserved {
+        *word |= 1 << bit;
+    } else {
+        *word &= !(1 << bit);
+    }
+}
+```
+
+So the bit set was some other vector's, or one already set, and the vector handed out stayed free in the
+record. The next driver that asked was offered the same vector, and the one after that too. Giving a
+vector back cleared some other bit in the same way.
+
+## The change
+
+`bit` is the mask already, and is used as it is:
+
+```rust title="src/arch/x86_shared/idt.rs (after the change)"
+if reserved {
+    *word |= bit;
+} else {
+    *word &= !bit;
+}
+```
+
+Each driver now gets a vector of its own.
+
+## The test that stands guard
+
+There is no automatic test.

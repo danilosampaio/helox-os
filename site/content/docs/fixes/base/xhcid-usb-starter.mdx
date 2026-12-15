@@ -1,0 +1,81 @@
+---
+title: Starting USB drivers from one thread
+description: Now and then no USB keyboard or mouse came up at all. The controller's driver forked while another of its threads held the allocator's lock, and the new process waited for that lock for ever.
+---
+
+<Facts
+  part={<>The USB controller driver, <code>xhcid</code> (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/src/xhci/device/drivers.rs#L120"><code>drivers/usb/xhcid/src/xhci/device/drivers.rs</code></a>)</>}
+  patch="base/xhcid-usb-starter.patch"
+  test="None automatic. Caught and checked with the real PC's USB controller handed to a VM."
+/>
+
+## What was seen
+
+The fourth time Helox was started on the real PC (2026-12-04), the sign-in screen was alive and neither
+the keyboard nor the mouse answered. With the PC's USB controller and everything plugged
+into it handed to a VM, it happened in 2 starts of 9. No emulated device had shown it.
+
+## Where it came from
+
+`xhcid` starts a driver for each device it finds on its ports (`usbhidd` for a keyboard or a mouse). It
+did so with Rust's `process::Command::spawn`
+([`drivers.rs`, line 120](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/src/xhci/device/drivers.rs#L120)),
+from the thread that enumerates the ports, while the driver's other threads went on. On Redox that is a
+`fork` of the whole driver followed by an `exec`.
+
+A process made by `fork` has one thread, a copy of the one that forked. It also has a copy of every lock
+of its parent as it stood at that instant, and the threads that held them are not there to let go. When
+another thread of `xhcid` was inside the C library's allocator just then, the allocator's lock was taken
+in the copy, for good. The new process stood still at its first allocation, before it became the
+device's driver. The enumerating thread waited for it, and no device after that one was ever set up.
+
+<Sequence
+  title="Before the change"
+  lanes={['xhcid: another thread', 'xhcid: enumerator', 'New process']}
+  steps={[
+    { lane: 0, text: 'allocates: takes the allocator\'s lock' },
+    { lane: 1, text: 'keyboard found: fork', note: 'The copy has the lock taken, and no thread that will let go of it.' },
+    { lane: 0, text: 'lets go of the lock', note: 'In its own process only.' },
+    { lane: 2, text: 'first allocation: waits for the lock', kind: 'stuck' },
+    { lane: 1, text: 'waits for the new driver to start', kind: 'stuck', note: 'No keyboard, no mouse, until a restart.' },
+  ]}
+/>
+
+## The change
+
+The forking is left to a process with a single thread. `xhcid` splits it off at the very start, before
+it starts any thread of its own, and from then on tells it through a pipe what to start and what to end,
+a line per request (`xhcid/src/spawner.rs`, new). Starting a driver, and ending it when its device is
+unplugged, both go through it.
+
+```rust title="drivers/usb/xhcid/src/main.rs (after the change)"
+fn daemon(daemon: daemon::Daemon, mut pcid_handle: PciFunctionHandle) -> ! {
+    // Before any thread is started.
+    spawner::start();
+```
+
+<Sequence
+  title="After the change"
+  lanes={['xhcid: another thread', 'xhcid: enumerator', 'Starter (one thread)', 'New process']}
+  steps={[
+    { lane: 2, text: 'split off before xhcid has threads', kind: 'fix' },
+    { lane: 0, text: 'allocates: takes the allocator\'s lock' },
+    { lane: 1, text: 'keyboard found: asks the starter, by the pipe' },
+    { lane: 2, text: 'forks: no lock is taken here' },
+    { lane: 3, text: 'starts as the keyboard\'s driver' },
+    { lane: 1, text: 'gets its process number, goes on' },
+  ]}
+/>
+
+The C library was later mended too: `fork` now holds the allocator's lock and that of the table of file
+descriptors itself while the address space is copied, and the child gives them back first thing
+(`relibc/6-fork-held-locks.patch`). The starter stays.
+
+## The test that stands guard
+
+There is no automatic test. The hang was caught with the real PC's USB controller handed to a VM
+(`vmtest/pci-to-vm.sh`; the timed give-back for a controller that has the keyboard in use is in
+[`docs/real-hardware`](https://github.com/danilosampaio/helox-os/blob/main/docs/real-hardware/README.md)).
+It can be seen at will: give the driver a thread that does nothing but allocate, and no device comes up;
+with the patch all do. The fifth start on the real PC, with this change, had keyboard and mouse working
+for 20 to 25 minutes of use.

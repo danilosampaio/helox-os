@@ -1,0 +1,78 @@
+---
+title: GTK paints only what changed
+description: The desktop at rest took more than a whole processor. GTK's Orbital back end painted the whole window at every frame, and had Orbital put the whole of it on the screen again.
+---
+
+<Facts
+  part={<>GTK's Orbital back end (<a href="https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkwindow-orbital.c#L332"><code>gdk/orbital/gdkwindow-orbital.c</code></a>, <a href="https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkglcontext-orbital.c#L42"><code>gdk/orbital/gdkglcontext-orbital.c</code></a>)</>}
+  patch="gtk3/repaint-what-changed.patch"
+  test="None automatic; measured in a VM"
+/>
+
+## What was seen
+
+Helox's desktop, sitting at rest, took 107 percent of one processor in a VM, and Orbital 26. A
+small thing that changed cost as much as the whole screen: a square of 20 by 20 dots that changed colour
+cost about 11 ms of processor a frame at 1920x1080, in the window's program and in Orbital.
+
+## Where it came from
+
+Three places in GTK's Orbital back end, together:
+
+1. **The whole window was called changed at every frame.** The back end hands GDK a function that marks the
+   whole window to be painted before each frame
+   ([`gdk_orbital_window_invalidate_for_new_frame`](https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkglcontext-orbital.c#L42),
+   set for every window in
+   [`gdkwindow-orbital.c`](https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkwindow-orbital.c#L1168)).
+   That is for OpenGL, which draws a frame whole. A window drawn by the processor keeps what it drew.
+2. **The whole window was put on the screen after painting.** After each frame the back end asked Orbital
+   to take the whole window again
+   ([`on_frame_clock_after_paint`](https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkwindow-orbital.c#L346)):
+
+   ```c title="gdk/orbital/gdkwindow-orbital.c (Redox)"
+   orb_window_update (impl->orb_window);
+   ```
+
+3. **The rectangles that were painted went one message each, unscaled.** At the end of a paint, each
+   rectangle of the painted region was sent to Orbital in a message of its own, in GDK's units
+   ([`gdk_window_impl_orbital_end_paint`](https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkwindow-orbital.c#L443)).
+   GDK counts in units that the window's scale makes pixels of, and that scale is a fraction here (1.175 at
+   1920x1080).
+
+So a blinking cursor had the whole window painted, and the whole of it put on the screen, sixty times a
+second.
+
+## The change
+
+The whole window is called changed, and handed over whole after painting, only for a window drawn with
+OpenGL. For the others, what was painted goes to Orbital where the painting ends: its rectangles in one
+message, each scaled into the pixels of Orbital's window and widened to whole pixels. A region of more than
+16 rectangles goes as the one rectangle around them, since Orbital redraws each piece it is told of.
+
+Each rectangle is also kept inside the window's picture, which is as many whole pixels as the window's size
+times the scale gives, rounded down. Orbital takes a rectangle as it is told: one that reaches a pixel past
+the edge is copied askew, or not at all
+([Orbital copies each rectangle as given](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window.rs#L331)).
+
+```c title="gdk/orbital/gdkwindow-orbital.c (after the change)"
+left = (int) (rect.x * scale);
+top = (int) (rect.y * scale);
+right = (int) ((rect.x + rect.width) * scale + 0.999);
+bottom = (int) ((rect.y + rect.height) * scale + 0.999);
+left = CLAMP (left, 0, wide); top = CLAMP (top, 0, high);
+right = CLAMP (right, left, wide); bottom = CLAMP (bottom, top, high);
+```
+
+Painting only what changed at a scale that is a fraction left a thin dark line around what was painted
+again. That was mended next ([whole pixels at a fractional scale](/docs/fixes/gtk3/whole-pixels-at-a-fraction)).
+
+## The test that stands guard
+
+There is no automatic test. It was measured in a VM, and only there, in percent of one processor:
+
+| | Before | After |
+|---|---|---|
+| The desktop at rest | 107 | 79 |
+| Orbital, with the desktop at rest | 26 | 5 |
+| A 20x20 square changing 16 times a second | 34 | 17 |
+| A 20x20 square changing 60 times a second | 83 | 34 |

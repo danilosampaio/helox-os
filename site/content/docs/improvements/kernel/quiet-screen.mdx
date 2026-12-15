@@ -1,0 +1,47 @@
+---
+title: No kernel log over the boot picture
+description: For about a second at each start the kernel's log ran across the boot picture. When the boot loader says the screen holds a picture, the kernel now keeps its log off the screen, except for a panic.
+---
+
+<Facts
+  part={<>The kernel (<a href="https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/log.rs#L60"><code>src/log.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/devices/graphical_debug/mod.rs#L13"><code>src/devices/graphical_debug/mod.rs</code></a>)</>}
+  patch="kernel/quiet-screen.patch"
+  test="No automatic test"
+/>
+
+## What was seen
+
+Helox's start is meant to be one picture from the boot loader to the sign-in screen: the dark ground,
+the dock's mesh of light, and the backdrop's moon coming out of an eclipse. The boot loader draws it
+first ([The boot picture](/docs/improvements/bootloader/quiet-boot)), and Redox's boot log program
+takes over later. In between, for about a second, the kernel's own log ran across the picture.
+
+## What Redox does
+
+The boot loader tells the kernel where the screen's memory is (`FRAMEBUFFER_ADDR` and the rest, in the
+environment it hands over). The kernel then writes every line of its log there, from its first line
+until the display driver takes the screen
+([`src/log.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/log.rs#L60)).
+On Redox that is the only thing on the screen at that moment, and it is useful. Over a picture it is
+not.
+
+## The change
+
+The boot loader now adds `BOOT_PICTURE=1` to what it hands the kernel when it has drawn the picture. The
+kernel reads it with the screen's address and keeps a flag, `QUIET`. While it is set, the log goes to
+the serial line and to the kernel's own record, and not to the screen:
+
+```rust title="src/log.rs (after the change)"
+if let Some(display) = &mut *self.display
+    && !crate::devices::graphical_debug::QUIET.load(core::sync::atomic::Ordering::Relaxed)
+{
+    display.write(buf);
+}
+```
+
+A panic clears the flag before it prints, so a kernel panic is still written on the screen, picture or
+not. The screen is still known to the kernel; only the writing of the log on it is held back.
+
+## The test that stands guard
+
+There is no automatic test. The kernel's log still goes to the serial line, where the VM rig reads it.

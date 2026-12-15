@@ -1,0 +1,87 @@
+---
+title: Out of memory with a process on another processor
+description: Running out of memory stopped the whole machine with a kernel panic. The kernel took apart the process it chose to end while that process was running on another processor.
+---
+
+<Facts
+  part={<>The kernel (<a href="https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/memory/mod.rs#L1425"><code>src/memory/mod.rs</code></a>)</>}
+  patch="kernel/oom-other-processor.patch"
+  test="No automatic test. Checked by hand with three programs eating memory at once"
+/>
+
+## What was seen
+
+With more than one processor, running out of memory stopped the machine. Instead of a program being
+killed, the serial console showed a kernel panic, `assertion failed: !self.running`, from
+`exit_context` in the page fault handler, and nothing went on after it.
+
+This was one of the three defects for which Helox built its kernel for one processor only, until
+2026-12-03.
+
+## Where it came from
+
+When a page fault finds no memory left, the kernel chooses a process to end (the newest one it may
+kill), says `OUT OF MEMORY! Killing PID`, and ends it. When the chosen process is not the one that
+faulted, it is ended from outside, at once
+([`src/memory/mod.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/memory/mod.rs#L1441)):
+
+```rust title="src/memory/mod.rs (before the change)"
+} else {
+    ctx_guard.being_sigkilled = true;
+    ctx_guard.status = context::Status::Runnable;
+    drop(ctx_guard);
+    crate::syscall::exit_context(None, &mut token, ctx_lock);
+}
+```
+
+[`exit_context`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/syscall/process.rs#L43)
+takes the process's memory away, and that may only be done to a thread that is not running
+([`src/context/context.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/context/context.rs#L426)
+asserts it). With one processor the chosen process cannot be running, since the faulting one is. With
+several it can be, on another processor; and even one that was not running was made runnable here, so
+that another processor could pick it up between this lock and the next.
+
+<Sequence
+  title="Before the change"
+  lanes={['Processor A', 'Processor B']}
+  steps={[
+    { lane: 1, text: 'runs process P' },
+    { lane: 0, text: 'page fault: no memory left' },
+    { lane: 0, text: 'chooses P to end', note: 'The newest process it may kill.' },
+    { lane: 0, text: 'exit_context(P): takes its memory away' },
+    { lane: 0, text: 'assertion failed: !self.running', kind: 'stuck', note: 'A kernel panic. Everything stops.' },
+  ]}
+/>
+
+## The change
+
+The page fault handler now tells three cases apart:
+
+- the process is the one that faulted: it ends itself, as before;
+- it runs nowhere: it is ended from here, and is held (`HardBlocked`, `Stopped`) instead of made
+  runnable, so that no processor picks it up meanwhile;
+- it is running on another processor: it is only marked to be killed. It ends itself where its next
+  system call or its time slice ends. The handler waits for that, up to a tenth of a second, and then
+  goes round again: to find the memory free, or to choose another process to end.
+
+```rust title="src/memory/mod.rs (after the change)"
+} else {
+    ctx_guard.being_sigkilled = true;
+    drop(ctx_guard);
+    let until = crate::time::monotonic(&mut token) + 100_000_000;
+    while !ctx_lock.read(token.token()).status.is_dead()
+        && crate::time::monotonic(&mut token) < until
+    {
+        crate::percpu::PercpuBlock::current().maybe_handle_tlb_shootdown();
+        core::hint::spin_loop();
+    }
+}
+```
+
+While it waits it still serves the other processors' requests to flush their address translations (TLB
+shootdowns).
+
+## The test that stands guard
+
+There is no automatic test. With the change, three programs eating memory at once were killed one after
+another and the rest of the system went on.

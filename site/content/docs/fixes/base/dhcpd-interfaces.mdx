@@ -1,0 +1,54 @@
+---
+title: The DHCP client asked once, and on eth0 only
+description: At start-up the machine could stay without an address. Redox's DHCP client sent its request once, often before the cable's link was up, and knew no interface but eth0.
+---
+
+<Facts
+  part={<>dhcpd, the DHCP client (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/dhcpd/src/main.rs#L101"><code>dhcpd/src/main.rs</code></a>)</>}
+  patch="base/dhcpd-interfaces.patch"
+  test={<>None of its own. The VM of <code>./test.sh --vm</code> gets its address through it.</>}
+/>
+
+## What was seen
+
+A machine started with its cable in could come up without an address on the network. And once Helox's
+network stack [took every card](/docs/fixes/base/netstack-two-adapters), naming a Wi-Fi card `wlan0`,
+there was no way to ask for an address on that card at all.
+
+## Where it came from
+
+Redox's DHCP client, `dhcpd`, sends one request (a DHCP "discover") and waits up to 30 seconds for an
+offer
+([line 130](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/dhcpd/src/main.rs#L130)).
+If no offer comes, it gives up
+([line 198](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/dhcpd/src/main.rs#L198)).
+At start-up that one request often goes out before the link is up: a cable's link takes about three
+seconds to be agreed with the other end, and what is sent before then is lost. No offer comes, and the
+machine stays without an address.
+
+The interface was written into the program: `let iface = "eth0";`, with a note to take it from the
+arguments one day
+([lines 449 to 451](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/dhcpd/src/main.rs#L449)).
+
+## The change
+
+`dhcpd` now takes the interface and how many times to ask:
+
+```
+dhcpd [-v] [INTERFACE [TRIES]]
+```
+
+Without them it asks on `eth0`, twice. It waits three seconds for an offer instead of thirty, and if none
+comes it sends the request again, up to the number of tries, before it gives up.
+
+Helox's own `helox-net`
+([`recipe/webdesk/helox-net`](https://github.com/danilosampaio/helox-os/blob/main/recipe/webdesk/helox-net)),
+started with the system as root, runs `dhcpd -v IFACE 2` every three seconds while no interface has an
+address: the cable's `eth0` whenever its link is not known to be down, and `wlan0` once the Wi-Fi card is
+on a network. A cable plugged in later is taken up the same way.
+
+## The test that stands guard
+
+There is no test of its own. The VM of `./test.sh --vm` gets its address through `dhcpd` before its
+`network` check fetches the test programs from the host, so a client that got no address would fail
+that check.

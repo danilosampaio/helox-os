@@ -1,0 +1,91 @@
+---
+title: No title bar for an instant at sign-in
+description: A bar reading "Web desktop" showed at the top of the screen as the desktop's window appeared. GTK told every window it showed to leave full screen, and Orbital, told that, gave the window a title bar.
+---
+
+<Facts
+  part={<>GTK's Orbital back end (<a href="https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkwindow-orbital.c#L675"><code>gdk/orbital/gdkwindow-orbital.c</code></a>)</>}
+  patch="gtk3/unfullscreen-leaves-no-bar.patch"
+  test="None automatic; screenshots taken through a sign-in"
+/>
+
+## What was seen
+
+When the desktop's window appeared at sign-in, a title bar reading "Web desktop" showed for a moment
+across the top of the screen. It lasted about a tenth of a second on a fast
+machine, and was plainly visible on a real one.
+
+## Where it came from
+
+The desktop's window is made without a title bar, and then put full screen. Between the two, GTK shows the
+window, and when it shows a window that did not ask to start full screen, it tells it to leave full screen
+([`gtk/gtkwindow.c`](https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gtk/gtkwindow.c#L6359)):
+
+```c title="gtk/gtkwindow.c (Redox)"
+if (priv->fullscreen_initially)
+  /* ... gdk_window_fullscreen ... */
+else
+  gdk_window_unfullscreen (gdk_window);
+```
+
+GTK's Orbital back end passed that on to Orbital as it was, full screen or not
+([`gdk_orbital_window_unfullscreen`](https://gitlab.redox-os.org/redox-os/gtk/-/blob/401ce6cc09b6527cd6057454d8acf856eb454ab0/gdk/orbital/gdkwindow-orbital.c#L675)).
+And Orbital, setting or clearing full screen, sets or clears a window's lack of a border with it
+([`src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L406)):
+
+```rust title="src/scheme.rs (Orbital)"
+if flag == WindowFlag::Fullscreen {
+    window.set_flag(WindowFlag::Borderless, value);
+}
+```
+
+So "not full screen" gave the window a border and a title bar, whatever it had before. The desktop's
+window wore one from the moment it was shown until its page asked for the full screen.
+
+<Sequence
+  title="Before the change"
+  lanes={['webdesk-view (GTK)', 'Orbital']}
+  steps={[
+    { lane: 0, text: 'window made without a title bar' },
+    { lane: 0, text: 'shown: GTK says not full screen' },
+    { lane: 1, text: 'not full screen: not borderless', kind: 'stuck', note: 'A bar reading Web desktop at the top of the screen.' },
+    { lane: 0, text: 'asks for the full screen' },
+    { lane: 1, text: 'full screen, borderless: the bar is gone' },
+  ]}
+/>
+
+## The change
+
+The back end remembers whether it told Orbital to make the window full screen. It tells Orbital to end it
+only when it had, and then gives the window the title bar it wants, or none: a desktop is made borderless
+again, any other window gets the decorations it asked GTK for.
+
+```c title="gdk/orbital/gdkwindow-orbital.c (after the change)"
+if (impl->orb_window && impl->is_fullscreen) {
+  impl->is_fullscreen = FALSE;
+  orb_window_set_flag(impl->orb_window, ORB_WINDOW_FULLSCREEN, FALSE);
+  if (impl->hint == GDK_WINDOW_TYPE_HINT_DESKTOP)
+    orb_window_set_flag(impl->orb_window, ORB_WINDOW_BORDERLESS, TRUE);
+  else
+    gdk_orbital_window_set_decorations (window, impl->decorations);
+}
+```
+
+<Sequence
+  title="After the change"
+  lanes={['webdesk-view (GTK)', 'Orbital']}
+  steps={[
+    { lane: 0, text: 'window made without a title bar' },
+    { lane: 0, text: 'shown: GTK says not full screen' },
+    { lane: 0, text: 'never full screen: nothing to tell Orbital', kind: 'fix' },
+    { lane: 1, text: 'the window stays without a bar' },
+    { lane: 0, text: 'asks for the full screen' },
+    { lane: 1, text: 'full screen' },
+  ]}
+/>
+
+## The test that stands guard
+
+There is no automatic test. It was seen by taking the screen 13 times a second through a sign-in: one frame
+with the bar before the change, none in 179 frames after. Checked in a VM only, so far
+([`docs/known-problems/README.md`](https://github.com/danilosampaio/helox-os/blob/main/docs/known-problems/README.md)).

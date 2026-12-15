@@ -1,0 +1,100 @@
+---
+title: Thread-local variables after dlopen
+description: Firefox fell in its first Rust thread, and later wrote over its own heap when a page started OpenGL. The thread-local variables of a library opened with dlopen were right only in the thread that opened it.
+---
+
+<Facts
+  part={<>relibc, the dynamic linker (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/ld_so/tcb.rs#L151"><code>src/ld_so/tcb.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/dl-tls/mod.rs#L22"><code>src/header/dl-tls/mod.rs</code></a>)</>}
+  patch="relibc/2-dlopen-tls-other-threads.patch"
+  test={<>No automatic test: a test program kept with the notes of the Firefox work (<code>tlstest.c</code>), and Firefox on YouTube</>}
+/>
+
+## What was seen
+
+Twice, in Firefox, a few days apart.
+
+First, once Firefox could start at all, it fell at once with a fault: a write to address 8, in a new
+thread, in the code with which Rust's standard library starts a thread. That code reads one of its
+thread-local variables (`SPAWN_HOOKS`) and found bytes where there should have been zeros.
+
+Then, with that mended, Firefox fell in its first half minute about every other time it opened a page that
+starts OpenGL, YouTube for one. Its heap had been written over. One of the two ways it was written over is
+on this page (the other is [the first weak definition](/docs/fixes/relibc/first-weak-definition)): Mesa's
+`libEGL` had been given the place of a library with 16 bytes of thread-local variables, for its own 64, and
+wrote over the next block of the heap. The pointer to the text `eglInitialize` turned up in the heap's list
+of free blocks.
+
+## Where it came from
+
+A library's thread-local variables are a block of memory in each thread. The dynamic linker keeps, for each
+library that has such variables, the first image of its block and where the block goes, and gives each such
+library a number, which is also its place in that list. The libraries loaded when the program starts get a
+place in every thread's static block. The libraries loaded later with `dlopen` do not: all of them are laid
+out from the same point
+([`src/ld_so/linker.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/ld_so/linker.rs#L965)),
+and each thread is meant to allocate their blocks the first time it uses them, in `__tls_get_addr`. Three
+things went wrong.
+
+1. **A thread started after the `dlopen`** put every library of the list into its static block, those
+   opened with `dlopen` too ([`copy_masters`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/ld_so/tcb.rs#L151),
+   run as the thread starts, and [`setup_dtv`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/ld_so/tcb.rs#L227)).
+   Their blocks lay on top of each other. In Firefox the first image of one library landed on libxul's
+   `SPAWN_HOOKS`: the first fault above.
+2. **A thread that existed before the `dlopen`** kept the list it was given when it was made
+   ([`src/pthread/mod.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/pthread/mod.rs#L176)),
+   and `dlopen` updated only the list of the thread that called it. Asked for a library past the end of its
+   list, `__tls_get_addr` gave a null pointer
+   ([`src/header/dl-tls/mod.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/dl-tls/mod.rs#L44)).
+3. **A thread's own list could be behind.** The numbers are given out for the whole process, but a thread
+   that called `dlopen` added its new libraries to its own copy of the list
+   ([`append_masters`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/ld_so/tcb.rs#L194)),
+   which did not have what other threads had opened since it last looked. Its libraries then sat in places
+   that were not their numbers. And a `dlopen` that failed kept the numbers it had taken, so every library
+   after it was looked for one place too far down the list.
+
+<Sequence
+  title="Before the change: a thread that was there first"
+  lanes={['Thread 1', 'Thread 2']}
+  steps={[
+    { lane: 1, text: 'started: its list knows three libraries' },
+    { lane: 0, text: 'dlopen(lib): lib gets number 4', note: 'Thread 1’s list now has four places; thread 2’s still has three.' },
+    { lane: 1, text: 'reads a thread-local variable of lib' },
+    { lane: 1, text: '__tls_get_addr(4): past the end of its list', kind: 'stuck', note: 'The answer is a null pointer, and the thread falls on it.' },
+  ]}
+/>
+
+The first version of this patch, of 2026-12-06, mended the first two and kept one newest list for the
+whole process, but it still let a thread add to the old copy it had and then made that copy the newest:
+the misplaced list became everybody's. That is Mesa's case above. The patch as it is since 2026-12-07
+mends it.
+
+## The change
+
+- The number of libraries loaded at the start is kept (`STATIC_TLS_MODULES`). Only those go into a thread's
+  static block; the blocks of the others stay empty until the thread uses them, and are then allocated for
+  that thread in `__tls_get_addr`.
+- The newest list is kept for the whole process (`LATEST_MASTERS`). A thread takes it over when it is asked
+  for a library past the end of its own list, when it makes a new thread, and before it adds the libraries
+  of its own `dlopen`. Older lists are never freed: another thread may still be reading one.
+- A `dlopen` that fails gives back the numbers it took.
+
+```rust title="src/header/dl-tls/mod.rs (after the change)"
+if ti.ti_module > tcb.masters().map_or(0, |masters| masters.len()) {
+    // The module was loaded by `dlopen` in another thread after this thread last looked.
+    tcb.refresh_masters();
+}
+```
+
+`./patches.py upstream` finds that Redox has since mended threads made after a `dlopen` with wrong
+thread-local variables, its own way.
+
+## The test that stands guard
+
+There is no automatic test in `./test.sh`. `tlstest.c`, kept with the notes of the Firefox work, opens two
+libraries that have thread-local variables and checks them from a thread made after the `dlopen` and from
+one that was already there. Before the change the first found wrong values in the variables, and the
+second fell on a null pointer; with it both pass.
+
+For the heap: Firefox opening YouTube in a virtual machine with one processor fell 8 times in 8 before, 4
+times in 8 with the weak definition mended alone, and not once in 16 with this patch's correction of
+2026-12-07 too.

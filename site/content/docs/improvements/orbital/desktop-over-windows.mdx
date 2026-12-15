@@ -1,0 +1,97 @@
+---
+title: The desktop over the windows, in one place only
+description: A menu of the strip brought the whole desktop in front and hid the window in use. Orbital now draws the desktop over the other windows only where the menu is.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L634"><code>src/scheme.rs</code></a>)</>}
+  patch="orbital/6-desktop-over-windows.patch"
+  test="None automatic"
+/>
+
+## What it is for
+
+The strip at the top of Helox's desktop opens menus and panels: the power menu, the panel of each meter
+(processor, memory, disk, network). They are part of the desktop's page, and the desktop's window is kept
+behind every other window. A menu that opens over a window has to be drawn over that window, and the
+pointer has to reach it there.
+
+Before this change the desktop came in front of every window for such a menu, as it does for the app list
+and the locked screen. The whole page covered the screen, and the window in use was hidden until the menu
+closed.
+
+## How Redox did it before
+
+A window has one level, and the whole of it is drawn at that level. Orbital draws the windows from the
+back to the front
+([`redraw` in `src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L634)),
+and gives the pointer to the first window under it from the front to the back
+([`mouse_event`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1174),
+[`button_event_initiate`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1518)).
+There was no way to have part of a window drawn at another level.
+
+<Sequence
+  title="Before the change"
+  lanes={['Orbital', 'Desktop window', 'App window']}
+  steps={[
+    { lane: 2, text: 'in use, over the desktop' },
+    { lane: 1, text: 'the power menu is opened: asks to be in front' },
+    { lane: 0, text: 'the whole desktop drawn over every window' },
+    { lane: 2, text: 'hidden while the menu is open', kind: 'stuck', note: 'The page covers the screen.' },
+  ]}
+/>
+
+## The change
+
+The list of windows ([a list of the windows that takes orders](/docs/improvements/orbital/window-list))
+takes one more order:
+
+```text
+over X Y WIDTH HEIGHT [X Y WIDTH HEIGHT ...]
+over
+```
+
+The first names places of the screen, four numbers each. At those places the desktop's window is drawn
+over every other window, though it is still kept at the back, and the pointer meets it first. `over` alone
+ends it, and so does the desktop's window closing.
+
+Two things in Orbital read the places. After the windows are drawn, the desktop is drawn again at each
+place:
+
+```rust title="src/scheme.rs (after the change)"
+if let Some(desktop) = self.desktop.and_then(|id| self.windows.get(&id)) {
+    for place in &self.over {
+        let place = place.intersection(&rect);
+        if !place.is_empty() {
+            desktop.draw(display, &place);
+        }
+    }
+}
+```
+
+And the pointer and the buttons look for the window under the pointer in a new order, `windows_under`:
+the desktop first when the pointer is at one of the places, then every window from the front to the back
+as before.
+
+The page gives the places in its own measure, and the window program, `webdesk-view`, turns them into the
+screen's dots: GTK's Orbital back end enlarges a page on a dense screen, so that 1920 dots are 1634 of the
+page's units. A click on another window closes the menu, since the page sees its window lose the keyboard;
+when the menu closes otherwise, the window that had the keyboard gets it back
+([`docs/desktop/README.md`](https://github.com/danilosampaio/helox-os/blob/main/docs/desktop/README.md)).
+
+<Sequence
+  title="After the change"
+  lanes={['Orbital', 'Desktop window', 'App window']}
+  steps={[
+    { lane: 2, text: 'in use, over the desktop' },
+    { lane: 1, text: 'the power menu is opened: over X Y WIDTH HEIGHT' },
+    { lane: 0, text: 'the desktop drawn over the windows at that place only', kind: 'fix' },
+    { lane: 2, text: 'still in sight around the menu' },
+    { lane: 0, text: 'a click at that place goes to the desktop' },
+    { lane: 1, text: 'the menu closes: over', note: 'Orbital draws the window under it again.' },
+  ]}
+/>
+
+## How it was checked
+
+There is no automatic test.

@@ -1,0 +1,60 @@
+---
+title: fsync on a directory
+description: Firefox said its bookmarks and history would not work. SQLite asks for fsync on a directory to make a removed journal last, and the file system refused it.
+---
+
+<Facts
+  part={<>redoxfs, the file system (<a href="https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/resource.rs#L265"><code>src/mount/redox/resource.rs</code></a>)</>}
+  patch="redoxfs/sync-directory.patch"
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/fslocks.c"><code>vmtest/fslocks.c</code></a>, the <code>fslocks</code> check of <code>./test.sh --vm</code></>}
+/>
+
+## What was seen
+
+From its second start on, Firefox said that its bookmarks and history would not work. Pages got errors
+from `localStorage` and IndexedDB, and YouTube gave up on a video after half a minute. Firefox keeps nearly
+everything in SQLite databases: history, cookies, what pages store.
+
+Three small defects made those databases fail, in three parts of Redox. This page is about the one in the
+file system. The other two were locks kept after their program ended (in the kernel) and a refused lock
+reported with the wrong error number (in the C library).
+
+## Where it came from
+
+A program that wants the creation or the removal of a file to last calls `fsync` on the directory that
+holds it. SQLite does this when it removes its journal at the end of a transaction. On Linux it works.
+
+In redoxfs a directory is a `DirResource`, and its `sync` answered "bad file number" (`EBADF`) every time
+([`resource.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/resource.rs#L265)):
+
+```rust title="src/mount/redox/resource.rs (before the change)"
+fn sync(&mut self, _fmaps: &mut Fmaps, _tx: &mut Transaction<D>) -> Result<()> {
+    Err(Error::new(EBADF))
+}
+```
+
+SQLite took the error to mean that a transaction which had in fact finished had failed.
+
+## The change
+
+`sync` on a directory now succeeds. In Redox's file system every change to a directory was already on the
+disk when the call that made it returned, so there was nothing left to do.
+
+```rust title="src/mount/redox/resource.rs (after the change)"
+fn sync(&mut self, _fmaps: &mut Fmaps, _tx: &mut Transaction<D>) -> Result<()> {
+    Ok(())
+}
+```
+
+Since [group commit](/docs/improvements/redoxfs/group-commit), changes are held in memory for up to a
+tenth of a second before they go to the disk. An `fsync`, on a file or on a directory, writes out what is
+held before it answers, so the call still means what the program expects.
+
+Redox's newest redoxfs was rewritten as asynchronous, and this patch no longer applies to it (found on
+2026-12-14 with `./patches.py upstream redoxfs`).
+
+## The test that stands guard
+
+`vmtest/fslocks.c` checks the three things a database needs from files, each said as "ok" or "BAD". Its
+third check opens a directory and calls `fsync` on it. Before the change it said "BAD" with `EBADF`; it says
+"ok" on Linux and now on Helox. `./test.sh --vm` runs it on each image as the `fslocks` check.

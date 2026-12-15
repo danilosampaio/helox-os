@@ -1,0 +1,70 @@
+---
+title: Packages held back from pkg
+description: pkg update put Redox's own kernel, C library and other packages back in place of Helox's patched ones. pkg now leaves alone the packages named in /etc/pkg/hold, and asks again when a server's name is not resolved at the first try.
+---
+
+<Facts
+  part={<>pkgutils, the package manager <code>pkg</code> (<a href="https://gitlab.redox-os.org/redox-os/pkgutils/-/blob/1d2e4b6985f7b42bdb2e7de389fe31698fbedfb0/pkg-cli/src/main.rs#L272"><code>pkg-cli/src/main.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/pkgutils/-/blob/1d2e4b6985f7b42bdb2e7de389fe31698fbedfb0/pkg-lib/src/net_backend/ureq_backend.rs#L36"><code>pkg-lib/src/net_backend/ureq_backend.rs</code></a>)</>}
+  patch="pkgutils/hold-and-retry.patch"
+  test="No automatic test"
+/>
+
+## What was seen
+
+Helox installs programs from Redox's package server with `pkg`, as Redox does. But `pkg update` undid
+Helox: it put Redox's `base`, `bootloader`, `gtk3` and `kernel` back in place of the ones Helox builds
+with its patches. And now and then a download failed at once with `failed to lookup address
+information: Try again`.
+
+## What Redox does
+
+`pkg update` with no names updates every installed package whose hash differs from the server's package
+of the same name
+([`pkg-lib/src/library.rs`](https://gitlab.redox-os.org/redox-os/pkgutils/-/blob/1d2e4b6985f7b42bdb2e7de389fe31698fbedfb0/pkg-lib/src/library.rs#L135)).
+Every package Helox builds itself differs, and the server has one by the same name, so each was
+replaced by Redox's. There is no way to tell `pkg` to leave a package as it is.
+
+A download is asked for once
+([`pkg-lib/src/net_backend/ureq_backend.rs`](https://gitlab.redox-os.org/redox-os/pkgutils/-/blob/1d2e4b6985f7b42bdb2e7de389fe31698fbedfb0/pkg-lib/src/net_backend/ureq_backend.rs#L36)),
+and on Redox a name is sometimes not resolved at the first asking.
+
+## The change
+
+**A hold list.** `pkg install` and `pkg update` leave out the packages named in `/etc/pkg/hold`, one
+name to a line, with `#` for a comment, and say so:
+
+```text
+Held back by /etc/pkg/hold: base, kernel, relibc
+```
+
+An install or an update left with nothing to do ends there. For an update that matters more than it
+seems: Redox's `pkg` takes an empty list to mean every installed package, so `pkg update kernel`, with
+`kernel` held, first updated everything, held packages included (fixed 2026-12-15). To let a package go,
+take its line out of the file.
+
+Helox's image comes with the list
+([`config/my-webdesk.toml`](https://github.com/danilosampaio/helox-os/blob/main/config/my-webdesk.toml)):
+the eight packages Helox changes (`base`, `bootloader`, `gtk3`, `kernel`, `orbital`, `pkgutils`,
+`redoxfs`, `relibc`), `orbdata`, whose `orbital.toml` Helox replaces, and Firefox with `nspr`, built for
+Helox's own C library. For the same reason `pkgutils` itself is now built by Helox with this patch,
+instead of taken from the server.
+
+**One more try.** A download that fails before the server answered is asked for again, up to three
+more times. A download that has not begun loses nothing by being asked for again. An answer from the
+server, whatever its status, is not asked for twice.
+
+```rust title="pkg-lib/src/net_backend/ureq_backend.rs (after the change)"
+let mut resp = loop {
+    match self.client.get(remote_path).call() {
+        Err(ureq::Error::StatusCode(code)) => {
+            return Err(ureq::Error::StatusCode(code).into());
+        }
+        Err(_) if tries < 3 => tries += 1,
+        other => break other?,
+    }
+};
+```
+
+## The test that stands guard
+
+There is no automatic test.

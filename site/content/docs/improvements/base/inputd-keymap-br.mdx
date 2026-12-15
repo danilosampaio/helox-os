@@ -1,0 +1,63 @@
+---
+title: A Brazilian ABNT2 keyboard for the input daemon
+description: Redox's input daemon knew six layouts and no dead keys. Helox adds the Brazilian ABNT2 layout with its accents, and the PS/2 driver passes on the key only that layout has.
+---
+
+<Facts
+  part={<>inputd, the input daemon (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/inputd/src/keymap.rs#L347"><code>drivers/inputd/src/keymap.rs</code></a>), and ps2d, the PS/2 keyboard driver (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/input/ps2d/src/state.rs#L270"><code>drivers/input/ps2d/src/state.rs</code></a>)</>}
+  patch="base/inputd-keymap-br.patch"
+  test="None automatic."
+/>
+
+## What was missing
+
+Helox's image is set up for a Brazilian keyboard. On an ABNT2 keyboard the accents are dead keys: `´`,
+`` ` ``, `~`, `^` and `¨` type nothing by themselves and change the letter that follows. The layout also
+has a key no other one has, between the right Shift and the period (`/` and `?`).
+
+## What Redox had
+
+Redox's input daemon, which turns key numbers into characters for what is typed outside the desktop, knew
+six layouts: `dvorak`, `us`, `gb`, `azerty`, `bepo` and `it`
+([`keymap.rs` line 347](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/inputd/src/keymap.rs#L347)).
+None of them is Brazilian ABNT2, and the daemon had no dead keys: one key gave one character
+([`get_char`, line 427](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/inputd/src/keymap.rs#L427)).
+
+The PS/2 driver dropped the extra key: its scan code, `0x73`, fell among the codes Redox's table calls
+unused
+([`state.rs` line 270](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/input/ps2d/src/state.rs#L270)).
+
+## The change
+
+A table `BR` for the input daemon, chosen by the name `br` (`inputd -K br`, and listed by
+`inputd --keymaps`). In it the five accents stand as Unicode's combining marks:
+
+```rust title="drivers/inputd/src/keymap.rs (after the change)"
+(orbclient::K_BRACE_OPEN, [ACUTE, GRAVE]),
+(orbclient::K_BRACE_CLOSE, ['[', '{']),
+// ...
+(orbclient::K_SEMICOLON, ['ç', 'Ç']),
+(orbclient::K_QUOTE, [TILDE, CIRCUMFLEX]),
+```
+
+The daemon now passes every character through `compose` before it hands the key on. An accent types
+nothing and waits. The next key pressed types the accented letter when there is one (`á`, `à`, `ã`, `â`,
+`ü` and the rest, capitals too), the accent alone when the key is the space bar, and otherwise just what
+it would have typed. In other layouts, which have no accents in their tables, nothing changes.
+
+The PS/2 driver passes scan code `0x73` on as key `0x59`, a number no other key uses and, counted as the
+keyboard tables of X count, that key's own. The `BR` table gives it `/` and `?`, and gives `0x56`, the key
+between the left Shift and Z, `\` and `|`.
+
+The layout is named once, in `/etc/webdesk/keymap` (`br` in this image), and set in two places from it.
+The session runs `inputd -K` with that name, for what is typed outside the desktop. GTK does not use the
+daemon's characters: it reads key numbers against the keyboard tables of X, and
+`recipe/gtk3/keyboard-layout.patch` makes it take the layout from `XKB_DEFAULT_LAYOUT`, which the session
+sets. Settings writes the name and sets the daemon's layout at once; GTK takes it at the next sign-in.
+
+What the daemon still lacks is AltGr (a `TODO` in Redox's code), so the characters an ABNT2 keyboard has
+on AltGr are not typed where the daemon's characters are used.
+
+## The test that stands guard
+
+There is no automatic test.

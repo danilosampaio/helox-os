@@ -1,0 +1,52 @@
+---
+title: The clock ran ahead
+description: The time of day was ahead by as long as the machine had run before the kernel started, eleven seconds in a VM. The program that sets it handed the kernel the time it read as the time the kernel started.
+---
+
+<Facts
+  part={<>rtcd, the real-time clock's driver (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/rtcd/src/main.rs#L17"><code>drivers/rtcd/src/main.rs</code></a>)</>}
+  patch="base/rtcd-clock-not-ahead.patch"
+  test="None automatic."
+/>
+
+## What was seen
+
+The clock was ahead. In a VM it was ahead by as long as the boot loader had taken: eleven seconds, and
+forty-five before the boot loader was made quick. On a real machine it was a few seconds ahead.
+
+## Where it came from
+
+Redox's kernel keeps the time of day as two parts: the moment it started, and how long it has been running
+since, by its own clock that only goes forward
+([`kernel/src/time.rs` line 19](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/time.rs#L19)).
+The first part is not known to the kernel. `rtcd`, one of the first programs to run, reads the machine's
+real-time clock and writes it to `/scheme/sys/update_time_offset`, which the kernel keeps as the moment it
+started
+([line 32](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/time.rs#L32)).
+
+But `rtcd` handed it the time now, not the time the kernel started:
+
+```rust title="drivers/rtcd/src/main.rs (before the change)"
+let time_ns = u128::from(time_s) * 1_000_000_000;
+```
+
+([line 17](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/rtcd/src/main.rs#L17)).
+By the time `rtcd` runs, the kernel has by its own count been running for a while: a few seconds on a real
+machine, and in a virtual one since the machine was switched on, the boot loader's time included. The
+kernel then added that while once more, and the clock was ahead by it.
+
+## The change
+
+`rtcd` now reads how long the kernel has been running (`CLOCK_MONOTONIC`, from `/scheme/time/4`) and takes
+it off the time it read before it hands it over. If the kernel does not say, nothing is taken off, as
+before.
+
+```rust title="drivers/rtcd/src/main.rs (after the change)"
+let time_ns = (u128::from(time_s) * 1_000_000_000).saturating_sub(running_ns());
+```
+
+The real-time clock tells whole seconds, so the time of day can still be off by up to a second.
+
+## The test that stands guard
+
+There is no automatic test.

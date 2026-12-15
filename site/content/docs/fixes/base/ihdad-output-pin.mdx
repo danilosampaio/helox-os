@@ -1,0 +1,80 @@
+---
+title: A sound output that exists
+description: The Beelink had no sound. Redox's HD Audio driver took the first pin that called itself a speaker, and on the ALC897 that pin leads nowhere.
+---
+
+<Facts
+  part={<>The HD Audio driver, <code>ihdad</code> (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/audio/ihdad/src/hda/device.rs#L385"><code>drivers/audio/ihdad/src/hda/device.rs</code></a>)</>}
+  patch="base/ihdad-output-pin.patch"
+  test="None automatic. Checked on the real PC, a Beelink SER9."
+/>
+
+## What was seen
+
+On the real PC the system had no sound: no sound service started. The boot log said `failed to find path to DAC 0:12`, and the sound driver for the machine's own codec, a Realtek
+ALC897, did not start.
+
+## Where it came from
+
+An HD Audio codec is a set of widgets: pins that a jack or a speaker is wired to, converters (DACs) that
+turn samples into a signal, and mixers and selectors between them. The board's maker describes each pin
+in its configuration: what device it is for, and whether it is connected at all. A driver has to pick a
+pin that leads to something, and find a way from it to a converter.
+
+Redox's driver ([`find_best_output_pin`](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/audio/ihdad/src/hda/device.rs#L385))
+went wrong at each step:
+
+- It took every pin whose configuration says "output" as a candidate
+  ([line 368](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/audio/ihdad/src/hda/device.rs#L368)),
+  connected or not. Codecs mark every pin the board does not use as a speaker that is not connected
+  (Realtek's `0x411111f0`), and the first of those was taken. On the ALC897 that was pin `0x12`, which
+  leads nowhere.
+- It looked for a converter only through the connection each widget had selected at power-on
+  ([`find_path_to_dac`, line 415](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/audio/ihdad/src/hda/device.rs#L415)),
+  which need not be one that ends in a converter.
+- Among several pins it never chose a line out, and it switched on the external amplifier (EAPD) only on the pin it chose
+  ([line 492](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/audio/ihdad/src/hda/device.rs#L492)),
+  where a machine's speaker amplifier is often wired to another pin's.
+
+With no path,
+[`configure`](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/audio/ihdad/src/hda/device.rs#L464)
+failed, the driver did not start, and with no driver the sound service had nothing to play to.
+
+A second trouble came once the first was mended: a graphics card's sound controller (the sound that goes
+out with the picture, HDMI or DisplayPort) is a controller of its own, of the same kind. It is found
+first, took the one sound device's name, `audiohw`, and the machine's own codec then
+[aborted](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/audio/ihdad/src/main.rs#L72)
+when it could not have it.
+
+## The change
+
+- A pin counts as an output only when the board connects it and it can drive a signal out (bit 4 of its
+  capabilities). And only a speaker, headphones or a line out: not the output that goes with the picture,
+  nor an optical one.
+- Headphones win when something is plugged in, then the machine's own speaker, which has no jack to ask,
+  then a line out. A jack whose maker says it cannot tell whether something is plugged in is believed to
+  be in use. When nothing fits, the first output is taken, so that what is plugged in later is heard.
+- The way from the pin to a converter is searched through every connection of each widget, the selected
+  one first, at most six widgets deep; each widget on the way is then set to listen to the next.
+- The audio function group is switched on first, and EAPD is set on every pin that has it.
+- The pin and path chosen are said in the log.
+- A second controller that cannot have the name `audiohw` says so and ends, instead of aborting.
+
+```rust title="drivers/audio/ihdad/src/hda/device.rs (after the change)"
+let wired = !matches!(
+    config.port_connectivity(),
+    PortConnectivity::NoPhysicalConnection
+);
+let pin_caps = self.cmd.cmd12(widget.addr, 0xF00, 0x0C)?;
+// ...
+if wired && pin_caps & (1 << 4) != 0 {
+    self.output_pins.push(widget.addr);
+}
+```
+
+## The test that stands guard
+
+There is no automatic test: the defect needs a codec whose unused pins are marked as it was on the
+Beelink, and the VMs the tests run in have no sound card. On the real PC (2026-12-09) the driver took the
+machine's speaker by the path Linux uses (pin `0x15`, mixer `0x0d`, converter `0x03`), the strip had its
+volume button, and a YouTube video played with its sound in Firefox.

@@ -1,0 +1,86 @@
+---
+title: A wake-up lost between the file system and the disk
+description: Every file of the system could wait 15 seconds. The file system and the disk driver each say in shared memory when they sleep, and without a memory barrier both could miss the other.
+---
+
+<Facts
+  part={<>redoxfs, the file system (<a href="https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/disk/ring.rs#L191"><code>src/disk/ring.rs</code></a>), with the disk drivers</>}
+  patch="redoxfs/zz-v-ring-wakeups.patch"
+  test="None: found by reading the code"
+/>
+
+## What was seen
+
+Once, in a virtual machine, the whole system stood still for some 28 seconds: nothing that touched a file
+went on. It was never seen again.
+
+Looking for a cause, the code that passes requests between the file system and the disk driver was read,
+and the defect below was found there. Whether it caused that silence is not known.
+
+## Where it came from
+
+The file system and the disk driver talk through rings in shared memory. The file system puts a request
+in one ring, the driver puts the answer in another. A side with nothing to do sleeps, and says so in the
+ring's header first. The other side, after adding to the ring, looks at that header, and when the reader
+sleeps it wakes it through a pipe
+([`ring.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/disk/ring.rs#L191)):
+
+```rust title="src/disk/ring.rs (before the change)"
+let notify_on_tail = |notified: &mut bool, cq: &mut BlockingProducer<DiskOpSqe>| {
+    if cq.inner.header.is_wait_head() {
+        self.pipe.notify_on_tail();
+    }
+```
+
+Each side writes one word and then reads another: the file system writes the request and reads "does the
+driver sleep?"; the driver writes "I sleep" and reads "is there a request?". A processor may let a read go
+ahead of a write that came before it, until the write is seen by the other processors. x86 does this.
+Without a memory barrier between the two, both sides can read the old value: the file system sees a driver
+that is awake, and the driver sees an empty ring.
+
+<Sequence
+  title="Before the change"
+  lanes={['File system', 'Disk driver']}
+  steps={[
+    { lane: 1, text: 'ring empty: writes "I sleep"', note: 'The write is not yet seen by the other processor.' },
+    { lane: 0, text: 'puts a request in the ring', note: 'Not yet seen by the other processor either.' },
+    { lane: 0, text: 'does the driver sleep? reads "no"', note: 'It reads the old header, so it does not wake the driver.' },
+    { lane: 1, text: 'is there a request? reads "no", sleeps', kind: 'stuck', note: 'It read the old ring.' },
+    { lane: 0, text: 'waits for the answer, up to 15 seconds', kind: 'stuck', note: 'Meanwhile every program waiting on a file waits too.' },
+  ]}
+/>
+
+The file system does not wait for ever: it waits for an answer with a deadline of 15 seconds
+([`ring.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/disk/ring.rs#L261)),
+and when it passes it wakes the driver and waits again. The file system answers one request at a time,
+so during those 15 seconds every program that asked it for anything waited as well.
+
+## The change
+
+A full memory barrier stands between putting the request in the ring and looking whether the driver
+sleeps:
+
+```rust title="src/disk/ring.rs (after the change)"
+let notify_on_tail = |notified: &mut bool, cq: &mut BlockingProducer<DiskOpSqe>| {
+    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+    if cq.inner.header.is_wait_head() {
+        self.pipe.notify_on_tail();
+    }
+```
+
+The driver does the same on its side, between saying it sleeps and looking once more at the ring, and
+again after it puts an answer in the other ring; that is in
+[`base/storage-ring-wakeups.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/base/storage-ring-wakeups.patch).
+With a barrier on both sides, at least one of them sees the other.
+
+The deadline is now one second. When it passes, the driver is woken and the wait goes on, so a short
+deadline costs nothing, and it bounds what any lost wake-up still left can cost.
+
+Redox's newest redoxfs was rewritten as asynchronous, and this patch no longer applies to it (found on
+2026-12-14 with `./patches.py upstream redoxfs`).
+
+## The test that stands guard
+
+There is no automatic test. The race needs two processors to reorder their memory accesses in just the
+wrong way at the same instant, and the silence that led to it was not seen again. The change rests on
+reading the code.

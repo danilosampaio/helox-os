@@ -1,0 +1,65 @@
+---
+title: A boot picture in place of the boot log
+description: Redox draws its boot log on the screen while the system starts. In Helox the same program shows the desktop's dark ground, the dock's moving mesh of light and the backdrop's moon coming out of an eclipse.
+---
+
+<Facts
+  part={<>The boot log program, <code>fbbootlogd</code> (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/graphics/fbbootlogd/src/main.rs#L1"><code>drivers/graphics/fbbootlogd/src/main.rs</code></a>)</>}
+  patch="base/fbbootlogd-splash.patch"
+  test="None automatic. Seen in the VM rig and on the real PC."
+/>
+
+## What was missing
+
+While Redox starts, its kernel and then `fbbootlogd` write the boot log across the screen, line after line
+of drivers and services. Helox wants a start with no text: from the boot loader's first picture to the
+sign-in screen, one picture that changes only to tell how far the start has come. The boot loader and the
+kernel have their own patches for that (`bootloader/quiet-boot.patch`, `kernel/quiet-screen.patch`); this
+one takes the part of `fbbootlogd`, the last before the desktop's own window.
+
+## What Redox had
+
+`fbbootlogd` takes the screen of the first console when the kernel hands it over, and draws there every
+line the system logs. Its own notes foresee the change:
+
+```rust title="drivers/graphics/fbbootlogd/src/main.rs (upstream)"
+//! Fbbootlogd renders the boot log and presents it on VT1.
+//!
+//! In the future it could display a boot splash like plymouth instead of a boot log when booting
+//! in quiet mode.
+```
+
+## The change
+
+`fbbootlogd` paints a picture instead of the log. The log is still read, so that its pipe never fills,
+and still goes to the serial console and to whoever reads the log scheme; it is no longer drawn.
+
+The picture is the desktop's, so that the step from it to the desktop does not show:
+
+- the desktop's dark ground;
+- along the bottom, where the dock will be, the dock's mesh of light, moving: the drawing of the desktop's
+  `shell/src/fabric.ts` again, in Rust, fifteen frames a second for the first minute and a half, after
+  which the desktop has the screen and painting behind it would only be work;
+- the backdrop's moon, where the backdrop has it and as large, coming out of an eclipse. The boot loader
+  shows it in the Earth's shadow and, while it copies a live image from the stick, lets the shadow leave
+  it nearly all the way. `fbbootlogd` brings it the rest of the way out in six seconds, from where the boot
+  loader left it (it knows it was started from a live image by `DISK_LIVE_SIZE` in the kernel's
+  environment). The desktop's own picture, which comes next, has the same moon, clear, in the same place.
+
+```rust title="drivers/graphics/fbbootlogd/src/main.rs (after the change)"
+/// How far out of the shadow the boot loader leaves the moon after its copy, and the seconds this
+/// program takes from its first picture to the clear moon.
+pub const HANDED_ON: f32 = 0.88;
+pub const SECONDS: f32 = 6.0;
+```
+
+The program is woken by the clock for each frame. Each frame paints only the rows of the mesh, and the
+moon only when it has grown enough to be seen; the shared display code (`console-draw`) gets a `paint`
+call for that, which shows on screen only the rows it was told were painted.
+
+## How it was checked
+
+There is no automatic test. The picture was looked at in the VM rig (`vmtest/live/`, 1920 by 1080, as
+the real PC's screen) and on the real PC. The order of the three pictures, and how each takes over from
+the one before, is in "From power-on to the sign-in screen" of
+[`docs/architecture`](https://github.com/danilosampaio/helox-os/blob/main/docs/architecture/README.md).

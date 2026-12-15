@@ -1,0 +1,71 @@
+---
+title: Shutting down a real machine
+description: Told to shut down, the real PC stayed on the boot picture for ever. The ACPI driver wrote the power-off type into the wrong bits of the power register, which only a VM takes for "off".
+---
+
+<Facts
+  part={<>The ACPI driver, <code>acpid</code> (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/acpid/src/acpi.rs#L562"><code>drivers/acpid/src/acpi.rs</code></a>)</>}
+  patch="base/acpid-shutdown-sleep-type.patch"
+  test="None automatic: a VM cannot show the difference. Checked on the real PC, a Beelink SER9."
+/>
+
+## What was seen
+
+The fifth time Helox was started on the real PC (2026-12-04) it was used for 20 to 25 minutes. Then it was
+told to shut down, and it stayed on the boot picture (then a picture of rings) for ever. In a VM, shutting
+down had always worked.
+
+## Where it came from
+
+A machine is switched off through ACPI: the system reads the sleep type for "soft off" from the
+firmware's `\_S5` object and writes it, with the enable bit, into the PM1 control register. In that
+register the sleep type is bits 10 to 12 and the enable bit, SLP_EN, is bit 13. A machine may have two
+such registers (blocks A and B), each with its own type.
+
+Redox's driver ([`set_global_s_state`](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/acpid/src/acpi.rs#L562))
+started from the enable bit alone and added the type to it as it was, in the lowest bits
+([line 625](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/acpid/src/acpi.rs#L625)):
+
+```rust title="drivers/acpid/src/acpi.rs (before the change)"
+let mut val = 1 << 13;
+// ...
+val |= slp_typa as u16;
+Pio::<u16>::new(port).write(val);
+// TODO: Handle SLP_TYPb
+```
+
+It also wrote over every other bit of the register, and left block B alone.
+
+QEMU's sleep type for power-off is 0, so the misplaced type made no difference there: the write said
+"enable, type 0", which is what QEMU wanted. On a real machine the type is not 0, and the write
+asked for nothing. The driver then
+[spins](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/acpid/src/acpi.rs#L644),
+waiting for a power-off that never comes.
+
+## The change
+
+The type goes where it belongs, into bits 10 to 12. It is written to both control blocks when the machine
+has two, first alone and then once more with SLP_EN, and the register's other bits are kept as the
+firmware left them.
+
+```rust title="drivers/acpid/src/acpi.rs (after the change)"
+const SLP_TYP: u16 = 7 << 10;
+for enable in [0, val] {
+    for (port, slp_typ) in blocks {
+        // ...
+        let kept = register.read() & !(SLP_TYP | val);
+        let value = kept | ((slp_typ as u16) << 10) & SLP_TYP | enable;
+        register.write(value);
+    }
+}
+```
+
+The same session showed that a restart would have hung as well, for another reason: the kernel waited for
+a PS/2 controller that this PC does not have. That is mended in the kernel
+(`kernel/reset-without-8042.patch`).
+
+## The test that stands guard
+
+There is no automatic test. A VM cannot tell the difference, since its type is 0 and the old write worked
+there; only a real machine can. On the real PC, a restart was seen to work on 2026-12-07 and a shutdown on
+2026-12-10.

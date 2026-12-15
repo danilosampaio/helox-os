@@ -1,0 +1,83 @@
+---
+title: Kept pages
+description: What was mapped of a file stays in memory after its last user, within bounds, so that the next program to load the same library does not read it from the disk again.
+---
+
+<Facts
+  part={<>redoxfs, the file system (<a href="https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/resource.rs#L425"><code>src/mount/redox/resource.rs</code></a>)</>}
+  patch="redoxfs/zz-x-kept-pages.patch"
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/keptpages.c"><code>vmtest/keptpages.c</code></a>, the <code>kept pages</code> and <code>on the disk</code> checks of <code>./test.sh --vm</code></>}
+/>
+
+## What was seen
+
+The first start of Firefox from an NVMe disk in a VM took 17.8 seconds to its window and 25.5 seconds to
+a page. Every one of its processes read 350 MB from the disk again, and even the simplest command read
+12 MB.
+
+## Where it came from
+
+A program that starts maps each of its libraries whole, copies what it needs, and unmaps them. When the
+last program lets go of a file, the file system drops the pages it read to map it.
+
+Redox's own code kept those pages for ever, under the file's number, and handed them out even when they
+no longer held what the file held. Our [first change to mapped pages](/docs/fixes/redoxfs/mapped-pages)
+made the file system drop them at the last close. That was correct, but it meant that every process of Firefox, and every command, read its
+libraries from the disk again.
+
+## The change
+
+When a file has no more users, what was read of it to map it stays in memory for the next one, within
+bounds:
+
+- a sixteenth of the machine's memory at most, and never more than 1 GiB;
+- nothing when less than a quarter of the memory is free;
+- when there is too much, the file unused the longest goes first.
+
+```rust title="src/mount/redox/resource.rs (after the change)"
+fn keep_at_most() -> usize {
+    // ...
+    if free < total / 4 {
+        0
+    } else {
+        (total / 16).min(1 << 30)
+    }
+}
+```
+
+The file system asks the kernel how much memory there is and how much is free, through
+`/scheme/memory`, which it opens before it leaves its namespace.
+
+What is kept is right for as long as it is the same file, with the same bytes:
+
+- A write makes the kept pages out of date, and so does a cut, now also when the file is emptied as it is
+  opened (`O_TRUNC`). Out-of-date pages are read again at the next mapping, as before.
+- A file made anew drops whatever is kept under its number, which may be a deleted file's.
+- A file that a program could write to through a shared mapping is not kept at all.
+
+On a machine with enough memory, `helox-warm`
+([`recipe/webdesk/helox-warm.c`](https://github.com/danilosampaio/helox-os/blob/main/recipe/webdesk/helox-warm.c))
+maps the browser's files once while the sign-in screen waits, a piece at a time, so that they are kept
+by the time the person opens Firefox.
+
+With this change, [reading ahead](/docs/improvements/redoxfs/read-ahead), the NVMe driver's larger
+transfers ([`base/storage-nvme-transfers.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/base/storage-nvme-transfers.patch))
+and `helox-warm`, the first start of Firefox from an NVMe disk in a VM went from 17.8 s to its window and
+25.5 s to a page, to 4.4 s and 5.7 s.
+
+Redox's newest redoxfs was rewritten as asynchronous, and this patch no longer applies to it (found on
+2026-12-14 with `./patches.py upstream redoxfs`).
+
+## The test that stands guard
+
+A cache that hands out old bytes is worse than none, so the test does to files everything that can be
+done to them. `vmtest/keptpages.c` works on twelve files, round after round, in random order: it writes
+over them in the middle and past their end, cuts them short and makes them longer, empties them as it
+opens them, renames one over another, writes through a shared mapping, deletes them (sometimes while they
+are mapped) and makes new ones, which may get a deleted file's number. After each step it maps and reads
+the file, privately or shared, whole or from a page on, and compares every byte with a copy it keeps.
+
+`./test.sh --vm` runs it for 3000 rounds on the live system (`kept pages`) and again after installing, on
+the NVMe disk (`on the disk`), where every byte also goes through the driver's large transfers. This test
+also found two old defects in Redox's file system, [files cut short and files written through a
+mapping](/docs/fixes/redoxfs/cut-files).

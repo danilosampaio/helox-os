@@ -1,0 +1,61 @@
+---
+title: Bytes in and out, counted by the network stack
+description: The side panel's network instrument shows what comes in and goes out each second. Redox's network stack kept no count of it; now it does, in one file anyone can read.
+---
+
+<Facts
+  part={<>netstack, the network stack (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/link/ethernet.rs#L352"><code>netstack/src/link/ethernet.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/netcfg/mod.rs#L156"><code>netstack/src/scheme/netcfg/mod.rs</code></a>)</>}
+  patch="base/netstack-wire-traffic.patch"
+  test="None automatic."
+/>
+
+## What was missing
+
+The desktop has a network instrument in its side panel, and Helox wanted it to show how busy the network
+is: what comes in and what goes out each second. Redox's network stack did not count the bytes it moved,
+so there was nothing to show but whether there was a network.
+
+## What Redox had
+
+Every packet the stack sends or receives on a card passes through one type, `EthernetLink`: it reads frames
+from the card's scheme
+([`ethernet.rs` line 352](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/link/ethernet.rs#L352))
+and writes them to it
+([line 99](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/link/ethernet.rs#L99)).
+The stack's settings and state are files of the `netcfg` scheme
+([`netcfg/mod.rs`](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/netcfg/mod.rs#L156)).
+
+## The change
+
+Two counters for the whole stack, `RECEIVED` and `SENT`, count the bytes of every frame read from a card
+and every frame written to one, headers and all, from the stack's start. A frame that fails to be written
+is not counted.
+
+`/scheme/netcfg/traffic` reads as the two numbers, received first:
+
+```rust title="netstack/src/scheme/netcfg/mod.rs (after the change)"
+"traffic" => {
+    ro [] || {
+        use std::sync::atomic::Ordering;
+        format!(
+            "{} {}\n",
+            crate::link::ethernet::RECEIVED.load(Ordering::Relaxed),
+            crate::link::ethernet::SENT.load(Ordering::Relaxed)
+        )
+    }
+},
+```
+
+The bridge reads that file when the desktop asks for the network's state (`net.status`, in
+[`bridge/src/system.rs`](https://github.com/danilosampaio/helox-os/blob/main/bridge/src/system.rs)) and
+passes the two numbers on. The side panel works out from them what came in and went out each second
+([`shell/src/network.ts`](https://github.com/danilosampaio/helox-os/blob/main/shell/src/network.ts)): the
+figure is what comes in, its ring is filled against the most of the last two minutes, and what goes out is
+written under it. Where the file cannot be read, the instrument shows only whether there is a network.
+
+The counts are of all cards together, not per card, and of the cards only: what programs on the machine
+send each other over `127.0.0.1` goes through the loopback link, which has no counter.
+
+## The test that stands guard
+
+There is no automatic test.

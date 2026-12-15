@@ -1,0 +1,98 @@
+---
+title: A wait lost across a fork
+description: A thread that waited since before its process forked was never woken. The kernel filed the wait under the memory's frame, and the fork's copy-on-write changed the frame.
+---
+
+<Facts
+  part={<>The kernel (<a href="https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/syscall/futex.rs#L35"><code>src/syscall/futex.rs</code></a>)</>}
+  patch="kernel/futex-private-key.patch"
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/futex-after-fork.c"><code>vmtest/futex-after-fork.c</code></a>, the <code>forktest</code> check of <code>./test.sh --vm</code></>}
+/>
+
+## What was seen
+
+Programs with threads hung now and then, the desktop's window among them. It was one of the defects
+for which Helox built its kernel for one processor only, until 2026-12-03. A thread was asleep and
+stayed asleep, though the thing it waited for had happened.
+
+What these programs had in common: they start other programs. A thread waits, another thread forks, and
+then wakes the first. The first is never woken.
+
+## Where it came from
+
+A futex is how the C library puts a thread to sleep until a word in memory changes: one thread asks the
+kernel to wait on the word's address, another asks it to wake whoever waits there. The kernel keeps a
+list of who waits, and files each wait under a name for the word. Redox's kernel named the word by the
+physical frame of memory that holds it
+([`src/syscall/futex.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/syscall/futex.rs#L35)):
+
+```rust title="src/syscall/futex.rs (before the change)"
+// Physical address used as key, required if synchronizing across address spaces
+// (necessitates MAP_SHARED since CoW would invalidate this address).
+type FutexList = HashMap<PhysicalAddress, Vec<FutexEntry>>;
+```
+
+The comment says where it breaks. A fork does not copy the parent's memory at once: parent and child
+share each frame until one of them writes to it (copy-on-write). The first write moves the side that
+writes to a frame of its own. And waking a waiter starts with a write: the thread that wakes sets the
+word first, then asks the kernel to wake. So the wake is made under the new frame, and the waiter is
+filed under the old one.
+
+<Sequence
+  title="Before the change"
+  lanes={['Waiting thread', 'Main thread', 'Kernel']}
+  steps={[
+    { lane: 0, text: 'futex wait on the word', note: 'The word sits in frame F.' },
+    { lane: 2, text: 'files the wait under frame F', kind: 'wait' },
+    { lane: 1, text: 'fork(): a child starts', note: 'Parent and child now share frame F, copy-on-write.' },
+    { lane: 1, text: 'writes the word (sem_post)', note: 'The write gives the parent a copy: frame G.' },
+    { lane: 1, text: 'futex wake on the word' },
+    { lane: 2, text: 'looks under frame G: nobody there', kind: 'stuck', note: 'The wait is under F.' },
+    { lane: 0, text: 'asleep for ever', kind: 'stuck' },
+  ]}
+/>
+
+A second place had the same idea. A thread about to sleep checks the word once more; when its frame had
+changed in the meantime, the kernel undid the wait and returned `EAGAIN`, with a `TODO` that says a
+changed frame should be allowed
+([line 215](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/syscall/futex.rs#L215)).
+
+## The change
+
+A wait is now filed under one of two names. Memory that belongs to one address space alone is named by
+that address space and the address in it, which a copy-on-write does not change. Memory shared between
+address spaces is named by its frame, as before: that is the one thing all of them have in common.
+
+```rust title="src/syscall/futex.rs (after the change)"
+enum FutexKey {
+    Private { space: usize, addr: usize },
+    Shared(PhysicalAddress),
+}
+```
+
+The kernel already told the two apart: before a futex call it makes sure a page of the address space's
+own is writable (`needs_correction`), and that is exactly the test for `Private`. Every place that looked
+up the list by frame now looks it up by this key. For private memory a frame that changed before the
+thread went to sleep is no longer a reason to undo the wait, since the wait is not filed under it.
+
+<Sequence
+  title="After the change"
+  lanes={['Waiting thread', 'Main thread', 'Kernel']}
+  steps={[
+    { lane: 0, text: 'futex wait on the word' },
+    { lane: 2, text: 'files the wait under (address space, address)', kind: 'fix' },
+    { lane: 1, text: 'fork(): a child starts' },
+    { lane: 1, text: 'writes the word (sem_post)', note: 'The parent moves to frame G; the address stays.' },
+    { lane: 1, text: 'futex wake on the word' },
+    { lane: 2, text: 'finds the wait under the same name', kind: 'fix' },
+    { lane: 0, text: 'woken' },
+  ]}
+/>
+
+## The test that stands guard
+
+`vmtest/futex-after-fork.c` is the smallest program that shows it. In each round a thread waits on a
+semaphore, the main thread forks a child that lingers a moment, and then posts the semaphore. On the
+kernel as it was, the waiter was lost in the first round, with one processor too. With the change 200
+rounds of 200 passed on four processors. `./test.sh --vm` runs it on each image as the `forktest` check,
+which passes only when it says `wake-ups lost: 0`.

@@ -1,0 +1,66 @@
+---
+title: Names looked up at the network's name server
+description: Programs could not resolve names, one lookup in two on a real network. The C library asked a fixed public server, once, whatever server the network gave, and left a socket open each time.
+---
+
+<Facts
+  part={<>relibc, the C library (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/netdb/redox.rs#L11"><code>src/header/netdb/redox.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/netdb/lookup.rs#L104"><code>src/header/netdb/lookup.rs</code></a>)</>}
+  patch="relibc/8-name-lookup.patch"
+  test={<>No automatic test: a test program kept with the notes of the Firefox work (<code>dnstest.c</code>)</>}
+/>
+
+## What was seen
+
+Names that were not resolved: `curl: Could not resolve host`, and Firefox's "Server Not Found". It happened
+to about one lookup in eight in a virtual machine, and to one in two on the network Helox was first tried
+on. Each failure came after seven seconds of waiting.
+
+## Where it came from
+
+Three things, all in the C library's own name lookup.
+
+- **The server.** The library read the name server from `/etc/net/dns`
+  ([`src/header/netdb/redox.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/netdb/redox.rs#L11)),
+  a file nothing wrote. The DHCP client leaves the server the network gave with the network stack, at
+  `/scheme/netcfg/resolv/nameserver`. So every lookup went to the public server the image is made with
+  (9.9.9.9), whatever the network said. From that first network 9.9.9.9 leaves about half the questions
+  unanswered, also when it is asked from Linux.
+- **One try.** The question was sent once, and the library waited seven seconds for an answer
+  ([`lookup.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/netdb/lookup.rs#L143)).
+  A datagram can be lost, and the first one to a host often is, while its hardware address is looked up.
+  The first datagram that came was taken as the answer
+  ([line 164](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/netdb/lookup.rs#L164)),
+  even a late answer to an earlier question.
+- **The socket.** Each lookup opened a socket
+  ([line 140](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/netdb/lookup.rs#L140))
+  and never closed it. It stayed open for as long as the program ran, in the program and in the network
+  stack, which goes through every socket it has for every packet.
+
+The lookup of a name from an address (`lookup_addr_uncached`) did the same.
+
+## The change
+
+The server is taken from the network stack first, and from `/etc/net/dns` when that cannot be read. One
+function, `ask`, now does the asking for both kinds of lookup: it sends the question up to three times,
+waiting 1, 2 and 4 seconds, the same seven seconds in all; it takes only an answer that carries the
+question's own number; and it closes the socket.
+
+```rust title="src/header/netdb/lookup.rs (after the change)"
+match Sys::recvfrom(sock, Out::from_mut(&mut buf), 0, None) {
+    Ok((count, _)) if count >= 2 && buf[..2] == transaction_id.to_be_bytes() => {
+        buf.truncate(count);
+        return Ok(buf);
+    }
+    Ok(_) if time_monotonic().tv_sec - asked.tv_sec <= wait => {}
+    Ok(_) => break,
+```
+
+Only root can read `/scheme/netcfg`, so this alone mended lookups for root only. For everyone else the
+server comes from `/etc/net/dns`, which the DHCP client now writes too
+([`base/dhcpd-name-server-file.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/base/dhcpd-name-server-file.patch)).
+
+## The test that stands guard
+
+There is no automatic test in `./test.sh`. `dnstest.c`, kept with the notes of the Firefox work, looks
+many names up and says how many failed, how long they took and how many descriptors the process was left
+with. 48 names from one thread: 15 to 30 unanswered before on that network, none after.

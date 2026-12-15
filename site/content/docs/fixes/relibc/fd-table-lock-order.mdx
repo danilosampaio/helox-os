@@ -1,0 +1,67 @@
+---
+title: The file descriptor table's two locks
+description: Four to eight of Firefox's threads spun at full speed for ever, and a page took more than a minute to show. dup2 took the two locks of the file descriptor table in the opposite order of open.
+---
+
+<Facts
+  part={<>relibc's runtime for Redox (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/redox-rt/src/sys.rs#L713"><code>redox-rt/src/sys.rs</code></a>)</>}
+  patch="relibc/5-fd-table-lock-order.patch"
+  test={<>No automatic test: a test program kept with the notes of the Firefox work (<code>forktest.c</code>), and Firefox's start</>}
+/>
+
+## What was seen
+
+Firefox showed its window, but slowly and at a price. Four to eight of its threads ran at full speed and
+never stopped, and a page took 70 to 90 seconds to show in a virtual machine with four processors.
+
+A dump of every thread, from a C library built to print one when the program is sent a signal, showed
+nothing of those threads: they never took the signal. Asking the virtual machine where each of its processors stood
+(QEMU's `info registers -a`) did show them: all were in `openat_into_upper`, `close`, `dup_into_upper` or
+`fdcntl`, the functions that change the process's table of file descriptors.
+
+## Where it came from
+
+On Redox the C library keeps the table of file descriptors itself, behind two locks
+([`redox-rt/src/sys.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/redox-rt/src/sys.rs#L1079)):
+`inner`, the table, and `fd`, the handle through which the library tells the system of each change to it. A thread that
+cannot have one of them spins for it; it does not sleep. And signals are held back while a thread is in
+there, which is why the dump could not reach them.
+
+Opening, closing and duplicating take `inner` first and `fd` second
+([`openat_into_posix`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/redox-rt/src/sys.rs#L653),
+for one). `fdcntl`, which does `dup2` and duplicating with `fcntl`, took `fd` first
+([line 727](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/redox-rt/src/sys.rs#L727))
+and `inner` second
+([line 732](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/redox-rt/src/sys.rs#L732)),
+let go of `inner`, and took it again later with `fd` still held
+([line 780](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/redox-rt/src/sys.rs#L780)).
+A thread in each, at the same moment, then held the lock the other wanted.
+
+<Sequence
+  title="Before the change"
+  lanes={['Thread 1: open', 'Thread 2: dup2', 'Thread 3: close']}
+  steps={[
+    { lane: 1, text: 'fdcntl: takes fd' },
+    { lane: 0, text: 'open: takes inner' },
+    { lane: 0, text: 'wants fd: spins', kind: 'stuck', note: 'Thread 2 holds it…' },
+    { lane: 1, text: 'wants inner: spins', kind: 'stuck', note: '…and thread 1 holds what thread 2 wants. For ever.' },
+    { lane: 2, text: 'wants inner: spins', kind: 'stuck', note: 'Every thread that touches a file descriptor after them spins too.' },
+  ]}
+/>
+
+## The change
+
+`fdcntl` takes the two locks in the order everything else does, `inner` first and `fd` second, and holds
+both to its end.
+
+```rust title="redox-rt/src/sys.rs (after the change)"
+let mut fdtbl_guard = current_filetable().inner.lock();
+let fd_guard = current_filetable().fd.lock();
+```
+
+## The test that stands guard
+
+There is no automatic test in `./test.sh`. `forktest.c`, kept with the notes of the Firefox work, has
+threads that open, duplicate and close files while the main thread forks; it shows this defect and
+[the next one](/docs/fixes/relibc/fork-held-locks). With both mended it ends with every child accounted for.
+With this change Firefox shows a page about ten seconds after its start in the same virtual machine.

@@ -1,0 +1,60 @@
+---
+title: See-through windows in the list
+description: The list of windows tells whether a window as large as the screen lets what is behind it show through, so that the desktop can stop drawing under a window that hides it.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window.rs#L38"><code>src/window.rs</code></a>)</>}
+  patch="orbital/9e-see-through-in-window-list.patch"
+  test="None automatic"
+/>
+
+## What it is for
+
+Helox's desktop keeps things moving: the cloth under the dock, the turning rings, the backdrop's gauges.
+Without a graphics card that drawing is done by the processor, and under a window as large as the screen
+it took seven tenths of a processor for a picture nobody saw. So the desktop stops what moves on it while
+such a window covers it. The top strip goes on, and so does everything while the dock is called up or a
+panel is open over the window
+([`docs/desktop/README.md`](https://github.com/danilosampaio/helox-os/blob/main/docs/desktop/README.md),
+"At rest when covered").
+
+But not every such window hides the desktop. The terminal's ground is see-through, so that the backdrop
+shows behind what is typed. Under the terminal the desktop has to go on drawing; under the browser, it may
+stop. Only Orbital knows which window is which.
+
+## How Redox did it before
+
+A window can ask that what is behind it show through it, and Orbital keeps that as the window's
+`transparent` flag
+([`src/window.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window.rs#L38)):
+such a window is blended over what is behind it, any other copied over it
+([`draw`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window.rs#L305)).
+No other program could know it. Redox's Orbital has no list of windows for a program to read at all; that
+is a Helox change ([a list of the windows that takes orders](/docs/improvements/orbital/window-list)).
+
+## The change
+
+The third field of the list of windows, how a window stands, has two more values. For a window as large as
+it goes, 2 and 3 (without and with a bar of its own) become 4 and 5 when the window is see-through:
+
+| State | The window |
+|---|---|
+| 0 | in sight |
+| 1 | hidden |
+| 2 | as large as it goes, with Orbital's bar or none |
+| 3 | as large as it goes, drawing a bar of its own |
+| 4 | as 2, and see-through |
+| 5 | as 3, and see-through |
+
+```rust title="src/scheme.rs (after the change)"
+(if window.has_own_bar() { 3 } else { 2 }) + if window.see_through() { 2 } else { 0 }
+```
+
+The desktop stops drawing itself under a window in state 2 or 3, and goes on under one in state 4 or 5.
+
+## How it was checked
+
+There is no automatic test. It was measured. In a VM, with Firefox as large as it goes, the whole system
+went from 133 to 23 percent of one processor. On the real PC, over the same stretch of two sessions, the
+desktop's page went from 109 to 43 percent.

@@ -1,0 +1,82 @@
+---
+title: USB sticks as disks
+description: Redox ships its USB storage driver switched off. Turned on, it died at start, asked sticks for what many lack, and gave up at the first stall. Helox needs it to write a session's record to the stick it starts from.
+---
+
+<Facts
+  part={<>The USB storage driver, <code>usbscsid</code> (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/usbscsid/src/scsi/mod.rs#L54"><code>drivers/storage/usbscsid</code></a>), and the list of USB drivers (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/drivers.toml#L1"><code>drivers/usb/xhcid/drivers.toml</code></a>)</>}
+  patch="base/usbscsid-real-sticks.patch"
+  test="None automatic. Seen on QEMU's emulated stick, and on a real stick on the real PC's USB controller handed to a VM."
+/>
+
+## What was seen
+
+A machine started from the Helox stick has no serial line to read, so Helox keeps the record of each
+session on the stick itself: the log, screenshots and recordings, in a partition made for them
+(`helox-logs`; see "The record of a session" in
+[`docs/real-hardware`](https://github.com/danilosampaio/helox-os/blob/main/docs/real-hardware/README.md)).
+For that the running system must be able to write to a USB stick. On Redox it could not: no USB stick
+showed up as a disk at all.
+
+## Where it came from
+
+The driver exists, but its entry in the list of USB drivers is commented out, with the note
+`#TODO: causes XHCI errors`
+([`drivers.toml`, line 1](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/drivers.toml#L1)).
+With the entry put back, it failed in several ways, one after another:
+
+- It started as a daemon that tells init when it is ready
+  ([`main.rs`, line 15](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/usbscsid/src/main.rs#L15)).
+  It is not started by init but by the USB controller's driver, when a stick is plugged in, and it died
+  at once.
+- At start it asked the stick how many units it has (`get_max_lun`,
+  [`bot.rs`, line 117](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/usbscsid/src/protocol/bot.rs#L117)),
+  which a stick with a single unit may answer with a stall, and for its mode pages
+  ([`scsi/mod.rs`, line 62](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/usbscsid/src/scsi/mod.rs#L62)),
+  which many sticks lack.
+- It read and wrote with the 16-byte SCSI commands
+  ([line 267](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/usbscsid/src/scsi/mod.rs#L267)),
+  which many sticks lack too, and moved a whole request in one command.
+- A stall on either bulk endpoint ended the program: `panic!("bulk out endpoint stalled when sending CBW
+  ...")` and two more like it
+  ([`bot.rs`, line 220](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/storage/usbscsid/src/protocol/bot.rs#L220)).
+  A stall is an ordinary answer of a USB disk: it is how it says it will not take more, or has less to
+  give.
+
+## The change
+
+- The driver is an ordinary program, started by the USB controller's driver for each stick, with nobody
+  to tell that it is ready. It says in the log what it found:
+  `usbscsid: port ...: ... blocks of ... bytes, as ...`.
+- At start it asks only what every USB disk answers, in the lengths every one takes: INQUIRY of 36 bytes,
+  TEST UNIT READY until the disk is ready (fetching the reason after each "not yet", as a disk requires),
+  and READ CAPACITY.
+- It reads and writes with the 10-byte commands, at most one page (4 KiB) per command: the controller's
+  driver hands the data over as one piece, and a piece must not cross a 64 KiB line of memory.
+- A command the disk refuses is tried again after its sense data is fetched, up to three times.
+- A stall is cleared, on the controller's side and on the device's, and the status of the command is read
+  as usual. Where a command went wrong beyond that, the driver does the bulk-only transport's reset
+  recovery and that command fails with an error, instead of the program ending.
+- The entry in the list of USB drivers is back, for mass storage with the SCSI command set over the
+  bulk-only transport (protocol 80).
+
+```toml title="drivers/usb/xhcid/drivers.toml (after the change)"
+[[drivers]]
+name = "SCSI over USB"
+class = 8 # Mass Storage class
+subclass = 6 # SCSI transparent command set
+protocol = 80 # Bulk-only transport
+command = ["usbscsid", "$SCHEME", "$PORT", "$IF_PROTO"]
+```
+
+A side effect: any USB stick now shows up as a disk scheme (`/scheme/disk.usb-...`), though nothing
+mounts it.
+
+## The test that stands guard
+
+There is no automatic test of the driver. It was seen working on QEMU's emulated stick, and then on a
+real stick on the real PC's USB controller (AMD, 1022:151B) handed to a VM
+([`vmtest/pci-to-vm.sh`](https://github.com/danilosampaio/helox-os/blob/main/vmtest/pci-to-vm.sh)). On
+the real controller it needed a second change, to the controller's driver:
+[the last piece of a USB transfer](/docs/fixes/base/xhcid-usb-transfer-size). Since then every session
+on the real PC writes its record through it.

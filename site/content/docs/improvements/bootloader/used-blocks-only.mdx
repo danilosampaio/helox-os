@@ -1,0 +1,55 @@
+---
+title: Copy only the blocks in use
+description: A start from a USB stick spent half its copy reading empty room. The boot loader now reads only the parts of the live image that hold something, and the copy on the real PC went from 146 to 67 seconds.
+---
+
+<Facts
+  part={<>The boot loader (<a href="https://gitlab.redox-os.org/redox-os/bootloader/-/blob/f3d9261b5fc81418c259c5059f46ee7087e86ed8/src/main.rs#L511"><code>src/main.rs</code></a>)</>}
+  patch="bootloader/used-blocks-only.patch"
+  test={<>No test of its own. Every run of <code>./test.sh --vm</code> starts from a live image this way, and its <code>read whole</code> check compares the browser's largest files with what was built</>}
+/>
+
+## What was seen
+
+Started from the stick, Helox copies its whole live image to memory before the system runs. On the real
+PC that took 146 seconds: 2600 MiB from a USB 2.0 stick that gives 20 MB/s. About half of that image is
+free room, which the file system has not given to any file.
+
+## What Redox does
+
+The boot loader allocates memory for the whole image, zeroed, and reads the image into it, one mebibyte
+after another, from the first to the last
+([`src/main.rs`](https://gitlab.redox-os.org/redox-os/bootloader/-/blob/f3d9261b5fc81418c259c5059f46ee7087e86ed8/src/main.rs#L511)).
+Empty room is read like everything else.
+
+## The change
+
+The boot loader has the file system open already, and the file system keeps its own list of free blocks.
+Before the copy, the boot loader marks every free block from that list. A mebibyte of the image whose
+blocks are all free is not read: it stays as the zeros the memory came with. That is safe because a
+file system never reads a free block before it writes it.
+
+```rust title="src/main.rs (after the change)"
+for (piece, chunk) in live.chunks_mut(MIBI).enumerate() {
+    if !holds(piece) {
+        i += chunk.len() as u64;
+        continue;
+    }
+    // ... read this mebibyte, as before
+}
+```
+
+The picture's progress counts only the mebibytes that are read. The boot loader hands the kernel how
+much it read and how large the image is (`BOOT_COPY_READ_MIB`, `BOOT_COPY_OF_MIB`), and the system's
+report, `helox-report`, says it: so many MiB read of an image of so many, the rest free room, not read.
+
+## The test that stands guard
+
+There is no test of its own. Every run of `./test.sh --vm` starts the VM from a live image, so it goes
+through this copy. The installer then copies the running system, which is that copy in memory, to a
+disk, and the `read whole` check compares the browser's two largest files on that disk (`libxul.so` and
+`omni.ja`) byte for byte with what was built.
+
+When the change was made, in a VM: 1257 of 2597 MiB read, the copy 6 seconds instead of 11, and every
+file of `/usr` (25 386 of them) with the same checksum as in the image. On the real PC: 67 seconds
+instead of 146.

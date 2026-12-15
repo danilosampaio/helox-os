@@ -1,0 +1,83 @@
+---
+title: A wake at memory that is gone
+description: A thread aborted as it ended, now and then, and its program stood still. The thread's last wake named memory its joiner had just unmapped, and the kernel answered with an error.
+---
+
+<Facts
+  part={<>The kernel (<a href="https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/syscall/futex.rs#L119"><code>src/syscall/futex.rs</code></a>)</>}
+  patch="kernel/futex-wake-unmapped.patch"
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/thread-join-storm.c"><code>vmtest/thread-join-storm.c</code></a>, the <code>jointest</code> check of <code>./test.sh --vm</code></>}
+/>
+
+## What was seen
+
+A program that makes many short threads and joins them stood still now and then. On the serial console
+there was an invalid opcode in one of its threads, and then a page fault at an address that had just been
+that thread's own. `vmtest/thread-join-storm.c`, which does nothing but make threads and join them, did
+it 5 times in 19 000 threads on a VM with four processors.
+
+This was one of the three defects for which Helox built its kernel for one processor only, until
+2026-12-03.
+
+## Where it came from
+
+Redox's C library ends a thread in two steps. It marks the thread's result as ready, in a word of the
+thread's own control block, and then asks the kernel to wake whoever joins the thread, with a futex
+wake on that word.
+
+A joiner that was not yet asleep does not need the wake. It sees the mark, takes the result, and frees
+the thread's control block at once, which unmaps its memory. When that happens between the two steps,
+the ending thread's wake names an address that is no longer mapped. The kernel's futex call looked the
+address up first, and answered `EFAULT` when it was not there
+([`src/syscall/futex.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/syscall/futex.rs#L119)):
+
+```rust title="src/syscall/futex.rs (before the change)"
+let target_physaddr = validate_and_translate_virt(&addr_space_guard, target_virtaddr)
+    .ok_or(Error::new(EFAULT))?;
+```
+
+On that error the library aborts the thread. The abort runs
+in a handler that needs the same control block, which is gone: the invalid opcode, then the page fault,
+then a program that does not go on.
+
+<Sequence
+  title="Before the change"
+  lanes={['Ending thread', 'Joiner', 'Kernel']}
+  steps={[
+    { lane: 0, text: 'marks its result ready', note: 'In a word of its own control block.' },
+    { lane: 1, text: 'sees the mark: no need to sleep' },
+    { lane: 1, text: 'frees the control block', note: 'Its memory is unmapped.' },
+    { lane: 0, text: 'futex wake on the word' },
+    { lane: 2, text: 'address not mapped: EFAULT', kind: 'stuck' },
+    { lane: 0, text: 'aborts, in a handler that needs the block', kind: 'stuck', note: 'Invalid opcode, then a page fault. The program stands still.' },
+  ]}
+/>
+
+## The change
+
+A wake at an address that is no longer mapped wakes whoever waits there, which is nobody, and is no
+error. Waits on memory of the address space's own are filed under the address space and the address
+(see [A wait lost across a fork](/docs/fixes/kernel/futex-private-key)), so the kernel can still look for
+waiters by that name without a frame, and wakes any it finds.
+
+```rust title="src/syscall/futex.rs (after the change)"
+let target_physaddr = match validate_and_translate_virt(&addr_space_guard, target_virtaddr) {
+    Some(physaddr) => physaddr,
+    None if op == FUTEX_WAKE => {
+        // ... wake whoever is filed under (this address space, addr), and say how many
+        return Ok(woken);
+    }
+    None => return Err(Error::new(EFAULT)),
+};
+```
+
+A wait at such an address is still an error. The library still frees the control block too early; with
+this change nothing else was seen to trip on it.
+
+## The test that stands guard
+
+`vmtest/thread-join-storm.c` has several threads each make a short thread and join it, round after
+round, and a watcher prints the counts every second: a count that stops moving is a join that never
+returned. Before the change it stopped 5 times in 19 000 threads. With it, 20 000 threads were made and
+joined with no fault. `./test.sh --vm` runs it on each image (`thread-join-storm 4 300`) as the
+`jointest` check.

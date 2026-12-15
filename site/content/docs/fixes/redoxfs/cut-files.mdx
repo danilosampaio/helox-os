@@ -1,0 +1,89 @@
+---
+title: Files cut short, and files written through a mapping
+description: Deleting or emptying a file lost its last blocks to the disk for good, and its old bytes came back when it grew again. Writing through a shared mapping made a file longer.
+---
+
+<Facts
+  part={<>redoxfs, the file system (<a href="https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/transaction.rs#L1819"><code>src/transaction.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/resource.rs#L395"><code>src/mount/redox/resource.rs</code></a>)</>}
+  patch="redoxfs/zz-y-cut-files.patch"
+  test={<><code>a_file_changed_in_every_way_holds_what_it_should</code> and <code>deleted_and_rewritten_files_give_back_their_space</code> in redoxfs's tests (<code>./test.sh</code>); <a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/keptpages.c"><code>vmtest/keptpages.c</code></a> in <code>./test.sh --vm</code></>}
+/>
+
+## What was seen
+
+These were found by `vmtest/keptpages.c`, the test written for
+[kept pages](/docs/improvements/redoxfs/kept-pages), which does everything that can be done to a file in
+random order and compares the file with a copy after each step. Two things came out wrong that had
+nothing to do with kept pages:
+
+- A file cut short and then made longer again showed its old bytes in the part that grew, where there
+  should be zeros.
+- A file written through a shared mapping became longer, up to the end of its last page.
+
+The first one had a second, quieter side. Each time a file was deleted or emptied, some of its blocks
+were never given back to the disk.
+
+## Where it came from
+
+A file's data is kept in records of up to 128 KiB
+([`lib.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/lib.rs#L16)).
+To cut a file short, `truncate_node_inner` frees the records past the new end
+([`transaction.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/transaction.rs#L1850)):
+
+```rust title="src/transaction.rs (before the change)"
+for record in
+    (size.div_ceil(record_level.bytes())..old_size / record_level.bytes()).rev()
+{
+    self.remove_node_record_ptr(node, record)?;
+}
+```
+
+The end of that range is `old_size / record_level.bytes()`, rounded down. When the file did not fill its
+last record, that record is not in the range: it stays on the disk, and the file's node still points to
+it. A file of 5000 bytes, cut to nothing, freed no record at all. Deleting a file cuts it to nothing first
+([`transaction.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/transaction.rs#L1348)),
+so its last record was lost to the disk for good. When a file that was only cut short grew again, reading
+the grown part found the old record, with the old bytes in it.
+
+Nothing cleared the part cut off the last record that stays either, nor the part cut off a small file
+whose bytes are kept inside its node (inline data). Both came back the same way.
+
+The second defect is at unmapping. A mapping is made of whole pages, and the pages of a shared mapping
+are written back to the file whole
+([`resource.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/mount/redox/resource.rs#L403)).
+The last page goes past the end of the file, so writing it made the file longer, padded with zeros.
+
+## The change
+
+Cutting a file short now frees every record past the new end, the last one included, and writes zeros
+over what is cut off the last record that stays and over the cut part of inline data:
+
+```rust title="src/transaction.rs (after the change)"
+for record in
+    (size.div_ceil(record_level.bytes())..old_size.div_ceil(record_level.bytes())).rev()
+{
+    self.remove_node_record_ptr(node, record)?;
+}
+```
+
+Writing back a shared mapping stops at the end of the file.
+
+Space already lost on a disk before this change is not found again. The blocks are still marked as used,
+and only installing anew gets them back.
+
+Redox's newest redoxfs was rewritten as asynchronous, and this patch no longer applies to it (found on
+2026-12-14 with `./patches.py upstream redoxfs`).
+
+## The test that stands guard
+
+Two tests in redoxfs's own suite, which `./test.sh` runs with our patches:
+
+- `a_file_changed_in_every_way_holds_what_it_should` writes one file in the middle and past its end, cuts
+  it short, makes it longer and empties it, 80 times in random order for each of 39 seeds. After each step
+  it reads the whole file and compares it with a plain piece of memory that went through the same.
+- `deleted_and_rewritten_files_give_back_their_space` writes, cuts, rewrites and deletes 20 files of six
+  sizes, six rounds over, and checks that from the second round to the last fewer than 20 free blocks
+  went missing.
+
+`vmtest/keptpages.c` covers both defects on a running system, the mapping one included, and
+`./test.sh --vm` runs it on each image as the `kept pages` check.

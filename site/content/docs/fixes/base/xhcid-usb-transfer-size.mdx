@@ -1,0 +1,56 @@
+---
+title: The last piece of a USB transfer
+description: A USB disk never answered its first command on a real controller. The controller's driver told it that 16 more packets would follow the only piece of a transfer, and the controller waited for them.
+---
+
+<Facts
+  part={<>The USB controller driver, <code>xhcid</code> (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/src/xhci/transfer.rs#L389"><code>drivers/usb/xhcid/src/xhci/transfer.rs</code></a>)</>}
+  patch="base/xhcid-usb-transfer-size.patch"
+  test="None automatic. Found and checked with the real PC's USB controller and stick handed to a VM."
+/>
+
+## What was seen
+
+With the USB storage driver [mended](/docs/fixes/base/usbscsid-real-sticks), QEMU's emulated stick worked
+as a disk. A real stick on the real PC did not: its driver sent its first command and never heard back.
+So the stick the system was started from could not be written, and the session's record could not be
+kept on it.
+
+This was found by handing the PC's own USB controller (AMD, 1022:151B), with the stick, to a VM
+(`vmtest/pci-to-vm.sh`), where the serial console shows everything.
+
+## Where it came from
+
+A USB controller of the xHCI kind is given a transfer as a chain of pieces (transfer request blocks). Each
+piece carries a field, TD Size, that says how many packets of the transfer are still to come after it.
+The last piece says none.
+
+`xhcid` worked the field out once per transfer, from the number of 64 KiB pieces times the size of a
+piece's record, 16 bytes
+([`transfer.rs`, lines 389 to 399](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/src/xhci/transfer.rs#L389)),
+and put the same figure in every piece
+([line 430](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/usb/xhcid/src/xhci/transfer.rs#L430)).
+For a transfer of one piece, that is 16 after the last and only piece.
+
+QEMU's controller does not look at the field. A real one does: told that 16 packets were still to come
+after a transfer out to the device, it waited for them, and never reported the transfer done. A USB
+disk's command goes out to it as such a transfer, so the first command never ended.
+
+## The change
+
+Each piece now says what is really left after it: the bytes still to send after this piece, in packets
+of the endpoint's size, at most 31 (the field's limit). After the last piece that is 0.
+
+```rust title="drivers/usb/xhcid/src/xhci/transfer.rs (after the change)"
+let estimated_td_size = cmp::min(
+    div_round_up(bytes_left - len as usize, cmp::max(max_packet_size as usize, 1)),
+    0x1F,
+) as u8;
+```
+
+## The test that stands guard
+
+There is no automatic test: only a real controller looks at the field, and a VM's does not. It was checked
+with the PC's controller and a real stick handed to a VM, where the stick then answered and could be
+read and written, and it is used on the real PC in every session since, which writes its record to the
+stick.

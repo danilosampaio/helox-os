@@ -1,0 +1,40 @@
+---
+title: Improvements to Redox
+description: What Helox adds to Redox's own code, for its desktop and for real hardware, with how Redox did it before and how it was checked.
+---
+
+These 29 pages are the changes to Redox's own code that add something Redox did not have, for Helox's
+desktop and for running on a real PC: drivers, the boot picture, what the desktop asks of Orbital, and
+what the file system does to be fast. The defects Helox mends are under [Fixes to Redox](/docs/fixes).
+
+| Part | Page | What it adds |
+|---|---|---|
+| Kernel | [No kernel log over the boot picture](/docs/improvements/kernel/quiet-screen) | The kernel's log no longer runs across the boot picture; a panic still shows |
+| Kernel | [The firmware's variables, from the running system](/docs/improvements/kernel/firmware-variables) | The installer makes the "Helox" boot entry itself, without one more start from the stick |
+| RedoxFS | [Group commit](/docs/improvements/redoxfs/group-commit) | Writes are gathered and go to the disk together within 100 ms (34,495 transactions in 30 s became 2,510 in 50 s) |
+| RedoxFS | [Reading ahead](/docs/improvements/redoxfs/read-ahead) | A file is read up to 2 MiB at a time, with all its records asked of the disk at once |
+| RedoxFS | [Kept pages](/docs/improvements/redoxfs/kept-pages) | Pages of mapped files stay in memory within bounds; Firefox's first start went from 17.8 s to 4.4 s |
+| RedoxFS | [A tally of the file system's queue](/docs/improvements/redoxfs/queue-tally) | Every 10 s the log says what kept the queue busy and who opened what; this traced slow clicks to one missing icon |
+| Drivers and daemons (base) | [Bytes in and out, counted by the network stack](/docs/improvements/base/netstack-wire-traffic) | Adds `/scheme/netcfg/traffic`, which feeds the side panel's network gauge |
+| Drivers and daemons (base) | [A Brazilian ABNT2 keyboard for the input daemon](/docs/improvements/base/inputd-keymap-br) | Adds the `br` layout with dead keys to inputd, and the extra ABNT2 key to the PS/2 driver |
+| Drivers and daemons (base) | [Large NVMe transfers](/docs/improvements/base/storage-nvme-transfers) | NVMe reads about four times as fast: up to 1 MiB per command instead of 8 KiB |
+| Drivers and daemons (base) | [A driver for the Realtek RTL8125](/docs/improvements/base/rtl8125) | A driver for the PC's cable network card, and what real sessions taught it |
+| Drivers and daemons (base) | [Wireless networking on the Intel AX200](/docs/improvements/base/wifi-crates) | Wi-Fi for an OS that had none: a driver after OpenBSD's iwx(4), WPA2, 802.11 frames |
+| Drivers and daemons (base) | [A boot picture in place of the boot log](/docs/improvements/base/fbbootlogd-splash) | The dark ground, the dock's mesh and the moon coming out of an eclipse instead of log text |
+| Drivers and daemons (base) | [The log names every card and its driver](/docs/improvements/base/pcid-spawner-says-what-has-no-driver) | The log names the card each driver was started for, and every card nothing drives |
+| Orbital | [A desktop at the back that takes the keyboard](/docs/improvements/orbital/back-window-keyboard) | The desktop window, kept behind the others, gets the keyboard when it opens and when clicked |
+| Orbital | [Rows kept for the strip and the dock](/docs/improvements/orbital/work-area) | `work_area_top` and `work_area_bottom` replace Orbital's guessed launcher bar height |
+| Orbital | [A list of the windows that takes orders](/docs/improvements/orbital/window-list) | `/scheme/orbital/windows` lists the windows and takes focus, hide and close |
+| Orbital | [The desktop's key combinations](/docs/improvements/orbital/desktop-keys) | Alt+Tab, Alt+F4, Alt+Space and Ctrl+Alt+T/L/S go to the desktop whichever window has the keyboard |
+| Orbital | [The desktop over the windows, in one place only](/docs/improvements/orbital/desktop-over-windows) | A strip menu no longer brings the whole desktop forward over the window in use |
+| Orbital | [The bottom edge belongs to the desktop](/docs/improvements/orbital/desktop-bottom-edge) | Moving the pointer onto the last two rows calls up the dock over a window |
+| Orbital | [A maximized window without a title bar](/docs/improvements/orbital/maximized-window) | The strip shows a maximized window's name and buttons in place of its title bar |
+| Orbital | [Title-bar buttons at the left](/docs/improvements/orbital/title-buttons-left) | Three buttons at the left, and no doubled buttons for COSMIC apps |
+| Orbital | [See-through windows in the list](/docs/improvements/orbital/see-through-in-window-list) | The desktop stops drawing under an opaque maximized window (133% to 23% of a processor in the VM) |
+| Orbital | [A small picture of each window](/docs/improvements/orbital/window-pictures) | The window pictures that Alt+Tab shows |
+| Orbital | [Screenshots and screen recordings](/docs/improvements/orbital/screen-capture) | Screenshots and recordings for the record a session keeps on the stick |
+| GTK | [A desktop window, and a window kept in front](/docs/improvements/gtk3/desktop-window) | GTK's desktop window type and keep-above now do something on Orbital |
+| Boot loader | [The boot picture](/docs/improvements/bootloader/quiet-boot) | The screen's own resolution, and a boot picture while the live image is copied |
+| Boot loader | [Copy only the blocks in use](/docs/improvements/bootloader/used-blocks-only) | The live copy skips free room: 67 s instead of 146 s on the real PC |
+| Boot loader | [Helox in the boot list](/docs/improvements/bootloader/boot-entry) | At each start the boot loader adds a "Helox" boot entry for an installed Helox that has none |
+| pkg | [Packages held back from pkg](/docs/improvements/pkgutils/hold-and-retry) | `pkg` leaves alone the packages in `/etc/pkg/hold`, and asks again when a name does not resolve |

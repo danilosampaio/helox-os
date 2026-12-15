@@ -1,0 +1,58 @@
+---
+title: A maximized window without a title bar
+description: A window made as large as it goes can lose its title bar, with its name and its buttons shown in the desktop's strip instead. Orbital always drew the bar.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window.rs#L137"><code>src/window.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L960"><code>src/scheme.rs</code></a>)</>}
+  patch="orbital/9a-maximized-window.patch"
+  test="None automatic"
+/>
+
+## What it is for
+
+Helox's desktop has a strip along the top of the screen. A window made as large as it goes sits right
+under it, and with its own title bar the top of the screen had two bars, one over the other. With this
+change the window has no bar of its own when it is as large as it goes: the strip shows its name, and the
+buttons to put it away, bring it back to its size and close it.
+
+## How Redox did it before
+
+Making a window as large as it goes is one of Orbital's tile positions: the window is moved and sized to
+the area windows may take, and its place and size before are kept to go back to
+([`tile_window` in `src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L960)).
+The title bar is there for every window that is not borderless or hidden
+([`title_rect` in `src/window.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window.rs#L137)),
+as large as it goes or not. No other program could tell whether a window was as large as it goes, nor make
+it so.
+
+## The change
+
+With `maximized_without_title = true` in `/usr/share/ui/orbital.toml`, a window that is as large as it goes
+has no title bar. Only that tile position counts: a window on half of the screen, or on the whole of it,
+keeps its bar as before.
+
+```rust title="src/window.rs (after the change)"
+pub fn maximized(&self) -> bool {
+    matches!(
+        self.restore,
+        Some((_, crate::scheme::TilePosition::Maximized))
+    )
+}
+```
+
+The list of windows ([a list of the windows that takes orders](/docs/improvements/orbital/window-list))
+says which windows are so. Its third field was 1 for a hidden window and 0 otherwise; it is now 0 for a
+window in sight, 1 for a hidden one, and 2 for one in sight and as large as it goes. The desktop shows the
+name and the buttons of a window in state 2 in its strip. It asks with a new order, `max N`, written to the
+same list, which makes window N as large as it goes, or brings it back to what it was before.
+
+Later changes add states 3, 4 and 5 ([title-bar buttons at the left](/docs/improvements/orbital/title-buttons-left),
+[see-through windows in the list](/docs/improvements/orbital/see-through-in-window-list)).
+
+The patch is named `9a`, not `10`, because the patches are applied in the order of their names as text.
+
+## How it was checked
+
+There is no automatic test. It was tried in a VM shaped like the real PC (24 processors, 1920x1080) before
+it went on the stick.

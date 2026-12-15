@@ -1,0 +1,47 @@
+---
+title: The network's name server, for every user
+description: The terminal and Firefox could not resolve names that worked as root. The DHCP client left the name server it was given only where ordinary users cannot read it.
+---
+
+<Facts
+  part={<>dhcpd, the DHCP client (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/dhcpd/src/main.rs#L340"><code>dhcpd/src/main.rs</code></a>)</>}
+  patch="base/dhcpd-name-server-file.patch"
+  test="None automatic."
+/>
+
+## What was seen
+
+Names were not resolved: `curl: Could not resolve host`, and Firefox's "Server Not Found". It happened to
+about one name in eight in a VM, and to one in two on the network Helox was first tried on.
+
+The first half of the cause was in the C library, which asked the public name server the image is made
+with (9.9.9.9), whatever server the network had given, and from that network 9.9.9.9 leaves half the
+questions unanswered, also when asked from Linux. Helox's change to the C library,
+`relibc/8-name-lookup.patch`, makes it ask the server the network gave. That mended it for root only. The
+terminal and Firefox, run as the person signed in, went on asking 9.9.9.9.
+
+## Where it came from
+
+When the DHCP client gets an address, the offer also names a name server, and the client hands it to the
+network stack, in the file `resolv/nameserver` of its `netcfg` scheme
+([line 340](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/dhcpd/src/main.rs#L340)).
+That is the only place it went. Only root can read the `netcfg` scheme, so for a program of an ordinary
+user the C library falls back to `/etc/net/dns`, and that file still held the server the image was made
+with.
+
+## The change
+
+The DHCP client also writes the name server it was given to `/etc/net/dns`, which every user can read. If
+the file cannot be written, it says so and goes on.
+
+```rust title="dhcpd/src/main.rs (after the change)"
+if let Err(err) = std::fs::write("/etc/net/dns", format!("{}\n", nameserver)) {
+    println!("DHCP: failed to write /etc/net/dns: {}", err);
+}
+```
+
+## The test that stands guard
+
+There is no automatic test. On a real machine, `helox-report`, which the live image runs from start-up,
+writes the name servers the system has to its log with the rest of the network's state: a wrong one shows
+there.

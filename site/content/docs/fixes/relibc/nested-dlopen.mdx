@@ -1,0 +1,68 @@
+---
+title: dlopen inside dlopen
+description: Firefox stood still before it printed a word. The C library ran a library's start-up code with the dynamic linker's lock taken, and that code called dlopen.
+---
+
+<Facts
+  part={<>relibc, the C library (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/dlfcn/mod.rs#L144"><code>src/header/dlfcn/mod.rs</code></a>)</>}
+  patch="relibc/1-nested-dlopen.patch"
+  test={<>No automatic test: <code>firefox --version</code>, which stood still before and answers now</>}
+/>
+
+## What was seen
+
+Firefox, installed from Redox's packages, never got as far as a window. Not even `firefox --version`
+answered: the program had one thread, asleep on a futex, and it stayed so until it was killed. The dynamic
+linker's log (`LD_DEBUG=all`) ended just after it had loaded `libxul.so`, Firefox's main library, and the
+three ICU libraries that library needs.
+
+## Where it came from
+
+`dlopen` takes the dynamic linker's lock, one lock for the whole process, and keeps it while it loads the
+library ([`src/header/dlfcn/mod.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/header/dlfcn/mod.rs#L144)).
+Loading ends by running the start-up code of every object it brought in (the functions of its
+`.init_array`), and that is done with the lock still taken
+([`src/ld_so/linker.rs`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/ld_so/linker.rs#L797)).
+`dlsym`, `dladdr`, `dlclose`, `dl_iterate_phdr` and `dlopen` itself all take the same lock, and it is not
+one a thread can take twice. Start-up code that calls one of them waits for a lock its own thread holds.
+
+Firefox does that in the first moments of its start. A C library built to print a stack trace whenever a
+`dl` function found the lock taken showed the chain:
+
+1. `firefox-bin` opens `libxul.so` with `dlopen`, and the lock is taken.
+2. One of libxul's start-up functions reads an environment variable through NSPR (`PR_GetEnv`).
+3. NSPR starts itself up at that first call, and looks up one of its settings with `dlopen(NULL)`.
+4. That `dlopen` waits for the lock, which the same thread holds in step 1. It waits for ever.
+
+## The change
+
+This is Redox's own fix, its commit [`ec9b4e52`](https://gitlab.redox-os.org/redox-os/relibc/-/commit/ec9b4e52)
+of 2026-12-04 ("Fix deadlock in nested call to dlopen"). It is newer than the relibc Helox's packages are
+built from, so Helox applies it to that older revision as it is.
+
+Loading no longer runs any start-up code. It hands back the list of objects it brought in, and `dlopen`
+runs their start-up code after it has let go of the lock. The start of a program (`load_program`) does the
+same.
+
+```rust title="src/header/dlfcn/mod.rs (after the change)"
+let result = {
+    let mut linker = unsafe { (*tcb.linker_ptr).lock() };
+    linker.load_library(filename, resolve, scope, noload)
+};
+
+match result {
+    Ok((handle, new_objects)) => {
+        for obj in new_objects {
+            Linker::run_init(&obj);
+        }
+        Arc::into_raw(handle).cast::<c_void>().cast_mut()
+    }
+```
+
+`./patches.py upstream` finds the change in Redox's newest relibc, so this patch goes when Helox's packages
+are built from a newer one.
+
+## The test that stands guard
+
+There is no automatic test. With the change `firefox --version` prints `Mozilla Firefox 150.0.4` where it
+used to stand still, and every start of Firefox goes the same way.

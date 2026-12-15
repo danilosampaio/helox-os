@@ -1,0 +1,99 @@
+---
+title: Group commit
+description: Writes are gathered in memory and go to the disk together, at most a tenth of a second after the first, instead of one whole transaction for every request.
+---
+
+<Facts
+  part={<>redoxfs, the file system (<a href="https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/filesystem.rs#L241"><code>src/filesystem.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/transaction.rs#L267"><code>src/transaction.rs</code></a>)</>}
+  patch="redoxfs/zz-r-group-commit.patch"
+  test={<><code>deferred_writes_read_back_and_last</code> and <code>deferred_writes_lost_at_power_cut_leave_the_last_flush</code> in redoxfs's tests (<code>./test.sh</code>); the <code>power cut</code> checks of <a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/suite.py"><code>vmtest/suite.py</code></a> with <code>--disk</code></>}
+/>
+
+## What was seen
+
+With a YouTube video playing in Firefox, a click in the file manager took seconds to have
+an effect. Counted by the [queue tally](/docs/improvements/redoxfs/queue-tally), in 30
+seconds of video the file system wrote 34,495 transactions to the disk, 256,808 blocks in all. Firefox's
+start alone wrote 21,109 transactions.
+
+## Where it came from
+
+Every request that changes something is one transaction, and each transaction is committed at once
+([`filesystem.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/filesystem.rs#L242)):
+
+```rust title="src/filesystem.rs (before the change)"
+pub fn tx<F: FnOnce(&mut Transaction<D>) -> Result<T>, T>(&mut self, f: F) -> Result<T> {
+    let mut tx = Transaction::new(self);
+    let t = f(&mut tx)?;
+    tx.commit(false)?;
+    Ok(t)
+}
+```
+
+redoxfs never writes over blocks in use, so a commit writes a copy of every block it changed: the data,
+every node of the tree above it, the allocator's log, and then a new header
+([`transaction.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/transaction.rs#L268)).
+A database that writes one page at a time made that whole set of writes for every page, thousands of
+times a second.
+
+The file system answers one request at a time. Each of those commits held the queue while every other
+program's request waited behind it, the file manager's among them.
+
+Each transaction also began by copying the allocator, with its lists of free blocks
+([`transaction.rs`](https://gitlab.redox-os.org/redox-os/redoxfs/-/blob/c2d3d048a3dfb873c666f2e22fa0bf2c987b774f/src/transaction.rs#L81)),
+even one that only looked up a path or read a file. Those lists grow long on a disk long in use.
+
+## The change
+
+Requests now run in transactions whose changes are kept in memory, added to those of the transactions
+before them (`tx_deferred`). They go to the disk together, as one transaction (`flush`):
+
+- at most 100 ms after the first change kept, or when 32 MB of blocks are kept;
+- at once for an `fsync`, which writes what was kept before it answers;
+- before any transaction that still commits on its own, and when the file system is unmounted.
+
+```rust title="src/mount/redox/scheme.rs (after the change)"
+// An fsync is a program asking for what it wrote to be on the disk: this and what was kept in
+// memory (see `FileSystem::tx_deferred`) go there as one transaction, before the answer.
+self.fs.tx_deferred(|tx| file.sync(fmaps, tx))?;
+self.fs.flush()
+```
+
+Later transactions read the kept blocks from memory before they read the disk. A transaction that fails
+leaves what is kept as it was. Blocks freed by kept transactions are freed for good only at the flush, so
+no block that the header on the disk points to is used again before the next header is written.
+
+To flush on time with no request coming in, the loop that serves requests no longer blocks on the
+scheme's socket alone: it waits on an event queue for either the socket or a timer set for 100 ms after
+the first kept change.
+
+A transaction now copies the allocator and its logs only when it allocates or frees a block. One that only
+reads copies nothing.
+
+With YouTube playing, 34,495 transactions and 256,808 blocks in 30 s became 2,510 transactions and 34,010
+blocks in 50 s. Firefox's start went from 21,109 transactions to 366.
+
+A power cut now loses at most the changes of the last 100 ms that no `fsync` asked for. It never loses the
+consistency of the file system: on the disk, nothing changes before the flush, and the flush is one
+ordinary commit. The [disk flush](/docs/fixes/redoxfs/disk-flush) makes sure the disk's own cache keeps
+that promise too.
+
+Redox's newest redoxfs was rewritten as asynchronous, and this patch no longer applies to it (found on
+2026-12-14 with `./patches.py upstream redoxfs`).
+
+## The test that stands guard
+
+Two tests in redoxfs's own suite, which `./test.sh` runs with our patches:
+
+- `deferred_writes_read_back_and_last` writes 4096-byte pieces to four files, 400 times, each in its own
+  kept transaction, as a database does. After each write it reads the piece back while it is only in
+  memory, and checks that a transaction that fails changes nothing. Every 37 rounds it flushes. At the
+  end it checks that writing the same pages over and over did not use up the disk, then opens the file
+  system again from the disk and compares every file.
+- `deferred_writes_lost_at_power_cut_leave_the_last_flush` flushes one file, then overwrites it, cuts it
+  short and makes another file, all only in memory, and drops the file system as a power cut would. Opened
+  again, the disk has the file as it was at the flush, not the new file, and takes new writes.
+
+`vmtest/suite.py IMAGE --disk harddrive.img` cuts the power of an installed system three times while it
+writes files, in a VM whose disk has a write-back cache. After each cut it opens the disk on the host with
+RedoxFS's own tool and reads every file: only the one being written at the moment of the cut may be short.

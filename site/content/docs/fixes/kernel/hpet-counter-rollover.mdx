@@ -1,0 +1,89 @@
+---
+title: The clock that leapt every five minutes
+description: On the real PC the whole screen stood still for minutes, a few minutes into a session. The kernel's clock jumped five minutes ahead each time the machine's 32-bit timer started again from zero.
+---
+
+<Facts
+  part={<>The kernel (<a href="https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/arch/x86_shared/time.rs#L15"><code>src/arch/x86_shared/time.rs</code></a>)</>}
+  patch="kernel/hpet-counter-rollover.patch"
+  test="No automatic test. Shown in a VM with the KVM clock off, and checked on the real PC"
+/>
+
+## What was seen
+
+The third time Helox was started on the real PC (AMD, 24 processors), keyboard and mouse
+worked and the desktop was used, and after a few minutes the whole screen stood still, for minutes. A
+virtual machine never showed it.
+
+## Where it came from
+
+On a machine without the paravirtual clock a VM gives, the kernel tells the time from two things: the
+time at the last timer interrupt (`time::OFFSET`, which each interrupt advances by one period, about
+4 ms), and how far the HPET's counter has gone since that interrupt. To find the count at the last
+interrupt it took the count of the next one, which the HPET's comparator holds, less one period
+([`src/arch/x86_shared/time.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/arch/x86_shared/time.rs#L15)):
+
+```rust title="src/arch/x86_shared/time.rs (before the change)"
+//TODO: handle rollover?
+// ...
+// Calculate last interrupt
+let last_interrupt = comparator.saturating_sub(divisor);
+// Calculate ticks since last interrupt
+let elapsed = counter.saturating_sub(last_interrupt);
+```
+
+The `TODO` is the defect. Many HPETs count in 32 bits, AMD's among them, and start again from zero every
+five minutes. When the comparator has passed zero and the counter has not yet, the comparator less one
+period saturates at zero, and the time since the last interrupt comes out as the whole counter: five
+minutes. For a few milliseconds the clock was five minutes ahead, and then back.
+
+Whatever went to sleep in that moment set its wake-up five minutes on, and every processor that
+switched tasks in it stood still until the next leap. That was the frozen screen.
+
+<Sequence
+  title="Before the change"
+  lanes={['HPET', 'A thread']}
+  steps={[
+    { lane: 0, text: 'comparator passes 2^32: next tick near zero', note: 'The counter is still just below 2^32.' },
+    { lane: 1, text: 'reads the clock', note: 'comparator less one period saturates at 0: elapsed is the whole counter.' },
+    { lane: 1, text: 'clock says five minutes later than it is', kind: 'stuck' },
+    { lane: 1, text: 'sleeps 10 ms: wakes five minutes from now', kind: 'stuck' },
+    { lane: 0, text: 'counter starts again from zero', note: 'The clock is right again.' },
+    { lane: 1, text: 'still asleep', kind: 'stuck', note: 'Until the real time reaches the wake-up it set.' },
+  ]}
+/>
+
+There was a smaller fault too. The comparator moves on as soon as the timer fires, and `time::OFFSET`
+only when the interrupt handler runs
+([`src/arch/x86_shared/interrupt/irq.rs`](https://gitlab.redox-os.org/redox-os/kernel/-/blob/8d5f77538b42d4468da5e821b373ac9df512e393/src/arch/x86_shared/interrupt/irq.rs#L188)).
+A clock read between the two took the new interrupt with the old time, and went back one period, 4 ms.
+That happened at almost every tick.
+
+## The change
+
+The count at the last interrupt that was counted is now kept, beside the time, instead of worked out from
+the comparator. Both are changed together by the interrupt handler, with `time::OFFSET` locked for
+writing, and read together. The time since that interrupt is taken modulo 2^32, which is right for a
+32-bit counter and for a 64-bit one alike, since it is always far below five minutes:
+
+```rust title="src/arch/x86_shared/time.rs (after the change)"
+let elapsed = (counter as u32).wrapping_sub(hpet_tick);
+```
+
+The interrupt handler asks how many periods passed since the last count, from the comparator, also
+modulo 2^32, and advances both by that many. An interrupt that came late, or was lost, is made up for
+instead of making the clock stand still or go back.
+
+The HPET's period and the counts between two interrupts are kept when the HPET is set up as the system
+timer, instead of read at every clock reading. Until then they are zero, and the clock uses the older
+timer (the PIT), as it did when there was no HPET.
+
+## The test that stands guard
+
+There is no automatic test, and in a VM the kernel never takes this path unless the KVM clock is off:
+`-cpu host,kvmclock=off,kvmclock-stable-bit=off`. QEMU's HPET has 64 bits, so to see the defect the
+unpatched code must also be made to read its two values as 32 bits (`& 0xFFFF_FFFF`): the screen then
+freezes every 43 seconds.
+
+On the real PC, the fifth session, with this change, was used for 20 to 25 minutes without standing
+still (2026-12-04).

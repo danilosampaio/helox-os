@@ -1,0 +1,90 @@
+---
+title: The desktop's key combinations
+description: Alt+Tab, Alt+F4 and the desktop's other keys went to whatever window had the keyboard. Orbital now hands them to the desktop, and the window in use does not see them.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1090"><code>src/scheme.rs</code></a>)</>}
+  patch="orbital/4-desktop-keys.patch"
+  test="None automatic"
+/>
+
+## What it is for
+
+Helox's desktop has key combinations of its own: Alt+Tab goes round the windows, Alt+F4 closes the one in
+use, Alt+Space opens the app list, Ctrl+Alt+T opens a terminal, Ctrl+Alt+L locks the screen, Ctrl+Alt+S
+takes a screenshot. They have to work while the terminal, Firefox or any other program has the keyboard.
+The desktop is a page in a window of its own, kept behind the others, so it only hears a key when Orbital
+gives it one.
+
+## How Redox did it before
+
+Orbital sends every key that is not pressed with Super to the window with the keyboard, and to no other
+([`key_event` in `src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1090)).
+Its own combinations are all on Super: Super+Tab goes round the windows, Super+Q closes the one in front
+([`src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1038)).
+There was no way for a program to hear a key while another had the keyboard.
+
+<Sequence
+  title="Before the change"
+  lanes={['Orbital', 'Desktop window', 'App window']}
+  steps={[
+    { lane: 2, text: 'has the keyboard' },
+    { lane: 0, text: 'Alt pressed: to the window with the keyboard' },
+    { lane: 2, text: 'gets Alt' },
+    { lane: 0, text: 'Tab pressed: to the window with the keyboard' },
+    { lane: 2, text: 'gets Alt+Tab' },
+    { lane: 1, text: 'never told', kind: 'stuck', note: 'The desktop cannot show the windows to choose among.' },
+  ]}
+/>
+
+## The change
+
+With `desktop_keys = true` in `/usr/share/ui/orbital.toml`, Orbital remembers which window was last put at
+the back (the desktop) and, while another window has the keyboard, looks at each key before it goes on:
+
+- **Ctrl, Alt and the two Shift keys** go to both the desktop and the window with the keyboard, so that the
+  desktop knows they are held when the rest of a combination comes.
+- **Alt with Tab, F4 or Space, and Ctrl+Alt with T, L or S** go to the desktop only. The window with the
+  keyboard does not see them.
+- Everything else goes to the window with the keyboard, as before. So do keys pressed with Super, which
+  are Orbital's own.
+
+```rust title="src/scheme.rs (after the change)"
+let combination = alt
+    && if control {
+        matches!(event.scancode, orbclient::K_T | orbclient::K_L | orbclient::K_S)
+    } else {
+        matches!(
+            event.scancode,
+            orbclient::K_TAB | orbclient::K_F4 | orbclient::K_SPACE
+        )
+    };
+```
+
+The desktop then acts on the window in use: Alt+F4 closes it, Alt+Tab shows the open windows to choose
+among, through the list of windows ([a list of the windows that takes orders](/docs/improvements/orbital/window-list)).
+
+The same patch does one more thing: a window that puts itself in front of all others is given the
+keyboard. The desktop asks to be in front for what it shows over everything, the app list and the locked
+screen ([a desktop window in GTK](/docs/improvements/gtk3/desktop-window)), and what is typed there has to
+reach it.
+
+<Sequence
+  title="After the change"
+  lanes={['Orbital', 'Desktop window', 'App window']}
+  steps={[
+    { lane: 2, text: 'has the keyboard' },
+    { lane: 0, text: 'Alt pressed: a key held for a combination' },
+    { lane: 1, text: 'gets Alt' },
+    { lane: 2, text: 'gets Alt' },
+    { lane: 0, text: "Tab with Alt: one of the desktop's combinations", kind: 'fix' },
+    { lane: 1, text: 'gets Tab: shows the windows to choose among' },
+    { lane: 2, text: 'does not see Tab' },
+  ]}
+/>
+
+## How it was checked
+
+There is no automatic test. The combinations are listed on the desktop's own page of documentation
+([`docs/desktop/README.md`](https://github.com/danilosampaio/helox-os/blob/main/docs/desktop/README.md)).

@@ -1,0 +1,98 @@
+---
+title: Locks held across fork
+description: Now and then the process made by a fork stood still for ever, and on the real PC the USB keyboard and mouse never came up. The new process kept the locks that other threads of its parent held at that instant.
+---
+
+<Facts
+  part={<>relibc's runtime for Redox (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/redox-rt/src/proc.rs#L1036"><code>redox-rt/src/proc.rs</code></a>) and the C library's <code>fork</code> (<a href="https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/platform/redox/mod.rs#L478"><code>src/platform/redox/mod.rs</code></a>)</>}
+  patch="relibc/6-fork-held-locks.patch"
+  test={<>No automatic test: a test program kept with the notes of the Firefox work (<code>forktest.c</code>)</>}
+/>
+
+## What was seen
+
+The fourth time Helox was started on the real PC (2026-12-04), the sign-in screen was alive and neither
+the USB keyboard nor the mouse answered. Redox's USB controller driver starts the driver of each device
+with a `fork`, and now and then the new process stood still before it had set any device up. With the
+PC's USB controller handed to a virtual machine, that happened in 2 starts of 9.
+
+The driver was changed to fork from a process of its own with one thread
+([`base/xhcid-usb-starter.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/base/xhcid-usb-starter.patch)),
+and that change stays. But any program with threads that forks could be caught the same way.
+
+## Where it came from
+
+The process a `fork` makes has one thread, the one that called `fork`, and a copy of all of its parent's
+memory ([`fork_inner`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/redox-rt/src/proc.rs#L1036)).
+A lock is a word in that memory. If another thread of the parent held a lock at the instant of the copy,
+the child has that lock taken, by a thread it does not have, and nobody will ever let go of it. Two such
+locks are used by nearly everything:
+
+- the two locks of the table of file descriptors, which only spin: the child spun for ever at its first
+  `close`;
+- the allocator's lock: the child slept for ever at its first allocation. That was the USB driver's case.
+
+`fork` already took a lock of its own
+([`CLONE_LOCK`](https://gitlab.redox-os.org/redox-os/relibc/-/blob/fb9c8eb0a7d1cccffa6ba0e541f08e0113091e3a/src/platform/redox/mod.rs#L480)),
+but nothing kept the parent's other threads out of these while the memory was copied.
+
+<Sequence
+  title="Before the change"
+  lanes={['Parent: thread 2', 'Parent: thread 1', 'Child']}
+  steps={[
+    { lane: 0, text: 'malloc: takes the allocator’s lock' },
+    { lane: 1, text: 'fork: memory copied', note: 'The lock is copied as it is: taken.' },
+    { lane: 0, text: 'malloc done: lets go of the lock', note: 'In the parent only.' },
+    { lane: 2, text: 'first malloc: waits for the lock', kind: 'stuck', note: 'Thread 2 does not exist here, and nobody will let go.' },
+  ]}
+/>
+
+## The change
+
+`fork` now holds those three locks itself while the memory is copied, so no other thread is inside them at
+that instant. The parent gives them back as soon as the copy is made, and the child gives them back first
+thing, before anything else it does (`unlock_after_fork`, called at the start of the child on every
+architecture).
+
+The allocator belongs to the C library and the copy is made in the runtime below it, so the C library
+hands the runtime two functions that take and release the allocator's lock (`set_fork_locks`), and the
+runtime calls them around the copy:
+
+```rust title="redox-rt/src/sys.rs (after the change)"
+unsafe { crate::fork_locks(true) };
+let res = unsafe {
+    syscall::syscall4(
+        syscall::SYS_DUP_INTO,
+        fd,
+        buf.as_ptr() as usize,
+        buf.len(),
+        out,
+    )
+};
+unsafe { crate::fork_locks(false) };
+```
+
+The two locks of the table are taken just before, and given back after, in the same function.
+
+<Sequence
+  title="After the change"
+  lanes={['Parent: thread 2', 'Parent: thread 1', 'Child']}
+  steps={[
+    { lane: 1, text: 'fork: takes the table’s locks and the allocator’s', kind: 'fix' },
+    { lane: 0, text: 'malloc: waits for the lock', kind: 'wait' },
+    { lane: 1, text: 'memory copied, locks given back' },
+    { lane: 0, text: 'malloc: gets the lock' },
+    { lane: 2, text: 'first thing: gives back the three locks', kind: 'fix', note: 'They were taken by fork itself before the copy, so the child may let go of them.' },
+    { lane: 2, text: 'first malloc: gets the lock' },
+  ]}
+/>
+
+## The test that stands guard
+
+There is no automatic test in `./test.sh`. `forktest.c`, kept with the notes of the Firefox work, has
+threads that open, duplicate and allocate while the main thread forks. Before the change it never ended;
+with this change and [the order of the table's locks](/docs/fixes/relibc/fd-table-lock-order), 450 forks
+in ten seconds and no child lost.
+
+The suite's check called `forktest` is another test, `vmtest/futex-after-fork.c`: it guards a wake-up lost
+across a fork in the kernel.

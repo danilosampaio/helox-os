@@ -1,0 +1,101 @@
+---
+title: A TCP port that stayed taken
+description: After a sign-out the sign-in screen did not come back. The network stack lost count of who held a port, and the port stayed taken until the next start.
+---
+
+<Facts
+  part={<>netstack, the network stack (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/tcp.rs#L140"><code>netstack/src/scheme/tcp.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/port_set.rs#L54"><code>netstack/src/port_set.rs</code></a>)</>}
+  patch="base/netstack-wrong-port-count.patch"
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/portleak.c"><code>vmtest/portleak.c</code></a>, the <code>portleak</code> check of <code>./test.sh --vm</code></>}
+/>
+
+## What was seen
+
+On the real machine, after signing out, the sign-in screen did not come back. Its page waited ten seconds
+and then said there was no line to the system. The bridge, the program the page reaches the system
+through, could not listen on its port again: `Address already in use`. The port, 7879, stayed taken until
+the machine was started again.
+
+What came before it on that machine: at the start the sign-in page had not loaded at the first try, and its
+window was started over. The bridge then wrote to the connection of the window that was gone.
+
+## Where it came from
+
+The network stack counts, for each TCP port, how many files hold it. A program that listens on a port
+claims it, and a listener whose port has a count is refused with `EADDRINUSE`
+([`tcp.rs` line 93](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/tcp.rs#L93)).
+Each connection a listener accepts adds one to the count
+([line 244](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/tcp.rs#L244)),
+and each file that closes takes one off
+([`close_file`, line 140](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/tcp.rs#L140)).
+
+To know which port to take one off, `close_file` asked the socket for its own address, and fell back to the
+address a listener's file keeps. A connection that the other side has reset no longer knows its address:
+smoltcp forgets it when a reset comes in
+([`smoltcp/src/socket/tcp.rs` in 0.14.0](https://docs.rs/smoltcp/0.14.0/src/smoltcp/socket/tcp.rs.html#1895)).
+A reset is what comes back when a program writes to a connection whose other end has died. Such a file
+named no port, nothing was given back, and the count never came down to zero.
+
+The count was also wrong the other way. A copy of a listener's file (by `dup`) did not add to the count,
+since a socket that only listens has no address of its own yet
+([line 269](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/tcp.rs#L269)),
+but its close took one off through the listener's address.
+
+<Sequence
+  title="Before the change"
+  lanes={['Bridge', 'Network stack', 'Sign-in page']}
+  steps={[
+    { lane: 0, text: 'listens on 7879', note: 'The port is held once.' },
+    { lane: 2, text: 'connects' },
+    { lane: 0, text: 'accepts the connection', note: 'The port is held twice: by the listener and by the connection.' },
+    { lane: 2, text: 'the window is started over: its end is gone', kind: 'stuck' },
+    { lane: 0, text: 'writes to the connection' },
+    { lane: 1, text: 'a reset comes back: the socket forgets its address', note: 'smoltcp clears what it knew of both ends.' },
+    { lane: 0, text: 'closes the connection' },
+    { lane: 1, text: 'which port? the socket names none: nothing given back', kind: 'stuck', note: 'Still held twice.' },
+    { lane: 0, text: 'ends at the sign-out: the listener closes', note: 'Held once, by nobody.' },
+    { lane: 0, text: 'a new bridge listens on 7879' },
+    { lane: 1, text: 'Address already in use', kind: 'stuck', note: 'Until the next start of the machine.' },
+  ]}
+/>
+
+## The change
+
+The stack now notes, for each socket, the port it was given, by the socket's handle (`PortSet::hold`). Each
+file gives back, at its close, the port its socket was given, whatever has become of the socket:
+
+```rust title="netstack/src/scheme/tcp.rs (after the change)"
+if let SchemeFile::Socket(_) = *file {
+    if let Some(port) = port_set.held_by(file.socket_handle()) {
+        port_set.release_port(port);
+    }
+}
+```
+
+The same note is used where a file is made, so that taking and giving back always name the same port: a
+copy of a file (`dup`) adds one for its socket's port, a listening one included, and the new socket a
+listener makes to go on listening after it accepts a connection gets the listener's port. A note outlives
+its socket and is written over when the handle is used again.
+
+<Sequence
+  title="After the change"
+  lanes={['Bridge', 'Network stack', 'Sign-in page']}
+  steps={[
+    { lane: 0, text: 'listens on 7879', note: 'Held once, and noted under the socket.' },
+    { lane: 0, text: 'accepts the connection', note: 'Held twice.' },
+    { lane: 2, text: 'the window is started over: its end is gone', kind: 'stuck' },
+    { lane: 0, text: 'writes to the connection: a reset comes back' },
+    { lane: 0, text: 'closes the connection' },
+    { lane: 1, text: 'gives back the port noted for that socket', kind: 'fix', note: 'Held once.' },
+    { lane: 0, text: 'ends at the sign-out: the listener closes', note: 'Held by nobody: free.' },
+    { lane: 0, text: 'a new bridge listens on 7879: it can', kind: 'fix' },
+  ]}
+/>
+
+## The test that stands guard
+
+`vmtest/portleak.c` listens on a port of `127.0.0.1`, takes one connection from a child process, closes
+everything and listens on the same port again, in three ways: the client ends and the server just closes;
+the client ends and the server writes to it first; the client shuts the connection down and ends, and the
+server writes. Before the change, two of the three said the port was still taken. Now all three say `ok`,
+and `./test.sh --vm` runs it on each image as the `portleak` check. The fix was checked in a VM.

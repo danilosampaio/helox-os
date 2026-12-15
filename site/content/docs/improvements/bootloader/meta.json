@@ -1,0 +1,8 @@
+{
+  "title": "Boot loader",
+  "pages": [
+    "quiet-boot",
+    "used-blocks-only",
+    "boot-entry"
+  ]
+}

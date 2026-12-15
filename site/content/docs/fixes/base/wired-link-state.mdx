@@ -1,0 +1,93 @@
+---
+title: A pulled cable gives its address back
+description: With the cable pulled out and a wireless network joined, nothing reached the network. The wired drivers could not say that their link was down, and the network stack could not take an address away.
+---
+
+<Facts
+  part={<>The network drivers' shared scheme code (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/net/driver-network/src/lib.rs#L13"><code>drivers/net/driver-network</code></a>), the Realtek and e1000 drivers, and the network stack's <code>netcfg</code></>}
+  patch="base/wired-link-state.patch"
+  test="None automatic: the wireless half runs only on the real card. Checked on the real PC, a Beelink SER9."
+/>
+
+## What was seen
+
+On the real PC, with the network cable pulled out and the wireless network joined, nothing reached the
+network. `eth0`, the cable's interface, still had its address and the default route, so everything went
+out by a cable that was not there.
+
+With that mended, a second thing showed when the cable was put back: the RTL8125 said "link up" and then
+neither received nor sent. Its count of received packets stood still, and 191 packets were given up.
+
+## Where it came from
+
+A wired driver serves a scheme that the network stack reads packets from and writes packets to. The
+scheme had no way to say whether the cable was in
+([`NetworkAdapter`](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/drivers/net/driver-network/src/lib.rs#L13)
+has packets and the MAC address, nothing about the link). And the stack's configuration scheme,
+`netcfg`, can give an interface an address but not take one away
+([`netcfg/mod.rs`, line 194](https://gitlab.redox-os.org/redox-os/base/-/blob/3f3e9c80aca712f5abf5c4c1a905d826fed236fc/netstack/src/scheme/netcfg/mod.rs#L194)).
+So a cable pulled out kept its address and its routes for as long as the system ran. Helox gives only one
+of the two interfaces an address at a time, because two interfaces on one network confuse Redox's stack,
+so the wireless card was not given one either.
+
+<Sequence
+  title="Before the change"
+  lanes={['Cable', 'helox-net', 'Network stack', 'Wireless card']}
+  steps={[
+    { lane: 0, text: 'pulled out' },
+    { lane: 1, text: 'cannot tell: no driver says so', kind: 'stuck' },
+    { lane: 2, text: 'eth0 keeps its address and the default route' },
+    { lane: 3, text: 'joins the wireless network' },
+    { lane: 1, text: 'eth0 has an address: wlan0 gets none' },
+    { lane: 2, text: 'sends everything by eth0', kind: 'stuck', note: 'Nothing reaches the network.' },
+  ]}
+/>
+
+The second defect was in the RTL8125 driver: it set the chip up once, at start. After the link went away
+and came back, the chip said "link up" and then did nothing more, and the driver went on as if nothing
+had happened. The maker's own driver sets the chip up again from the start at that moment.
+
+## The change
+
+- The drivers' shared scheme code gets a file `link`, which reads `up`, `down`, or `unknown` from a
+  driver that cannot tell. The RTL8125, RTL8168 and e1000 drivers answer it from their chips' status
+  registers.
+- `netcfg` gets `ifaces/NAME/addr/drop`: anything written there takes the interface's address away, and
+  every route that leaves by it.
+- The RTL8125 looks at its link at every interrupt and every tenth of a second. When the link comes back,
+  the chip is set up again from the start, with both rings from their first place (not twice within five
+  seconds). While there is no link, a packet to send is given up at
+  once instead of filling the ring. The driver counts the times it set the chip up again in its report.
+
+`helox-net` (`recipe/webdesk/helox-net`), Helox's own script that keeps the machine on the network, uses
+both. A cable that reads `down` twice in a row gives its address back, and the wireless card, when it is
+on a network, asks for one; when the cable is back, the wireless card gives its address back and the
+cable asks again.
+
+```bash title="recipe/webdesk/helox-net"
+[ "$out" -ge 2 ] && [[ "$cabled" == */* ]] && give_up eth0 "the cable is out" "$cabled"
+[ "$cable" = up ] && [ "$before" = down ] && [[ "$aired" == */* ]] && give_up wlan0 "the cable is back" "$aired"
+```
+
+<Sequence
+  title="After the change"
+  lanes={['Cable', 'helox-net', 'Network stack', 'Wireless card']}
+  steps={[
+    { lane: 0, text: 'pulled out' },
+    { lane: 1, text: 'reads link: down, twice in a row', kind: 'fix' },
+    { lane: 1, text: 'writes to ifaces/eth0/addr/drop', kind: 'fix' },
+    { lane: 2, text: 'eth0 loses its address and its routes' },
+    { lane: 3, text: 'on the wireless network: asks for an address' },
+    { lane: 2, text: 'sends by wlan0', note: 'And the other way round when the cable comes back.' },
+  ]}
+/>
+
+The first version of this patch had the link answer stop at the wrapper that holds the two Realtek chips
+in one driver, which said `unknown`: on the PC the cable then never gave its address back. The wrapper now
+passes it on.
+
+## The test that stands guard
+
+There is no automatic test. The cable half was checked in a VM; the wireless card and the RTL8125 are only
+on the real PC. There, on 2026-12-10, a cable pulled out let the wireless card take over. Putting the
+cable back had not yet been tried on the PC when the change was committed.

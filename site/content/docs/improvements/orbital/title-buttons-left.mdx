@@ -1,0 +1,64 @@
+---
+title: Title-bar buttons at the left
+description: Orbital's title bar had two buttons at its right and no way to put a window away. It now has three at its left, in the order and with the pictures of the desktop's strip.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window.rs#L196"><code>src/window.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1538"><code>src/scheme.rs</code></a>)</>}
+  patch="orbital/9c-title-buttons-left.patch"
+  test="None automatic"
+/>
+
+## What it is for
+
+A window as large as it goes has no title bar on Helox: the desktop's strip shows its buttons, at the left
+of the strip, in this order: put away, as large as it goes, close
+([a maximized window without a title bar](/docs/improvements/orbital/maximized-window)). Any other window
+has Orbital's title bar, and its buttons should be the same three, in the same place and order, with the
+same pictures. Orbital's bar had two of them, at the other end, and nothing to put a window away with.
+
+The same patch mends a second thing. The COSMIC apps draw a bar of their own, with their own buttons. When
+one of them was as large as it goes, the strip showed its buttons as well: two sets, one under the other.
+
+## How Redox did it before
+
+Orbital drew the title at the left of the bar and, at its right, a button to make the window as large as it
+goes (if it can be resized) and a button to close it (if it can be closed)
+([`draw_title` in `src/window.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window.rs#L196)).
+Where a press lands was measured from the right edge
+([`btn_contains`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/window.rs#L185)),
+and a release on a button made the window as large as it goes or asked its program to close it
+([`src/scheme.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/scheme.rs#L1538)).
+The pictures were named in the configuration, `window_max` and `window_close`, each also for a window
+without the keyboard
+([`src/config.rs`](https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/config.rs#L24)).
+
+## The change
+
+The buttons stand at the left of the bar, before the title: put away, as large as it goes, close. Each is
+18 dots wide, from 6 dots in. A button the window does not have leaves no gap: a window that cannot be
+resized has put away and close side by side. The title starts after the last button.
+
+```rust title="src/window.rs (after the change)"
+/// Where the button in that place begins, from the window's left edge.
+fn btn_left(&self, place: u32) -> i32 {
+    ((6 + 18 * place) * self.scale) as i32
+}
+```
+
+The new button's pictures are `window_min` and `window_min_unfocused` in the configuration; with none
+named, the button is there without a picture. Helox's six pictures are in
+[`theme/orbital/`](https://github.com/danilosampaio/helox-os/tree/main/theme/orbital). A release on put
+away does what the strip asks for with `hide N` in the list of windows: the window is hidden and the
+keyboard goes to the next window in sight.
+
+For the second thing, the list of windows ([a list of the windows that takes orders](/docs/improvements/orbital/window-list))
+tells a window as large as it goes that draws its own bar apart from one that does not: state 3 where it
+said 2. A window without Orbital's bar (borderless) is taken to draw its own. The desktop shows no buttons
+in its strip for a window in state 3.
+
+## How it was checked
+
+There is no automatic test. It was checked in a VM. The COSMIC apps keep their own buttons at the right of
+their own bar, which Helox does not change
+([`docs/known-problems/README.md`](https://github.com/danilosampaio/helox-os/blob/main/docs/known-problems/README.md)).
