@@ -30,6 +30,8 @@ part "802.11 frames (wifi/ieee80211)" bash -c 'cd wifi/ieee80211 && cargo test -
 part "wireless driver (iwlwifid/hosttest)" bash -c 'cd wifi/iwlwifid/hosttest && cargo test --quiet'
 if [ -d redox/recipes/core/redoxfs/source ]; then
     part "file system (redoxfs + our patches)" bash -c 'cd redox/recipes/core/redoxfs/source && cargo test --quiet --features std,log --lib'
+    # Every patch applies in order to its revision, and no source has edits that no patch keeps.
+    part "our patches to Redox (patches.py)" bash -c './patches.py check && ./patches.py status'
 else
     echo "file system (redoxfs)                   skipped: Redox's tree is not fetched (./build-image.sh does it)"
 fi

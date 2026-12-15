@@ -61,7 +61,24 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
 Redox takes no contributions written with a language model, so what we fix in its code stays here, as
 patches applied when the image is built. Today that is eight packages, `base`, `bootloader`, `gtk3`,
 `kernel`, `orbital`, `pkgutils`, `redoxfs` and `relibc`, each with a folder in `recipe/` (a folder's
-patches are applied in the order of their names, which is why some begin with a number):
+patches are applied in the order of their names, which is why some begin with a number).
+
+`./patches.py` looks after them (`./patches.py --help`): `status` (edits in a fetched source that no
+patch keeps, and patches without a row below), `check` (every patch applies in order, as the build applies
+them; both run in `./test.sh`), `files` (which patches touch which file), `save` (an edit of the source
+written as a new patch), and `upstream` (Redox's newest source of a package fetched, and each patch tried
+on it: it applies, it is in Redox's already, or it has to be made again). The project's skills
+`helox-patch-redox` and `helox-follow-redox` (`.claude/skills/`) give the ways of working with them.
+
+What `upstream` found on 2026-12-14 (nothing moved yet): bootloader, gtk3, Orbital and pkgutils had not
+changed. The kernel takes 10 of our 11 patches; the eleventh, `event-poll-leftovers.patch`, Redox fixed
+its own way ("Fix poll not clearing up upon error"). relibc takes 9 of 15, and Redox has since fixed three
+of the defects ours mend (a nested `dlopen` deadlock, threads made after a `dlopen` with wrong TLS, the
+condition variable's clock: `1-`, `2-`, `3-`), each its own way; `8-name-lookup` and the three that build
+on `src/ld_so/linker.rs` after `1-` would have to be made again. base takes 22 of 28 (the RTL8125 driver,
+the boot splash and the storage changes meet changed code). redoxfs takes none of its 11: Redox made its
+code asynchronous meanwhile ("Change possible functions to async"), and every patch would have to be made
+again over it.
 
 | File | What it does |
 |---|---|

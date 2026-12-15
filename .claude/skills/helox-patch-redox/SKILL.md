@@ -22,24 +22,28 @@ committed inside `redox/`, which is not part of this repository.
 
 ## Steps
 
-1. Read the code in `source/` and find the cause before changing anything. Reproduce the defect with a
+1. `./patches.py status PACKAGE` first: it says whether the source has edits that no patch keeps (left
+   from earlier work: keep them as a patch or throw them away before starting, so that the new patch
+   holds only the new change). `./patches.py files PACKAGE` says which patches already touch a file.
+2. Read the code in `source/` and find the cause before changing anything. Reproduce the defect with a
    small program when it can be done (see `vmtest/*.c`; build with
    `redox/prefix/x86_64-unknown-redox/sysroot/bin/x86_64-unknown-redox-gcc -O1 -o t t.c`).
-2. For a new patch, first copy the files you will touch, as they are now, to a scratch folder with the
-   same relative paths (that is the baseline: everything earlier patches did is in it).
 3. Edit the files in `source/`.
-4. Write the patch from the baseline, one `diff` per file, paths relative to the package's source:
-   `diff -u --label a/PATH --label b/PATH BASELINE/PATH source/PATH >> recipe/<package>/<name>.patch`.
-   To change an existing patch that is the only one touching its files, `git -C source diff -- FILES`
-   gives it whole (the source is a checkout of `rev`).
-5. Check it: `git -C source apply -R --check recipe/<package>/<name>.patch` must say nothing.
-6. Name it so that it sorts after the patches it depends on (relibc's are numbered: `9d-...` follows
-   `9c-...`). A comment in the code says why, in plain words; the patch has no header.
-7. Build and test in the VM (skill `helox-build-test`). Rust in relibc is built with warnings as errors:
+4. `./patches.py save PACKAGE NAME` writes the edits beyond the patches as `recipe/PACKAGE/NAME.patch`
+   and checks that the revision plus the patches now make the source as it is. Name it so that it
+   sorts after the patches it depends on (relibc's are numbered: `9d-...` follows `9c-...`); it refuses a
+   name that sorts before others. A comment in the code says why, in plain words; the patch has no header.
+5. To change an existing patch: edit `source/`, then make the change a patch of its own with `save`, or,
+   when the patch is the only one touching its files (`files` says so), write it again whole with
+   `git -C source diff -- FILES > recipe/PACKAGE/NAME.patch`. `./patches.py check PACKAGE` after either.
+6. Build and test in the VM (skill `helox-build-test`). Rust in relibc is built with warnings as errors:
    an unused `mut` stops the build.
-8. Add a row for the patch to the table of its package in `docs/redox/README.md`: what was wrong, what
-   the patch does, how it was seen, the numbers before and after. A test program worth keeping goes to
-   `vmtest/` with a comment at its top that says what it shows.
+7. Add a row for the patch to the table of its package in `docs/redox/README.md`: what was wrong, what
+   the patch does, how it was seen, the numbers before and after (`status` names patches without a row).
+   A test program worth keeping goes to `vmtest/` with a comment at its top that says what it shows.
+
+`./test.sh` runs `./patches.py check` and `status`: a patch that no longer applies, or an edit that no
+patch keeps, fails it.
 
 ## Things that have bitten
 
