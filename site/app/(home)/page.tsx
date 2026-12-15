@@ -194,7 +194,7 @@ export default async function HomePage() {
       </section>
 
       {/* Get it */}
-      <section>
+      <section id="install" className="scroll-mt-14">
         <div className="mx-auto flex max-w-3xl flex-col gap-5 px-6 py-20">
           <h2 className="text-center text-3xl font-semibold tracking-tight">Try it from a USB stick</h2>
           <p className="text-center text-fd-muted-foreground">

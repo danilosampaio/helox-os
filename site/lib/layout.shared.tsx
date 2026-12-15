@@ -24,6 +24,7 @@ export function baseOptions(): BaseLayoutProps {
     links: [
       { text: 'Documentation', url: '/docs', active: 'nested-url' },
       { text: 'Fixes to Redox', url: '/docs/fixes', active: 'nested-url' },
+      { type: 'button', text: 'Install Helox', url: '/#install', active: 'none' },
     ],
     githubUrl: `https://github.com/${gitConfig.user}/${gitConfig.repo}`,
   };
