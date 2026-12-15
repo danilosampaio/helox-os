@@ -21,6 +21,7 @@ Inside the code the desktop is still called by its working name, "webdesk" (`web
 | `redox/` | Checkout of the Redox build system, not kept in this repository (see "What is not in the repository"). `build-image.sh` writes our recipes and configuration into it and leaves the image at `redox/build/x86_64/my-webdesk/harddrive.img` |
 | `test.sh` | Runs every test that needs no virtual machine, one line a part, and with `--vm IMAGE` the suite in a virtual machine as well (see "Tests") |
 | `make-stick.sh` | Writes the live image to a USB stick: finds the stick, asks before it writes, reads it back to compare (see "Put Helox on a USB stick" in `docs/real-hardware/`) |
+| `release-inputs.py`, `.github/workflows/release.yml` | Releases on GitHub: the workflow that builds and publishes the live image, and the script that keeps on GitHub the two things it cannot make (see "Releases") |
 | `read-stick-logs.py` | Reads back, on Linux, what a session started from the stick recorded on it |
 | `theme/` | Helox's colours for the COSMIC apps and the pictures of Orbital's title-bar buttons |
 | `firmware/` | Intel's firmware for the one wireless card Helox drives, with its licence |
@@ -105,3 +106,33 @@ runs as and the icons of its dock. `vmtest/suite.py IMAGE --disk harddrive.img` 
 system's power three times while it writes files, and opens its disk on the host after each cut with
 RedoxFS's own tool to check every file: only the one being written at the instant of the cut may be cut
 short. It takes about ten minutes.
+
+## Releases
+
+A tag `v...` pushed to GitHub, or "Run workflow" on the Release workflow in the Actions tab, builds the live
+image on GitHub's machine (`.github/workflows/release.yml`), runs `./test.sh` on it, and publishes it twice:
+in a release named for the tag (or for the day and hour, when started by hand), with the list of commits
+since the one before, and in the release `live`, made again each time, whose address never changes and
+which `make-stick.sh` downloads from. The image is `redox-live.iso` packed with zstd (`helox-live.iso.zst`,
+about 450 MB against 3.9 GB unpacked), with its SHA-256 beside it.
+
+Two things the build needs are not made there: Firefox, an hour and 29 GB of compiling, more than that
+machine has, and Redox's prebuilt packages, of which Redox's server keeps only the newest (see "The rest of
+Redox, which comes ready-made" in `docs/redox/`). Both live in releases of their own, marked pre-releases so
+that none is taken for the newest image, and `release-inputs.py` looks after them:
+
+```bash
+./release-inputs.py status      # does GitHub have the Firefox and the packages this tree needs?
+./release-inputs.py firefox     # after recipe/firefox-helox changed and ./build-image.sh built it here
+./release-inputs.py packages    # after moving to newer packages and keeping a copy of them
+```
+
+Firefox's release is named for the start of the SHA-256 of `recipe/firefox-helox/recipe.toml` and
+`mozconfig` (`firefox-helox-KEY`), and holds what its build put in its package; given to
+`build-image.sh` as `FIREFOX_STAGE=firefox-helox-KEY.tar.zst`, it goes into the image as it is, and a
+build whose recipe has another key stops. The packages' release is found by its list: the one whose
+`.lock` is `config/prebuilt-packages.lock`. The workflow fetches both with `./release-inputs.py fetch`,
+builds pinned, and stops if the list the build writes differs from the committed one.
+
+What the workflow leaves out is the suite in a virtual machine (`./test.sh --vm`): run it on the build
+machine before tagging.

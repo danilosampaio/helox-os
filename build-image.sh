@@ -45,10 +45,27 @@ cp -r "$here/wayland/Cargo.toml" "$here/wayland/Cargo.lock" "$here/wayland/src" 
 # Firefox, built here for its sound: Redox's recipe with one option changed (recipe/firefox-helox). It takes
 # an hour to build, so its two files are copied only when they differ, and what was built from them stays.
 mkdir -p "$recipes/firefox-helox"
-for file in recipe.toml mozconfig; do
-    cmp -s "$here/recipe/firefox-helox/$file" "$recipes/firefox-helox/$file" \
-        || cp "$here/recipe/firefox-helox/$file" "$recipes/firefox-helox/$file"
-done
+firefox_key="$(cat "$here/recipe/firefox-helox/recipe.toml" "$here/recipe/firefox-helox/mozconfig" | sha256sum | cut -c1-12)"
+if [ -n "${FIREFOX_STAGE:-}" ]; then
+    # FIREFOX_STAGE=firefox-helox-KEY.tar.zst: what a build of that recipe put in its package, packed by
+    # `./release-inputs.py firefox` (how releases are made on GitHub, where an hour of Firefox and its 29 GB
+    # do not fit). It goes into the image as it is, by a recipe that only unpacks it. KEY names the recipe
+    # it was built from, which must be the one here.
+    case "$(basename "$FIREFOX_STAGE")" in
+        "firefox-helox-$firefox_key.tar.zst") ;;
+        *) echo "$FIREFOX_STAGE was built from another recipe/firefox-helox than this one ($firefox_key): build Firefox and run ./release-inputs.py firefox" >&2; exit 1 ;;
+    esac
+    zstd -q -d -f "$FIREFOX_STAGE" -o "$recipes/firefox-helox/staged.tar"
+    printf '%s\n' '# Firefox as recipe/firefox-helox built it, unpacked from staged.tar (see FIREFOX_STAGE in build-image.sh).' \
+        '[build]' 'template = "custom"' 'script = """' 'mkdir -p "${COOKBOOK_STAGE}"' 'tar -xf "${COOKBOOK_RECIPE}/staged.tar" -C "${COOKBOOK_STAGE}"' '"""' \
+        > "$recipes/firefox-helox/recipe.toml"
+else
+    rm -f "$recipes/firefox-helox/staged.tar"
+    for file in recipe.toml mozconfig; do
+        cmp -s "$here/recipe/firefox-helox/$file" "$recipes/firefox-helox/$file" \
+            || cp "$here/recipe/firefox-helox/$file" "$recipes/firefox-helox/$file"
+    done
+fi
 
 # The installer, likewise.
 rm -rf "$recipes/helox-install"
@@ -96,7 +113,7 @@ fi
 # one (recipe/base/acpid-aml-of-ours.patch). The copy comes from what cargo fetched for an earlier build,
 # or from Redox's server.
 acpi_rev=90cbe88e13468c7cc80a68c801a3dd2ea8f51d02
-acpi="$(find "$here/redox/build/podman/.cargo/git/checkouts" -maxdepth 2 -path "*/acpi-*/${acpi_rev:0:7}" 2> /dev/null | head -n 1)"
+acpi="$(find "$here/redox/build/podman/.cargo/git/checkouts" -maxdepth 2 -path "*/acpi-*/${acpi_rev:0:7}" 2> /dev/null | head -n 1 || true)"
 if [ -z "$acpi" ]; then
     acpi="$here/redox/build/helox-acpi-source"
     [ -d "$acpi/.git" ] || git clone -q https://gitlab.redox-os.org/redox-os/acpi.git "$acpi"
@@ -121,6 +138,8 @@ recipes_dir, template, output, ours = map(pathlib.Path, sys.argv[1:])
 recipes = {}
 for path in recipes_dir.rglob("recipe.toml"):
     recipes.setdefault(path.parent.name, path)
+# What Firefox is built with is read from our recipe, also when it comes already built (FIREFOX_STAGE).
+recipes["firefox-helox"] = ours / "firefox-helox" / "recipe.toml"
 
 changed = sorted(rev.parent for rev in ours.glob("*/rev"))
 for folder in changed:
@@ -203,7 +222,73 @@ if [ "${PINNED:-}" = 1 ]; then
         for patch in "$here/recipe/$name"/*.patch; do
             git -C "$theirs/source" apply "$patch"
         done
+        # Our crates that base is built with, put in as when its source was already here (see above).
+        if [ "$name" = base ]; then
+            cp -r "$theirs/helox-wifi/." "$theirs/source/drivers/net/"
+            cp -r "$theirs/helox-acpi" "$theirs/source/helox-acpi"
+        fi
     done
+    # What is built from source although the image takes Redox's packages: what the server has no
+    # package of (gperf, of which only the recipe is there), and every tool the build runs on this machine
+    # (a dependency named host:..., such as host:zlib and host:python312), for which the server has none.
+    # The offline mode does not download their sources either.
+    by_git="$(python3 - "$here" <<'PY'
+import pathlib, sys, tomllib, urllib.request
+
+here = pathlib.Path(sys.argv[1])
+locked = {line.split("\t")[0] for line in (here / "config/prebuilt-packages.lock").read_text().splitlines() if line and not line.startswith("#")}
+wanted = tomllib.loads((here / "redox/config/x86_64/my-webdesk.toml").read_text()).get("packages", {})
+recipes = {}
+for path in (here / "redox/recipes").glob("**/recipe.toml"):
+    inside = path.parts[len(here.parts) + 2:-1]
+    if "source" not in inside and "target" not in inside:
+        recipes.setdefault(path.parent.name, tomllib.loads(path.read_text()) | {"folder": path.parent})
+
+def dependencies(name):
+    recipe = recipes.get(name, {})
+    build, package = recipe.get("build") or {}, recipe.get("package") or {}
+    return (build.get("dependencies") or []) + (build.get("dev-dependencies") or []) + (package.get("dependencies") or [])
+
+from_source = {name for name, rule in wanted.items() if rule == "binary" and name not in locked}
+seen, todo = set(), [(name, False) for name in wanted]
+while todo:
+    name, host = todo.pop()
+    if (name, host) in seen:
+        continue
+    seen.add((name, host))
+    if host:
+        from_source.add(name)
+    for dependency in dependencies(name):
+        todo.append((dependency.removeprefix("host:").removeprefix("target:"), host or dependency.startswith("host:")))
+by_git = set()
+for name in sorted(from_source):
+    # A source that is another recipe's (libatomic's is gcc13's) is fetched as that one's.
+    while name in recipes and "same_as" in (recipes[name].get("source") or {}):
+        name = (recipes[name]["folder"] / recipes[name]["source"]["same_as"]).resolve().name
+    if name not in recipes or (recipes[name]["folder"] / "source").is_dir():
+        continue
+    folder, source = recipes[name]["folder"], recipes[name].get("source") or {}
+    if "git" in source:
+        by_git.add(name)
+    elif "tar" in source and not (folder / "source.tar").is_file():
+        print(f"{name}: built from source, fetched from {source['tar']}", file=sys.stderr)
+        urllib.request.urlretrieve(source["tar"], folder / "source.tar")
+print(",".join(sorted(by_git)))
+PY
+)"
+    # A source from git, with the script some recipes run on it, is fetched by the cookbook itself, as
+    # source whatever the image's list says.
+    [ -z "$by_git" ] || make "f.$by_git" REPO_BINARY=0
+    # The crates of what is compiled here in Rust, into the cargo home of the cookbook's container: the
+    # offline mode builds with what is there, and a tree fetched anew has none.
+    for name in $(sed -n 's/^"\{0,1\}\([A-Za-z0-9_.-]*\)"\{0,1\} = "source"$/\1/p' "$here/redox/config/x86_64/my-webdesk.toml"); do
+        folder="$(dirname "$(find "$here/redox/recipes" \( -name source -o -name target \) -prune -o -type f -path "*/$name/recipe.toml" -print | head -n 1)")"
+        [ -f "$folder/source/Cargo.toml" ] || continue
+        CARGO_HOME="$here/redox/build/podman/.cargo" cargo fetch --quiet --manifest-path "$folder/source/Cargo.toml"
+    done
+    # The crates of Redox's own build tools, which the offline mode builds without fetching (a tree
+    # fetched anew, as on GitHub's machine, has none yet).
+    make cargo-fetch
     export REPO_OFFLINE=1
 fi
 # The recipes are ours and change often: clean them, so that they are cooked again each time.

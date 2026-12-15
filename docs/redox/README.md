@@ -208,14 +208,17 @@ downloaded again. Three things stand against that:
   packages as downloaded and the three archives of the cross compiler, in one tar. It is kept beside the
   repository where the image is built (`../helox-os-packages/`) and attached to a release of the
   repository on GitHub named for its day: `packages-2026-12-06` for the images of that day, the first
-  with Firefox (`packages-2026-12-03` before it). With the list
+  with Firefox (`packages-2026-12-03` before it); `./release-inputs.py packages` puts a new one there (see "Releases" in `docs/build/`). With the list
   alone the same image could still be made, by compiling every package from Redox's sources at the commits
   the list names: hours of it, WebKit alone two to four by estimate.
 - **A pinned build**, `PINNED=1 ./build-image.sh`, which takes nothing newer from the server than what is
   already under `redox/`. To build an old image again: `tar -xf helox-prebuilt-DAY.tar -C redox/` and then
   the pinned build. It still reads from the network what stays available by version: the sources of the
-  packages we patch (Redox's GitLab, at the revisions in `recipe/*/rev`) and the Rust crates named in the
-  `Cargo.lock` files.
+  packages we patch (Redox's GitLab, at the revisions in `recipe/*/rev`), the Rust crates named in the
+  `Cargo.lock` files, and the sources of what is compiled although the rest comes prebuilt: the two
+  packages Redox's server has none of (`gperf`, and `libatomic`, which WebKit needs, from GCC's source)
+  and the tools the build runs on the build machine (`host:zlib`, `host:python312` and the like). In a tree
+  fetched anew, as on GitHub's machine, all of that is fetched first, and then the build fetches nothing.
 
 To move everything to a newer Redox: build without `PINNED`, run the tests, and when the image is good
 commit the new list and keep a new copy:

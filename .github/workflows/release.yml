@@ -1,0 +1,123 @@
+# A release: the live image built from this repository, published under the tag that started it (a tag
+# v..., or a date when started by hand from the Actions tab), and again under the tag "live", which is
+# where make-stick.sh downloads it from.
+#
+# Firefox and Redox's prebuilt packages are not made here but downloaded from releases of their own (see
+# release-inputs.py): Firefox takes an hour and 29 GB to compile, more than this machine has, and Redox's
+# server keeps only its newest packages. When either is missing the build stops and says which, and
+# `./release-inputs.py status` on the build machine says the same.
+#
+# The tests in a virtual machine (./test.sh --vm) are not run here: run them before tagging.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - name: Room on the disk
+        run: |
+          # The build takes about 30 GB; the machine comes with less than that free.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /usr/local/lib/node_modules
+          sudo docker image prune --all --force > /dev/null
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: shell/package-lock.json
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq podman fuse3 libfuse3-dev fuse-overlayfs slirp4netns zstd tzdata pkg-config bc btrfs-progs > /dev/null
+          rustup toolchain install stable --profile minimal
+          (cd shell && npm ci --no-audit --no-fund)
+
+      - name: Redox's build system, at the commit the packages were pinned with
+        run: |
+          rev="$(sed -n 's/^# Redox build system at //p' config/prebuilt-packages.lock)"
+          git init -q redox
+          git -C redox remote add origin https://gitlab.redox-os.org/redox-os/redox.git
+          git -C redox fetch -q --depth 1 origin "$rev"
+          git -C redox checkout -q FETCH_HEAD
+
+      - name: Firefox and the pinned packages
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ./release-inputs.py fetch "$RUNNER_TEMP/inputs"
+          tar -xf "$RUNNER_TEMP"/inputs/helox-prebuilt-*.tar -C redox
+          rm "$RUNNER_TEMP"/inputs/helox-prebuilt-*.tar
+
+      - name: Build
+        run: |
+          if ! PINNED=1 FIREFOX_STAGE="$(ls "$RUNNER_TEMP"/inputs/firefox-helox-*.tar.zst)" ./build-image.sh live > build.log 2>&1; then
+            tail -n 200 build.log
+            exit 1
+          fi
+          tail -n 20 build.log
+          df -h /
+          # Built from the pinned packages and nothing newer: the list it writes is the one committed.
+          git diff --exit-code config/prebuilt-packages.lock
+
+      - name: The build's log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Tests
+        run: ./test.sh
+
+      - name: Pack
+        run: |
+          zstd -q -19 -T0 redox/build/x86_64/my-webdesk/redox-live.iso -o helox-live.iso.zst
+          sha256sum helox-live.iso.zst | sed 's/ .*/  helox-live.iso.zst/' > helox-live.iso.zst.sha256
+          ls -l helox-live.iso.zst
+          # GitHub takes files of up to 2 GiB.
+          test "$(stat -c %s helox-live.iso.zst)" -lt 2147483648
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"; else tag="v$(date -u +%Y.%m.%d-%H%M)"; fi
+          before="$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_SHA^" 2> /dev/null || true)"
+          {
+            echo "The live image of Helox OS, to write to a USB stick: \`./make-stick.sh\` with this repository, or"
+            echo
+            echo '```'
+            echo "curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/make-stick.sh | bash"
+            echo '```'
+            echo
+            echo "docs/real-hardware/README.md tells the rest. What changed${before:+ since $before}:"
+            echo
+            git log --no-merges --format='- %s' ${before:+"$before.."}"$GITHUB_SHA" | head -n 100
+          } > notes.md
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Helox $tag" --notes-file notes.md --latest \
+            helox-live.iso.zst helox-live.iso.zst.sha256
+          # The fixed address make-stick.sh downloads from: the release "live", made again for this one.
+          gh release delete live --yes --cleanup-tag 2> /dev/null || true
+          gh release create live --target "$GITHUB_SHA" --title "Helox live image (the newest: $tag)" --prerelease \
+            --notes "The same image as $tag, at an address that does not change, for make-stick.sh." \
+            helox-live.iso.zst helox-live.iso.zst.sha256
