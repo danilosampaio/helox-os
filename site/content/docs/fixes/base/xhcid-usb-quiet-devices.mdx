@@ -30,11 +30,12 @@ held every other request of the controller for as long as it kept quiet.
 <Sequence
   title="Before the change"
   lanes={['Mouse driver', 'Keyboard driver', 'xhcid', 'Mouse']}
+  things={{ m: { icon: 'ticket', label: 'read: mouse' }, k: { icon: 'ticket', label: 'read: keys' } }}
   steps={[
-    { lane: 0, text: 'reads the next report' },
-    { lane: 2, text: 'starts the transfer, waits for it to end', note: 'Nothing else is answered meanwhile.' },
+    { lane: 0, text: 'reads the next report', move: { m: 2 } },
+    { lane: 2, text: 'starts the transfer, waits for it to end', note: 'Nothing else is answered meanwhile.', send: { to: 3, icon: 'eye', label: 'report?' } },
     { lane: 3, text: 'stands still: no report', kind: 'wait' },
-    { lane: 1, text: 'key pressed: reads the report', note: 'Its request waits in line behind the mouse\'s.' },
+    { lane: 1, text: 'key pressed: reads the report', note: 'Its request waits in line behind the mouse\'s.', move: { k: 2 } },
     { lane: 2, text: 'still waiting for the mouse', kind: 'stuck' },
     { lane: 1, text: 'never answered', kind: 'stuck', note: 'The keyboard is dead until the mouse moves.' },
   ]}
@@ -77,14 +78,15 @@ Redox repeated it: a USB keyboard says when a key goes down and when it comes up
 <Sequence
   title="After the change"
   lanes={['Mouse driver', 'Keyboard driver', 'xhcid', 'Mouse']}
+  things={{ m: { icon: 'ticket', label: 'read: mouse' }, k: { icon: 'ticket', label: 'read: keys' } }}
   steps={[
-    { lane: 0, text: 'reads the next report' },
-    { lane: 2, text: 'starts the transfer, sets the read aside', kind: 'fix' },
+    { lane: 0, text: 'reads the next report', move: { m: 2 } },
+    { lane: 2, text: 'starts the transfer, sets the read aside', kind: 'fix', send: { to: 3, icon: 'eye', label: 'report?' } },
     { lane: 3, text: 'stands still: no report', kind: 'wait' },
-    { lane: 1, text: 'key pressed: reads the report' },
-    { lane: 2, text: 'answers the keyboard', note: 'The mouse\'s read is still waiting, and holds nobody up.' },
-    { lane: 3, text: 'moves' },
-    { lane: 2, text: 'transfer over: answers the mouse\'s read' },
+    { lane: 1, text: 'key pressed: reads the report', move: { k: 2 } },
+    { lane: 2, text: 'answers the keyboard', note: 'The mouse\'s read is still waiting, and holds nobody up.', move: { k: 1 } },
+    { lane: 3, text: 'moves', send: { to: 2, icon: 'pointer', label: 'report' } },
+    { lane: 2, text: 'transfer over: answers the mouse\'s read', move: { m: 0 } },
   ]}
 />
 

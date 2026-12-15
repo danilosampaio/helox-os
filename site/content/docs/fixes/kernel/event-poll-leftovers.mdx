@@ -45,14 +45,15 @@ limit. It never slept again.
 <Sequence
   title="Before the change"
   lanes={['GLib main loop', 'Kernel']}
+  things={{ t: { icon: 'clock', label: 'timeout 0' } }}
   steps={[
-    { lane: 0, text: 'poll(files, timeout 0): just looking' },
-    { lane: 1, text: 'registers the files and a timeout of 0' },
-    { lane: 1, text: 'nothing ready, no wait: EAGAIN, returns at once', note: 'The files and the timeout stay registered.' },
-    { lane: 0, text: 'poll(files, no limit): now wait' },
+    { lane: 0, text: 'poll(files, timeout 0): just looking', send: { to: 1, icon: 'eye', label: 'just looking' } },
+    { lane: 1, text: 'registers the files and a timeout of 0', move: { t: 1 } },
+    { lane: 1, text: 'nothing ready, no wait: EAGAIN, returns at once', note: 'The files and the timeout stay registered.', send: { to: 0, icon: 'x', label: 'EAGAIN' } },
+    { lane: 0, text: 'poll(files, no limit): now wait', send: { to: 1, icon: 'hand', label: 'wait' } },
     { lane: 1, text: 'takes the timeout it finds: 0', kind: 'stuck' },
-    { lane: 1, text: 'returns at once: timed out, nothing ready', kind: 'stuck' },
-    { lane: 0, text: 'goes round again, and again', kind: 'stuck', note: '3.7 million polls in 40 seconds.' },
+    { lane: 1, text: 'returns at once: timed out, nothing ready', kind: 'stuck', send: { to: 0, icon: 'x', label: 'timed out' } },
+    { lane: 0, text: 'goes round again, and again', kind: 'stuck', note: '3.7 million polls in 40 seconds.', send: { to: 1, icon: 'hand', label: 'wait' } },
   ]}
 />
 

@@ -30,11 +30,12 @@ so the refusal was a panic. And the panic, reaching for that same freed block, d
 <Sequence
   title="Before the change"
   lanes={['Ending thread', 'Joiner']}
+  things={{ b: { icon: 'memory', label: 'its block', at: 0 } }}
   steps={[
-    { lane: 0, text: 'writes its result, marks it ready' },
+    { lane: 0, text: 'writes its result, marks it ready', send: { to: 1, icon: 'flag', label: 'ready' } },
     { lane: 1, text: 'pthread_join: sees the mark, does not sleep' },
-    { lane: 1, text: 'frees the ended thread’s block', note: 'The value the wake is about lies in that block.' },
-    { lane: 0, text: 'wakes the joiner: EFAULT', note: 'The memory is gone, and the kernel says so.' },
+    { lane: 1, text: 'frees the ended thread’s block', note: 'The value the wake is about lies in that block.', move: { b: 'gone' } },
+    { lane: 0, text: 'wakes the joiner: EFAULT', note: 'The memory is gone, and the kernel says so.', send: { to: 1, icon: 'bell', label: 'wake', lost: true } },
     { lane: 0, text: 'unwrap: panic', kind: 'stuck', note: 'The panic reaches for the freed block and dies of a fault. The thread is lost.' },
   ]}
 />

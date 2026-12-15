@@ -39,13 +39,14 @@ waited until the other side had something to say.
 <Sequence
   title="Before the change"
   lanes={['Writer', 'Network stack', 'Reader']}
+  things={{ ack: { icon: 'ticket', label: 'acknowledgement' }, q2: { icon: 'mail', label: 'question 2' } }}
   steps={[
-    { lane: 0, text: 'writes a small piece: question 1', note: 'Nothing is waiting for an acknowledgement, so it goes out at once.' },
-    { lane: 1, text: 'question 1 arrives: hold the acknowledgement back for 10 ms', kind: 'wait', note: 'To send it with an answer, if one comes soon.' },
-    { lane: 0, text: 'writes a small piece: question 2', kind: 'wait', note: 'Held: question 1 is not acknowledged yet.' },
+    { lane: 0, text: 'writes a small piece: question 1', note: 'Nothing is waiting for an acknowledgement, so it goes out at once.', send: { to: 1, icon: 'mail', label: 'question 1' } },
+    { lane: 1, text: 'question 1 arrives: hold the acknowledgement back for 10 ms', kind: 'wait', note: 'To send it with an answer, if one comes soon.', move: { ack: 1 } },
+    { lane: 0, text: 'writes a small piece: question 2', kind: 'wait', note: 'Held: question 1 is not acknowledged yet.', move: { q2: 0 } },
     { lane: 1, text: 'every look at the clock gives the same time', kind: 'stuck', note: 'The 10 ms never pass, so the acknowledgement never goes out by itself.' },
-    { lane: 2, text: 'answers question 1', note: 'The acknowledgement goes out with the answer.' },
-    { lane: 0, text: 'question 2 goes out only now', note: 'One answer late: what was seen as a terminal one keystroke behind.' },
+    { lane: 2, text: 'answers question 1', note: 'The acknowledgement goes out with the answer.', move: { ack: 0 }, send: { to: 0, icon: 'mail', label: 'answer 1' } },
+    { lane: 0, text: 'question 2 goes out only now', note: 'One answer late: what was seen as a terminal one keystroke behind.', move: { q2: 'gone' }, send: { to: 2, icon: 'mail', label: 'question 2' } },
   ]}
 />
 
@@ -68,12 +69,13 @@ so a held piece could still wait that long. Why the clock was looked at so late 
 <Sequence
   title="After the change"
   lanes={['Writer', 'Network stack', 'Reader']}
+  things={{ ack: { icon: 'ticket', label: 'acknowledgement' } }}
   steps={[
-    { lane: 0, text: 'writes a small piece: question 1' },
-    { lane: 1, text: 'question 1 arrives: hold the acknowledgement back for 10 ms', kind: 'wait' },
-    { lane: 0, text: 'writes question 2: it goes out at once', kind: 'fix', note: 'Nagle is off: a small piece does not wait for the one before.' },
-    { lane: 1, text: 'the clock moves: after 10 ms the acknowledgement goes out', kind: 'fix' },
-    { lane: 2, text: 'answers both questions' },
+    { lane: 0, text: 'writes a small piece: question 1', send: { to: 1, icon: 'mail', label: 'question 1' } },
+    { lane: 1, text: 'question 1 arrives: hold the acknowledgement back for 10 ms', kind: 'wait', move: { ack: 1 } },
+    { lane: 0, text: 'writes question 2: it goes out at once', kind: 'fix', note: 'Nagle is off: a small piece does not wait for the one before.', send: { to: 2, icon: 'mail', label: 'question 2' } },
+    { lane: 1, text: 'the clock moves: after 10 ms the acknowledgement goes out', kind: 'fix', move: { ack: 0 } },
+    { lane: 2, text: 'answers both questions', send: { to: 0, icon: 'mail', label: 'both answers' } },
   ]}
 />
 

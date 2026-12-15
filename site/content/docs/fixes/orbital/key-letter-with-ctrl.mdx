@@ -46,7 +46,7 @@ window got no text event and a key event without a character: to the terminal, n
   steps={[
     { lane: 0, text: 'C pressed with Ctrl held' },
     { lane: 0, text: 'no text: Ctrl is held' },
-    { lane: 0, text: 'key event, character empty' },
+    { lane: 0, text: 'key event, character empty', send: { to: 1, icon: 'keyboard', label: 'no letter' } },
     { lane: 1, text: 'no letter: no key at all', kind: 'stuck', note: 'Nothing happens.' },
   ]}
 />
@@ -67,7 +67,7 @@ character: if combination { event.character } else { '\0' },
   steps={[
     { lane: 0, text: 'C pressed with Ctrl held' },
     { lane: 0, text: 'no text: Ctrl is held' },
-    { lane: 0, text: "key event with the letter c", kind: 'fix' },
+    { lane: 0, text: "key event with the letter c", kind: 'fix', send: { to: 1, icon: 'keyboard', label: 'c' } },
     { lane: 1, text: 'Ctrl+C, as on any other system' },
   ]}
 />

@@ -1,0 +1,59 @@
+---
+title: Overview
+description: What Helox is made of, from the desktop down to the kernel, and what takes the place of what in Redox.
+---
+
+Redox comes with a desktop of its own: Orbital, its display server and window manager, starts a sign-in
+program and a panel with an app menu, and the apps are native programs. Helox keeps Orbital and the apps,
+and puts a desktop of its own in the place of the sign-in program and the panel.
+
+Touch a part to see what it is and whom it talks to, and change between the two systems to see what comes
+in and what goes out.
+
+<SystemMap />
+
+One line of the system's start-up is what changes hands:
+
+```text
+Redox:  nowait VT=3 orbital orblogin launcher
+Helox:  nowait VT=3 orbital websession
+```
+
+## What takes the place of what
+
+| In Redox | In Helox |
+|---|---|
+| `orblogin`, the sign-in program | A sign-in page. The bridge checks the name and the password |
+| `launcher`, the panel and app menu | The desktop's page: the strip, the dock and the app list |
+| Orbital as window manager | Still Orbital. It also keeps the desktop's window behind the others, leaves the strip and the dock free, and tells the desktop which windows there are |
+| Apps that are programs, a window each | The same, in Helox's colours. The desktop's own apps are pages, each in a window too |
+| Each app reaches the system by itself | Programs still do. The desktop's own apps ask the desktop, and the desktop asks the bridge |
+
+## Who runs as whom
+
+**As root:** `websession`, Orbital, and the services and drivers, as in Redox.
+
+**As the person signed in:** the desktop, its apps, the bridge, Firefox and the COSMIC apps.
+
+**As a user of its own, `greeter`:** the sign-in page, before anybody has signed in.
+
+Two walls follow from this:
+
+- **A page of one of the desktop's apps has a single way out**, to the desktop. The desktop knows which app
+  each window belongs to and what that app is allowed, and answers or refuses.
+- **The desktop is not root.** What only root may do, such as changing the keyboard's layout for the whole
+  system, goes to `websession` as one line of text. `websession` knows a short list of such lines, and
+  looks at what each one asks before doing it.
+
+Firefox and the COSMIC apps are outside these walls. They are ordinary programs of the person signed in, as
+on Redox.
+
+## Why a microkernel shows here
+
+In Redox the file system, the network and every driver are programs, not parts of the kernel. A program
+opens a file, a connection or a disk by asking the program that keeps it, and the kernel carries the
+message. That is why most of what Helox changed in Redox is in programs, and why a change to the network
+or to a disk's driver can be built and tried by itself.
+
+It is also why the C library, relibc, matters so much: all these programs, and WebKit and Firefox with
+them, stand on it.

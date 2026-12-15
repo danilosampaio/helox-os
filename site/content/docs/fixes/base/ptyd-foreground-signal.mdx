@@ -40,11 +40,12 @@ The desktop's own terminal never met this, because it left that call out.
 <Sequence
   title="Before the change"
   lanes={['Pseudo-terminal daemon', 'Shell', 'Command']}
+  things={{ h: { icon: 'key', label: 'handle: shell’s group' }, g: { icon: 'flag', label: 'named: command’s group' } }}
   steps={[
-    { lane: 1, text: 'makes the terminal its controlling terminal', note: "The daemon is given a handle for the shell's own group." },
-    { lane: 1, text: 'starts the command in a group of its own' },
-    { lane: 1, text: 'names that group with tcsetpgrp', note: 'The daemon notes the group, but the handle comes first.' },
-    { lane: 0, text: 'Ctrl+C: SIGINT through the handle', kind: 'stuck', note: "That is the shell's group." },
+    { lane: 1, text: 'makes the terminal its controlling terminal', note: "The daemon is given a handle for the shell's own group.", move: { h: 0 } },
+    { lane: 1, text: 'starts the command in a group of its own', send: { to: 2, icon: 'play' } },
+    { lane: 1, text: 'names that group with tcsetpgrp', note: 'The daemon notes the group, but the handle comes first.', move: { g: 0 } },
+    { lane: 0, text: 'Ctrl+C: SIGINT through the handle', kind: 'stuck', note: "That is the shell's group.", send: { to: 1, icon: 'zap', label: 'SIGINT' } },
     { lane: 2, text: 'never gets it, and goes on', kind: 'stuck' },
   ]}
 />
@@ -77,11 +78,12 @@ that signal is ignored unless a program asks for it.
 <Sequence
   title="After the change"
   lanes={['Pseudo-terminal daemon', 'Shell', 'Command']}
+  things={{ h: { icon: 'key', label: 'handle: shell’s group' }, g: { icon: 'flag', label: 'named: command’s group' } }}
   steps={[
-    { lane: 1, text: 'makes the terminal its controlling terminal' },
-    { lane: 1, text: 'starts the command in a group of its own' },
-    { lane: 1, text: 'names that group with tcsetpgrp' },
-    { lane: 0, text: 'Ctrl+C: SIGINT to the named group', kind: 'fix' },
+    { lane: 1, text: 'makes the terminal its controlling terminal', move: { h: 0 } },
+    { lane: 1, text: 'starts the command in a group of its own', send: { to: 2, icon: 'play' } },
+    { lane: 1, text: 'names that group with tcsetpgrp', move: { g: 0 } },
+    { lane: 0, text: 'Ctrl+C: SIGINT to the named group', kind: 'fix', send: { to: 2, icon: 'zap', label: 'SIGINT' } },
     { lane: 2, text: 'gets it, and stops' },
   ]}
 />

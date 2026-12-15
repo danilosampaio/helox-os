@@ -38,9 +38,10 @@ That is right for a picture behind the windows, which has nothing to type into. 
 <Sequence
   title="Before the change"
   lanes={['Orbital', 'Desktop window', 'App window']}
+  things={{ k: { icon: 'keyboard', label: 'the keyboard', at: 2 } }}
   steps={[
     { lane: 2, text: 'has the keyboard' },
-    { lane: 0, text: "a click on a field of the desktop's page", note: 'The desktop is kept at the back.' },
+    { lane: 0, text: "a click on a field of the desktop's page", note: 'The desktop is kept at the back.', send: { to: 1, icon: 'pointer', label: 'click' } },
     { lane: 0, text: 'window at the back: the keyboard stays where it was', kind: 'stuck' },
     { lane: 1, text: 'gets the click, and no key', kind: 'stuck' },
     { lane: 2, text: 'gets what is typed next', note: 'The letters go to the app, not to the field.' },
@@ -67,10 +68,11 @@ In `src/scheme.rs` the test on the level is gone: a click on a window at the bac
 <Sequence
   title="After the change"
   lanes={['Orbital', 'Desktop window', 'App window']}
+  things={{ k: { icon: 'keyboard', label: 'the keyboard', at: 2 } }}
   steps={[
     { lane: 2, text: 'has the keyboard' },
-    { lane: 0, text: "a click on a field of the desktop's page" },
-    { lane: 0, text: "the keyboard goes to the desktop's window", kind: 'fix' },
+    { lane: 0, text: "a click on a field of the desktop's page", send: { to: 1, icon: 'pointer', label: 'click' } },
+    { lane: 0, text: "the keyboard goes to the desktop's window", kind: 'fix', move: { k: 1 } },
     { lane: 1, text: 'gets what is typed', note: 'It is still drawn behind the app window.' },
   ]}
 />

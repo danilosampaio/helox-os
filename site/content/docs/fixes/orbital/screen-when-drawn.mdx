@@ -35,13 +35,14 @@ That stayed on the screen until the first window had drawn itself.
 <Sequence
   title="Before the change"
   lanes={['fbbootlogd', 'Orbital', 'First window']}
+  things={{ s: { icon: 'screen', label: 'the screen', at: 0 } }}
   steps={[
     { lane: 0, text: "shows the boot's picture" },
     { lane: 1, text: 'opens the display' },
-    { lane: 1, text: 'takes the screen at once (inputd -A)' },
+    { lane: 1, text: 'takes the screen at once (inputd -A)', move: { s: 1 } },
     { lane: 1, text: 'draws its ground: black', kind: 'wait', note: 'The blink: nothing of the picture is left.' },
     { lane: 2, text: 'opens and draws itself' },
-    { lane: 1, text: 'draws the window' },
+    { lane: 1, text: 'draws the window', send: { to: 1, from: 2, icon: 'window' } },
   ]}
 />
 
@@ -66,12 +67,13 @@ same place, so the boot's picture gives way to the desktop's with no step betwee
 <Sequence
   title="After the change"
   lanes={['fbbootlogd', 'Orbital', 'First window']}
+  things={{ s: { icon: 'screen', label: 'the screen', at: 0 } }}
   steps={[
     { lane: 0, text: "shows the boot's picture" },
     { lane: 1, text: 'opens the display, keeps the screen to take' },
     { lane: 0, text: 'still on the screen', note: 'Orbital draws, but not on the screen yet.' },
     { lane: 2, text: 'opens and draws itself' },
-    { lane: 1, text: 'draws the window, then takes the screen', kind: 'fix' },
+    { lane: 1, text: 'draws the window, then takes the screen', kind: 'fix', move: { s: 1 }, send: { to: 1, from: 2, icon: 'window' } },
   ]}
 />
 

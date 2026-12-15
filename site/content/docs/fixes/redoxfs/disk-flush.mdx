@@ -35,13 +35,14 @@ Its `Disk` trait had no way to ask for a flush
 <Sequence
   title="Before the change"
   lanes={['File system', 'Disk cache', 'Medium']}
+  things={{ b: { icon: 'file', label: 'blocks' }, h: { icon: 'tag', label: 'header' } }}
   steps={[
-    { lane: 0, text: 'writes the new blocks' },
-    { lane: 1, text: 'blocks held in the cache', kind: 'wait', note: 'The disk answers at once: the write is done, as far as it says.' },
-    { lane: 0, text: 'writes the new header, which points to them' },
-    { lane: 1, text: 'header held in the cache', kind: 'wait' },
-    { lane: 2, text: 'the header is written out first', note: 'The disk may empty its cache in any order.' },
-    { lane: 2, text: 'power cut: the blocks never arrive', kind: 'stuck', note: 'The header on the medium points to blocks that hold something else: INCORRECT HASH.' },
+    { lane: 0, text: 'writes the new blocks', move: { b: 0 } },
+    { lane: 1, text: 'blocks held in the cache', kind: 'wait', note: 'The disk answers at once: the write is done, as far as it says.', move: { b: 1 } },
+    { lane: 0, text: 'writes the new header, which points to them', move: { h: 0 } },
+    { lane: 1, text: 'header held in the cache', kind: 'wait', move: { h: 1 } },
+    { lane: 2, text: 'the header is written out first', note: 'The disk may empty its cache in any order.', move: { h: 2 } },
+    { lane: 2, text: 'power cut: the blocks never arrive', kind: 'stuck', note: 'The header on the medium points to blocks that hold something else: INCORRECT HASH.', move: { b: 'gone' } },
   ]}
 />
 
@@ -70,14 +71,15 @@ FLUSH CACHE EXT and the USB storage driver SYNCHRONIZE CACHE (10). A disk that r
 <Sequence
   title="After the change"
   lanes={['File system', 'Disk cache', 'Medium']}
+  things={{ b: { icon: 'file', label: 'blocks' }, h: { icon: 'tag', label: 'header' } }}
   steps={[
-    { lane: 0, text: 'writes the new blocks' },
-    { lane: 1, text: 'blocks held in the cache', kind: 'wait' },
-    { lane: 0, text: 'flush', kind: 'fix' },
-    { lane: 2, text: 'the blocks are written out', note: 'The flush answers only when they are on the medium.' },
-    { lane: 0, text: 'writes the new header' },
-    { lane: 0, text: 'flush', kind: 'fix' },
-    { lane: 2, text: 'the header is written out', note: 'A cut before this leaves the old header, and the old blocks it points to.' },
+    { lane: 0, text: 'writes the new blocks', move: { b: 0 } },
+    { lane: 1, text: 'blocks held in the cache', kind: 'wait', move: { b: 1 } },
+    { lane: 0, text: 'flush', kind: 'fix', send: { to: 1, icon: 'zap', label: 'flush' } },
+    { lane: 2, text: 'the blocks are written out', note: 'The flush answers only when they are on the medium.', move: { b: 2 } },
+    { lane: 0, text: 'writes the new header', move: { h: 1 } },
+    { lane: 0, text: 'flush', kind: 'fix', send: { to: 1, icon: 'zap', label: 'flush' } },
+    { lane: 2, text: 'the header is written out', note: 'A cut before this leaves the old header, and the old blocks it points to.', move: { h: 2 } },
   ]}
 />
 

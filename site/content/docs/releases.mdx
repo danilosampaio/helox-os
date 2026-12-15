@@ -45,16 +45,17 @@ the new revision. The skill `helox-upgrade` (in `.claude/skills/`) carries this 
 <Sequence
   title="A tag, and what follows"
   lanes={['Developer', 'GitHub Actions', 'GitHub Releases']}
+  things={{ i: { icon: 'package', label: 'image and packages' } }}
   steps={[
-    { lane: 0, text: 'pushes a tag v…, or Run workflow' },
+    { lane: 0, text: 'pushes a tag v…, or Run workflow', send: { to: 1, icon: 'tag', label: 'v…' } },
     { lane: 1, text: "fetches Redox's build system at the pinned commit" },
-    { lane: 2, text: 'packages-DAY and firefox-helox-KEY are downloaded', note: 'Firefox takes an hour and 29 GB to compile: it is built once, elsewhere.' },
-    { lane: 1, text: 'builds the live image, pinned, signed with Helox’s key', note: 'Nothing newer is taken from Redox’s server.' },
+    { lane: 2, text: 'packages-DAY and firefox-helox-KEY are downloaded', note: 'Firefox takes an hour and 29 GB to compile: it is built once, elsewhere.', send: { to: 1, icon: 'package' } },
+    { lane: 1, text: 'builds the live image, pinned, signed with Helox’s key', note: 'Nothing newer is taken from Redox’s server.', move: { i: 1 } },
     { lane: 1, text: 'the list it writes must be the committed one', kind: 'fix' },
     { lane: 1, text: 'packs the image, runs ./test.sh' },
-    { lane: 2, text: 'v…: a draft with the image and every package' },
+    { lane: 2, text: 'v…: a draft with the image and every package', move: { i: 2 } },
     { lane: 2, text: 'a pre-release once complete: the testing channel', kind: 'fix', note: 'Only systems switched to testing get it.' },
-    { lane: 0, text: 'tries it on a real installation, then runs Promote' },
+    { lane: 0, text: 'tries it on a real installation, then runs Promote', send: { to: 1, icon: 'play', label: 'Promote' } },
     { lane: 2, text: 'the latest release: the stable channel, and "live" for make-stick.sh' },
   ]}
 />

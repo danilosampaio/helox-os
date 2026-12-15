@@ -46,21 +46,7 @@ the screenshots and recordings you make), which is there to find out what went w
 
 ## 3. Install it
 
-<Sequence
-  title="From the stick to the disk"
-  lanes={['You', 'Install Helox', 'The disk']}
-  steps={[
-    { lane: 0, text: 'open Install Helox, in the dock', note: 'It is there only when the system runs from the stick.' },
-    { lane: 1, text: 'lists the disks, their partitions and the free space' },
-    { lane: 0, text: 'Make smaller, if there is no free space', note: 'Only another system’s btrfs partition, as Fedora has.' },
-    { lane: 2, text: 'the other system’s partition ends earlier', kind: 'fix', note: 'It can be undone until something is installed there.' },
-    { lane: 0, text: 'Install here, and how many GB' },
-    { lane: 2, text: 'a new partition, with the running system copied into it' },
-    { lane: 2, text: 'a boot loader of its own, beside the others' },
-    { lane: 1, text: 'adds “Helox” to the firmware’s boot list, at the end' },
-    { lane: 0, text: 'Restart now, and take the stick out' },
-  ]}
-/>
+<Installing />
 
 **Before you change a partition, have a copy of what matters on the disk.** Helox needs 3 GB at least, as
 free space that belongs to no partition, or a partition that may be erased. The disk needs a GPT partition

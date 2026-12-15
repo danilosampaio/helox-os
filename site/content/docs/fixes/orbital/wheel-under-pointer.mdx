@@ -37,10 +37,11 @@ and keeps one, never seen, for what is copied. With that window open, every turn
 <Sequence
   title="Before the change"
   lanes={['Orbital', "GTK's hidden window", 'Window under the pointer']}
+  things={{ p: { icon: 'pointer', label: 'pointer', at: 2 } }}
   steps={[
     { lane: 2, text: 'the pointer is over it' },
     { lane: 0, text: 'the wheel turns' },
-    { lane: 0, text: 'to the first window in drawing order', note: 'A window kept in front comes first, seen or not.' },
+    { lane: 0, text: 'to the first window in drawing order', note: 'A window kept in front comes first, seen or not.', send: { to: 1, icon: 'mouse', label: 'turn' } },
     { lane: 1, text: 'gets the turn, and has nothing to scroll', kind: 'stuck' },
     { lane: 2, text: 'never told', kind: 'stuck' },
   ]}
@@ -62,10 +63,11 @@ let target = match event_union.to_option() {
 <Sequence
   title="After the change"
   lanes={['Orbital', "GTK's hidden window", 'Window under the pointer']}
+  things={{ p: { icon: 'pointer', label: 'pointer', at: 2 } }}
   steps={[
     { lane: 2, text: 'the pointer is over it' },
     { lane: 0, text: 'the wheel turns' },
-    { lane: 0, text: 'to the window under the pointer', kind: 'fix' },
+    { lane: 0, text: 'to the window under the pointer', kind: 'fix', send: { to: 2, icon: 'mouse', label: 'turn' } },
     { lane: 2, text: 'scrolls' },
   ]}
 />

@@ -55,9 +55,10 @@ things went wrong.
 <Sequence
   title="Before the change: a thread that was there first"
   lanes={['Thread 1', 'Thread 2']}
+  things={{ a: { icon: 'list', label: 'list of 3', at: 0 }, b: { icon: 'list', label: 'list of 3' }, c: { icon: 'list', label: 'list of 4' } }}
   steps={[
-    { lane: 1, text: 'started: its list knows three libraries' },
-    { lane: 0, text: 'dlopen(lib): lib gets number 4', note: 'Thread 1’s list now has four places; thread 2’s still has three.' },
+    { lane: 1, text: 'started: its list knows three libraries', move: { b: 1 } },
+    { lane: 0, text: 'dlopen(lib): lib gets number 4', note: 'Thread 1’s list now has four places; thread 2’s still has three.', move: { a: 'gone', c: 0 } },
     { lane: 1, text: 'reads a thread-local variable of lib' },
     { lane: 1, text: '__tls_get_addr(4): past the end of its list', kind: 'stuck', note: 'The answer is a null pointer, and the thread falls on it.' },
   ]}

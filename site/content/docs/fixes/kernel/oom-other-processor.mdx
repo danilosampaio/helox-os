@@ -44,11 +44,12 @@ that another processor could pick it up between this lock and the next.
 <Sequence
   title="Before the change"
   lanes={['Processor A', 'Processor B']}
+  things={{ p: { icon: 'cpu', label: 'process P' }, m: { icon: 'memory', label: 'its memory' } }}
   steps={[
-    { lane: 1, text: 'runs process P' },
+    { lane: 1, text: 'runs process P', move: { p: 1, m: 1 } },
     { lane: 0, text: 'page fault: no memory left' },
-    { lane: 0, text: 'chooses P to end', note: 'The newest process it may kill.' },
-    { lane: 0, text: 'exit_context(P): takes its memory away' },
+    { lane: 0, text: 'chooses P to end', note: 'The newest process it may kill.', send: { to: 1, icon: 'skull', label: 'P' } },
+    { lane: 0, text: 'exit_context(P): takes its memory away', move: { m: 'gone' } },
     { lane: 0, text: 'assertion failed: !self.running', kind: 'stuck', note: 'A kernel panic. Everything stops.' },
   ]}
 />

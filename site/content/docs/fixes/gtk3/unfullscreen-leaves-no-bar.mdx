@@ -45,12 +45,13 @@ window wore one from the moment it was shown until its page asked for the full s
 <Sequence
   title="Before the change"
   lanes={['webdesk-view (GTK)', 'Orbital']}
+  things={{ b: { icon: 'window', label: 'title bar' } }}
   steps={[
     { lane: 0, text: 'window made without a title bar' },
-    { lane: 0, text: 'shown: GTK says not full screen' },
-    { lane: 1, text: 'not full screen: not borderless', kind: 'stuck', note: 'A bar reading Web desktop at the top of the screen.' },
-    { lane: 0, text: 'asks for the full screen' },
-    { lane: 1, text: 'full screen, borderless: the bar is gone' },
+    { lane: 0, text: 'shown: GTK says not full screen', send: { to: 1, icon: 'mail', label: 'not full screen' } },
+    { lane: 1, text: 'not full screen: not borderless', kind: 'stuck', note: 'A bar reading Web desktop at the top of the screen.', move: { b: 0 } },
+    { lane: 0, text: 'asks for the full screen', send: { to: 1, icon: 'mail', label: 'full screen' } },
+    { lane: 1, text: 'full screen, borderless: the bar is gone', move: { b: 'gone' } },
   ]}
 />
 
@@ -79,7 +80,7 @@ if (impl->orb_window && impl->is_fullscreen) {
     { lane: 0, text: 'shown: GTK says not full screen' },
     { lane: 0, text: 'never full screen: nothing to tell Orbital', kind: 'fix' },
     { lane: 1, text: 'the window stays without a bar' },
-    { lane: 0, text: 'asks for the full screen' },
+    { lane: 0, text: 'asks for the full screen', send: { to: 1, icon: 'mail', label: 'full screen' } },
     { lane: 1, text: 'full screen' },
   ]}
 />

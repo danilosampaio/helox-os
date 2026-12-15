@@ -43,14 +43,15 @@ the next start of the system.
 <Sequence
   title="Before the change"
   lanes={['Program', 'Kernel', 'File system']}
+  things={{ l: { icon: 'lock', label: 'lock on the file' }, m: { icon: 'flag', label: 'notify on close' } }}
   steps={[
-    { lane: 0, text: 'fcntl(F_SETLK): lock' },
-    { lane: 2, text: 'takes the lock; asks to be told of the close' },
-    { lane: 1, text: 'marks the file: notify on close' },
-    { lane: 0, text: 'fstat on the file' },
-    { lane: 2, text: 'answers the fstat; asks nothing' },
-    { lane: 1, text: 'clears the mark', kind: 'stuck', note: 'The answer said false, and the mark took it.' },
-    { lane: 0, text: 'ends without unlocking' },
+    { lane: 0, text: 'fcntl(F_SETLK): lock', send: { to: 2, icon: 'hand', label: 'lock' } },
+    { lane: 2, text: 'takes the lock; asks to be told of the close', move: { l: 2 } },
+    { lane: 1, text: 'marks the file: notify on close', move: { m: 1 } },
+    { lane: 0, text: 'fstat on the file', send: { to: 2, icon: 'eye', label: 'fstat' } },
+    { lane: 2, text: 'answers the fstat; asks nothing', send: { to: 1, icon: 'mail', label: 'notify: no' } },
+    { lane: 1, text: 'clears the mark', kind: 'stuck', note: 'The answer said false, and the mark took it.', move: { m: 'gone' } },
+    { lane: 0, text: 'ends without unlocking', send: { to: 1, icon: 'x', label: 'close' } },
     { lane: 2, text: 'never told: holds the lock for good', kind: 'stuck' },
   ]}
 />

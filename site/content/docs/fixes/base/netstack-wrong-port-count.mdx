@@ -44,18 +44,19 @@ but its close took one off through the listener's address.
 <Sequence
   title="Before the change"
   lanes={['Bridge', 'Network stack', 'Sign-in page']}
+  things={{ a: { icon: 'tag', label: '7879: listener' }, b: { icon: 'tag', label: '7879: connection' } }}
   steps={[
-    { lane: 0, text: 'listens on 7879', note: 'The port is held once.' },
-    { lane: 2, text: 'connects' },
-    { lane: 0, text: 'accepts the connection', note: 'The port is held twice: by the listener and by the connection.' },
+    { lane: 0, text: 'listens on 7879', note: 'The port is held once.', move: { a: 1 } },
+    { lane: 2, text: 'connects', send: { to: 0, icon: 'plug' } },
+    { lane: 0, text: 'accepts the connection', note: 'The port is held twice: by the listener and by the connection.', move: { b: 1 } },
     { lane: 2, text: 'the window is started over: its end is gone', kind: 'stuck' },
-    { lane: 0, text: 'writes to the connection' },
-    { lane: 1, text: 'a reset comes back: the socket forgets its address', note: 'smoltcp clears what it knew of both ends.' },
-    { lane: 0, text: 'closes the connection' },
+    { lane: 0, text: 'writes to the connection', send: { to: 2, icon: 'mail', lost: true } },
+    { lane: 1, text: 'a reset comes back: the socket forgets its address', note: 'smoltcp clears what it knew of both ends.', send: { to: 0, icon: 'x', label: 'reset' } },
+    { lane: 0, text: 'closes the connection', send: { to: 1, icon: 'x', label: 'close' } },
     { lane: 1, text: 'which port? the socket names none: nothing given back', kind: 'stuck', note: 'Still held twice.' },
-    { lane: 0, text: 'ends at the sign-out: the listener closes', note: 'Held once, by nobody.' },
-    { lane: 0, text: 'a new bridge listens on 7879' },
-    { lane: 1, text: 'Address already in use', kind: 'stuck', note: 'Until the next start of the machine.' },
+    { lane: 0, text: 'ends at the sign-out: the listener closes', note: 'Held once, by nobody.', move: { a: 'gone' } },
+    { lane: 0, text: 'a new bridge listens on 7879', send: { to: 1, icon: 'plug', label: '7879?' } },
+    { lane: 1, text: 'Address already in use', kind: 'stuck', note: 'Until the next start of the machine.', send: { to: 0, icon: 'x', label: 'in use' } },
   ]}
 />
 
@@ -80,15 +81,16 @@ its socket and is written over when the handle is used again.
 <Sequence
   title="After the change"
   lanes={['Bridge', 'Network stack', 'Sign-in page']}
+  things={{ a: { icon: 'tag', label: '7879: listener' }, b: { icon: 'tag', label: '7879: connection' } }}
   steps={[
-    { lane: 0, text: 'listens on 7879', note: 'Held once, and noted under the socket.' },
-    { lane: 0, text: 'accepts the connection', note: 'Held twice.' },
+    { lane: 0, text: 'listens on 7879', note: 'Held once, and noted under the socket.', move: { a: 1 } },
+    { lane: 0, text: 'accepts the connection', note: 'Held twice.', move: { b: 1 } },
     { lane: 2, text: 'the window is started over: its end is gone', kind: 'stuck' },
-    { lane: 0, text: 'writes to the connection: a reset comes back' },
-    { lane: 0, text: 'closes the connection' },
-    { lane: 1, text: 'gives back the port noted for that socket', kind: 'fix', note: 'Held once.' },
-    { lane: 0, text: 'ends at the sign-out: the listener closes', note: 'Held by nobody: free.' },
-    { lane: 0, text: 'a new bridge listens on 7879: it can', kind: 'fix' },
+    { lane: 0, text: 'writes to the connection: a reset comes back', send: { to: 2, icon: 'mail', lost: true } },
+    { lane: 0, text: 'closes the connection', send: { to: 1, icon: 'x', label: 'close' } },
+    { lane: 1, text: 'gives back the port noted for that socket', kind: 'fix', note: 'Held once.', move: { b: 'gone' } },
+    { lane: 0, text: 'ends at the sign-out: the listener closes', note: 'Held by nobody: free.', move: { a: 'gone' } },
+    { lane: 0, text: 'a new bridge listens on 7879: it can', kind: 'fix', move: { a: 1 } },
   ]}
 />
 

@@ -32,10 +32,12 @@ device's driver. The enumerating thread waited for it, and no device after that 
 <Sequence
   title="Before the change"
   lanes={['xhcid: another thread', 'xhcid: enumerator', 'New process']}
+  things={{ l: { icon: 'lock', label: 'allocator’s lock', at: 'shelf' }, c: { icon: 'lock', label: 'a copy, taken' } }}
+  shelf="Free"
   steps={[
-    { lane: 0, text: 'allocates: takes the allocator\'s lock' },
-    { lane: 1, text: 'keyboard found: fork', note: 'The copy has the lock taken, and no thread that will let go of it.' },
-    { lane: 0, text: 'lets go of the lock', note: 'In its own process only.' },
+    { lane: 0, text: 'allocates: takes the allocator\'s lock', move: { l: 0 } },
+    { lane: 1, text: 'keyboard found: fork', note: 'The copy has the lock taken, and no thread that will let go of it.', move: { c: 2 }, send: { to: 2, icon: 'play', label: 'fork' } },
+    { lane: 0, text: 'lets go of the lock', note: 'In its own process only.', move: { l: 'shelf' } },
     { lane: 2, text: 'first allocation: waits for the lock', kind: 'stuck' },
     { lane: 1, text: 'waits for the new driver to start', kind: 'stuck', note: 'No keyboard, no mouse, until a restart.' },
   ]}
@@ -57,13 +59,15 @@ fn daemon(daemon: daemon::Daemon, mut pcid_handle: PciFunctionHandle) -> ! {
 <Sequence
   title="After the change"
   lanes={['xhcid: another thread', 'xhcid: enumerator', 'Starter (one thread)', 'New process']}
+  things={{ l: { icon: 'lock', label: 'allocator’s lock', at: 'shelf' } }}
+  shelf="Free"
   steps={[
     { lane: 2, text: 'split off before xhcid has threads', kind: 'fix' },
-    { lane: 0, text: 'allocates: takes the allocator\'s lock' },
-    { lane: 1, text: 'keyboard found: asks the starter, by the pipe' },
-    { lane: 2, text: 'forks: no lock is taken here' },
+    { lane: 0, text: 'allocates: takes the allocator\'s lock', move: { l: 0 } },
+    { lane: 1, text: 'keyboard found: asks the starter, by the pipe', send: { to: 2, icon: 'mail', label: 'start it' } },
+    { lane: 2, text: 'forks: no lock is taken here', send: { to: 3, icon: 'play', label: 'fork' } },
     { lane: 3, text: 'starts as the keyboard\'s driver' },
-    { lane: 1, text: 'gets its process number, goes on' },
+    { lane: 1, text: 'gets its process number, goes on', send: { to: 1, from: 2, icon: 'tag', label: 'its number' } },
   ]}
 />
 

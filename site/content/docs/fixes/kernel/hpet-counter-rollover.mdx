@@ -43,11 +43,12 @@ switched tasks in it stood still until the next leap. That was the frozen screen
 <Sequence
   title="Before the change"
   lanes={['HPET', 'A thread']}
+  things={{ a: { icon: 'alarm', label: 'in five minutes' } }}
   steps={[
     { lane: 0, text: 'comparator passes 2^32: next tick near zero', note: 'The counter is still just below 2^32.' },
-    { lane: 1, text: 'reads the clock', note: 'comparator less one period saturates at 0: elapsed is the whole counter.' },
+    { lane: 1, text: 'reads the clock', note: 'comparator less one period saturates at 0: elapsed is the whole counter.', send: { to: 1, from: 0, icon: 'clock', label: 'the time' } },
     { lane: 1, text: 'clock says five minutes later than it is', kind: 'stuck' },
-    { lane: 1, text: 'sleeps 10 ms: wakes five minutes from now', kind: 'stuck' },
+    { lane: 1, text: 'sleeps 10 ms: wakes five minutes from now', kind: 'stuck', move: { a: 1 } },
     { lane: 0, text: 'counter starts again from zero', note: 'The clock is right again.' },
     { lane: 1, text: 'still asleep', kind: 'stuck', note: 'Until the real time reaches the wake-up it set.' },
   ]}

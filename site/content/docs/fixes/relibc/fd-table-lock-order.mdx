@@ -40,9 +40,11 @@ A thread in each, at the same moment, then held the lock the other wanted.
 <Sequence
   title="Before the change"
   lanes={['Thread 1: open', 'Thread 2: dup2', 'Thread 3: close']}
+  things={{ f: { icon: 'lock', label: 'fd', at: 'shelf' }, i: { icon: 'lock', label: 'inner', at: 'shelf' } }}
+  shelf="Free"
   steps={[
-    { lane: 1, text: 'fdcntl: takes fd' },
-    { lane: 0, text: 'open: takes inner' },
+    { lane: 1, text: 'fdcntl: takes fd', move: { f: 1 } },
+    { lane: 0, text: 'open: takes inner', move: { i: 0 } },
     { lane: 0, text: 'wants fd: spins', kind: 'stuck', note: 'Thread 2 holds it…' },
     { lane: 1, text: 'wants inner: spins', kind: 'stuck', note: '…and thread 1 holds what thread 2 wants. For ever.' },
     { lane: 2, text: 'wants inner: spins', kind: 'stuck', note: 'Every thread that touches a file descriptor after them spins too.' },

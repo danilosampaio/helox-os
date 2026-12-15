@@ -1,15 +1,15 @@
 'use client';
 
 import { Check, Copy } from 'lucide-react';
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 
-/** A shell command on one line, with a button that copies it. */
-export function CopyCommand({ command }: { command: string }) {
+/** A shell command, on as many lines as it is given on, with a button that copies it; `children` is the same, in colours. */
+export function CopyCommand({ command, children }: { command: string; children?: ReactNode }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="flex items-center gap-2 rounded-lg border bg-fd-card px-4 py-3 font-mono text-sm">
+    <div className="flex items-start gap-2 rounded-lg border bg-fd-card px-4 py-3 font-mono text-[13px] leading-6">
       <span className="select-none text-fd-muted-foreground">$</span>
-      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap">{command}</code>
+      <div className="shiki min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] [&_.line]:p-0!">{children ?? <code>{command}</code>}</div>
       <button
         type="button"
         aria-label="Copy the command"

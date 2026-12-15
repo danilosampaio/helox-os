@@ -6,18 +6,19 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
 
 ## The figures
 
-Measured on 2026-12-10, three starts of each, the middle value of the three (they differed by less than a
-second and by a few megabytes):
+Measured on 2026-12-15, three starts of each, the middle value of the three (Helox's starts differed by up to
+a second and a half, and its memory at the desktop by 110 MB; the rest by less than a second and by a few
+megabytes). In brackets, what Helox took on 2026-12-10, before its disk and file system were made faster:
 
 | | Redox as it comes | Helox |
 |---|---|---|
-| From power-on to the sign-in screen | 2.5 s | 13.2 s |
-| From signing in to the desktop | under 1 s | 11.2 s |
-| Memory in use at the sign-in screen | 221 MB | 1084 MB |
-| Memory in use at the desktop, nothing open | 299 MB | 1146 MB |
-| Processor time of a desktop left alone, of one processor | 0.8% | 58.8% |
-| The system on its disk | 382 MB | 1256 MB |
-| The image to download, compressed | 151 MB (hard-drive image) | about 540 MB (live image) |
+| From power-on to the sign-in screen | 2.6 s | 10.6 s (13.2 s) |
+| From signing in to the desktop | under 1 s | 5.1 s (11.2 s) |
+| Memory in use at the sign-in screen | 221 MB | 1281 MB (1084 MB) |
+| Memory in use at the desktop, nothing open | 299 MB | 1452 MB (1146 MB) |
+| Processor time of a desktop left alone, of one processor | 0.8% | 60.1% (58.8%) |
+| The system on its disk | 382 MB | 1284 MB (1256 MB) |
+| The image to download, compressed | 151 MB (hard-drive image) | about 460 MB (live image) |
 
 Helox costs more in every line, and the cause is one: its desktop is a web page, drawn by a web engine
 (WebKit) without a graphics card to help, where Redox's is a small native program.

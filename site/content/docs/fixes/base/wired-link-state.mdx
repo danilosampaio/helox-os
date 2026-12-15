@@ -33,13 +33,14 @@ so the wireless card was not given one either.
 <Sequence
   title="Before the change"
   lanes={['Cable', 'helox-net', 'Network stack', 'Wireless card']}
+  things={{ r: { icon: 'route', label: 'all by eth0', at: 2 } }}
   steps={[
     { lane: 0, text: 'pulled out' },
     { lane: 1, text: 'cannot tell: no driver says so', kind: 'stuck' },
     { lane: 2, text: 'eth0 keeps its address and the default route' },
     { lane: 3, text: 'joins the wireless network' },
-    { lane: 1, text: 'eth0 has an address: wlan0 gets none' },
-    { lane: 2, text: 'sends everything by eth0', kind: 'stuck', note: 'Nothing reaches the network.' },
+    { lane: 1, text: 'eth0 has an address: wlan0 gets none', send: { to: 3, icon: 'mail', label: 'address?', lost: true } },
+    { lane: 2, text: 'sends everything by eth0', kind: 'stuck', note: 'Nothing reaches the network.', send: { to: 0, icon: 'mail', lost: true } },
   ]}
 />
 
@@ -72,13 +73,14 @@ cable asks again.
 <Sequence
   title="After the change"
   lanes={['Cable', 'helox-net', 'Network stack', 'Wireless card']}
+  things={{ r: { icon: 'route', label: 'all by eth0', at: 2 }, w: { icon: 'route', label: 'all by wlan0' } }}
   steps={[
     { lane: 0, text: 'pulled out' },
-    { lane: 1, text: 'reads link: down, twice in a row', kind: 'fix' },
-    { lane: 1, text: 'writes to ifaces/eth0/addr/drop', kind: 'fix' },
-    { lane: 2, text: 'eth0 loses its address and its routes' },
-    { lane: 3, text: 'on the wireless network: asks for an address' },
-    { lane: 2, text: 'sends by wlan0', note: 'And the other way round when the cable comes back.' },
+    { lane: 1, text: 'reads link: down, twice in a row', kind: 'fix', send: { to: 1, from: 0, icon: 'x', label: 'link down' } },
+    { lane: 1, text: 'writes to ifaces/eth0/addr/drop', kind: 'fix', send: { to: 2, icon: 'x', label: 'drop eth0' } },
+    { lane: 2, text: 'eth0 loses its address and its routes', move: { r: 'gone' } },
+    { lane: 3, text: 'on the wireless network: asks for an address', send: { to: 2, icon: 'mail', label: 'address?' } },
+    { lane: 2, text: 'sends by wlan0', note: 'And the other way round when the cable comes back.', move: { w: 2 }, send: { to: 3, icon: 'mail' } },
   ]}
 />
 

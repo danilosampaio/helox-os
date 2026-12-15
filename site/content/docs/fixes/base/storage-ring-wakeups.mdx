@@ -38,14 +38,16 @@ Meanwhile every program that touches a file waits, since every file goes through
 <Sequence
   title="Before the change"
   lanes={['File system', 'Disk driver']}
+  things={{ m: { icon: 'flag', label: 'I wait' }, r: { icon: 'file', label: 'request' } }}
+  shelf="The ring they share"
   steps={[
-    { lane: 1, text: 'ring empty: marks "I wait" in the header', note: 'The mark is written, but may still sit in the processor.' },
-    { lane: 0, text: 'puts a request in the ring', note: 'Its write of the tail may also still sit in its processor.' },
+    { lane: 1, text: 'ring empty: marks "I wait" in the header', note: 'The mark is written, but may still sit in the processor.', move: { m: 1 } },
+    { lane: 0, text: 'puts a request in the ring', note: 'Its write of the tail may also still sit in its processor.', move: { r: 0 } },
     { lane: 1, text: 'looks at the tail again: nothing new', note: 'The read went ahead of the other side\'s write.' },
     { lane: 0, text: 'looks for the mark: not there, no wake-up', note: 'And this read went ahead of the driver\'s mark.' },
-    { lane: 1, text: 'sleeps on its pipe', kind: 'stuck' },
+    { lane: 1, text: 'sleeps on its pipe', kind: 'stuck', move: { m: 'shelf', r: 'shelf' } },
     { lane: 0, text: 'waits for the answer', kind: 'stuck', note: 'Every file of the system waits behind it.' },
-    { lane: 0, text: '15 seconds later: wakes the driver anyway', kind: 'wait' },
+    { lane: 0, text: '15 seconds later: wakes the driver anyway', kind: 'wait', send: { to: 1, icon: 'bell', label: 'wake up' } },
   ]}
 />
 
@@ -70,13 +72,15 @@ wait simply goes on, so a short one costs nothing and bounds what a lost wake-up
 <Sequence
   title="After the change"
   lanes={['File system', 'Disk driver']}
+  things={{ m: { icon: 'flag', label: 'I wait' }, r: { icon: 'file', label: 'request' } }}
+  shelf="The ring they share"
   steps={[
-    { lane: 1, text: 'ring empty: marks "I wait" in the header' },
-    { lane: 0, text: 'puts a request in the ring' },
-    { lane: 1, text: 'barrier, then looks at the tail again', kind: 'fix' },
-    { lane: 0, text: 'barrier, then looks for the mark', kind: 'fix', note: 'At least one of the two looks now sees the other side.' },
-    { lane: 1, text: 'sees the request: does not sleep', note: 'Or the file system sees the mark and wakes it.' },
-    { lane: 1, text: 'answers' },
+    { lane: 1, text: 'ring empty: marks "I wait" in the header', move: { m: 1 } },
+    { lane: 0, text: 'puts a request in the ring', move: { r: 0 } },
+    { lane: 1, text: 'barrier, then looks at the tail again', kind: 'fix', move: { m: 'shelf' } },
+    { lane: 0, text: 'barrier, then looks for the mark', kind: 'fix', note: 'At least one of the two looks now sees the other side.', move: { r: 'shelf' } },
+    { lane: 1, text: 'sees the request: does not sleep', note: 'Or the file system sees the mark and wakes it.', move: { m: 'gone', r: 1 } },
+    { lane: 1, text: 'answers', move: { r: 'gone' }, send: { to: 0, icon: 'mail', label: 'answer' } },
   ]}
 />
 

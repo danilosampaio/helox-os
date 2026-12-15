@@ -35,7 +35,7 @@ There was no way to have part of a window drawn at another level.
   lanes={['Orbital', 'Desktop window', 'App window']}
   steps={[
     { lane: 2, text: 'in use, over the desktop' },
-    { lane: 1, text: 'the power menu is opened: asks to be in front' },
+    { lane: 1, text: 'the power menu is opened: asks to be in front', send: { to: 0, icon: 'mail', label: 'in front' } },
     { lane: 0, text: 'the whole desktop drawn over every window' },
     { lane: 2, text: 'hidden while the menu is open', kind: 'stuck', note: 'The page covers the screen.' },
   ]}
@@ -84,11 +84,11 @@ when the menu closes otherwise, the window that had the keyboard gets it back
   lanes={['Orbital', 'Desktop window', 'App window']}
   steps={[
     { lane: 2, text: 'in use, over the desktop' },
-    { lane: 1, text: 'the power menu is opened: over X Y WIDTH HEIGHT' },
+    { lane: 1, text: 'the power menu is opened: over X Y WIDTH HEIGHT', send: { to: 0, icon: 'mail', label: 'over X Y W H' } },
     { lane: 0, text: 'the desktop drawn over the windows at that place only', kind: 'fix' },
     { lane: 2, text: 'still in sight around the menu' },
-    { lane: 0, text: 'a click at that place goes to the desktop' },
-    { lane: 1, text: 'the menu closes: over', note: 'Orbital draws the window under it again.' },
+    { lane: 0, text: 'a click at that place goes to the desktop', send: { to: 1, icon: 'pointer', label: 'click' } },
+    { lane: 1, text: 'the menu closes: over', note: 'Orbital draws the window under it again.', send: { to: 0, icon: 'mail', label: 'over' } },
   ]}
 />
 

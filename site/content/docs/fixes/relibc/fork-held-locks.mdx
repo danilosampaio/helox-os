@@ -39,10 +39,12 @@ but nothing kept the parent's other threads out of these while the memory was co
 <Sequence
   title="Before the change"
   lanes={['Parent: thread 2', 'Parent: thread 1', 'Child']}
+  things={{ l: { icon: 'lock', label: 'the lock', at: 'shelf' }, c: { icon: 'lock', label: 'a copy, taken' } }}
+  shelf="Free"
   steps={[
-    { lane: 0, text: 'malloc: takes the allocator’s lock' },
-    { lane: 1, text: 'fork: memory copied', note: 'The lock is copied as it is: taken.' },
-    { lane: 0, text: 'malloc done: lets go of the lock', note: 'In the parent only.' },
+    { lane: 0, text: 'malloc: takes the allocator’s lock', move: { l: 0 } },
+    { lane: 1, text: 'fork: memory copied', note: 'The lock is copied as it is: taken.', move: { c: 2 }, send: { to: 2, icon: 'memory' } },
+    { lane: 0, text: 'malloc done: lets go of the lock', note: 'In the parent only.', move: { l: 'shelf' } },
     { lane: 2, text: 'first malloc: waits for the lock', kind: 'stuck', note: 'Thread 2 does not exist here, and nobody will let go.' },
   ]}
 />
@@ -77,12 +79,14 @@ The two locks of the table are taken just before, and given back after, in the s
 <Sequence
   title="After the change"
   lanes={['Parent: thread 2', 'Parent: thread 1', 'Child']}
+  things={{ l: { icon: 'lock', label: 'the lock', at: 'shelf' }, c: { icon: 'lock', label: 'a copy, taken' } }}
+  shelf="Free"
   steps={[
-    { lane: 1, text: 'fork: takes the table’s locks and the allocator’s', kind: 'fix' },
+    { lane: 1, text: 'fork: takes the table’s locks and the allocator’s', kind: 'fix', move: { l: 1 } },
     { lane: 0, text: 'malloc: waits for the lock', kind: 'wait' },
-    { lane: 1, text: 'memory copied, locks given back' },
-    { lane: 0, text: 'malloc: gets the lock' },
-    { lane: 2, text: 'first thing: gives back the three locks', kind: 'fix', note: 'They were taken by fork itself before the copy, so the child may let go of them.' },
+    { lane: 1, text: 'memory copied, locks given back', move: { l: 'shelf', c: 2 }, send: { to: 2, icon: 'memory' } },
+    { lane: 0, text: 'malloc: gets the lock', move: { l: 0 } },
+    { lane: 2, text: 'first thing: gives back the three locks', kind: 'fix', note: 'They were taken by fork itself before the copy, so the child may let go of them.', move: { c: 'gone' } },
     { lane: 2, text: 'first malloc: gets the lock' },
   ]}
 />

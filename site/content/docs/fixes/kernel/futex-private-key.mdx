@@ -38,19 +38,7 @@ writes to a frame of its own. And waking a waiter starts with a write: the threa
 word first, then asks the kernel to wake. So the wake is made under the new frame, and the waiter is
 filed under the old one.
 
-<Sequence
-  title="Before the change"
-  lanes={['Waiting thread', 'Main thread', 'Kernel']}
-  steps={[
-    { lane: 0, text: 'futex wait on the word', note: 'The word sits in frame F.' },
-    { lane: 2, text: 'files the wait under frame F', kind: 'wait' },
-    { lane: 1, text: 'fork(): a child starts', note: 'Parent and child now share frame F, copy-on-write.' },
-    { lane: 1, text: 'writes the word (sem_post)', note: 'The write gives the parent a copy: frame G.' },
-    { lane: 1, text: 'futex wake on the word' },
-    { lane: 2, text: 'looks under frame G: nobody there', kind: 'stuck', note: 'The wait is under F.' },
-    { lane: 0, text: 'asleep for ever', kind: 'stuck' },
-  ]}
-/>
+<FutexFork />
 
 A second place had the same idea. A thread about to sleep checks the word once more; when its frame had
 changed in the meantime, the kernel undid the wait and returned `EAGAIN`, with a `TODO` that says a
@@ -75,19 +63,7 @@ own is writable (`needs_correction`), and that is exactly the test for `Private`
 up the list by frame now looks it up by this key. For private memory a frame that changed before the
 thread went to sleep is no longer a reason to undo the wait, since the wait is not filed under it.
 
-<Sequence
-  title="After the change"
-  lanes={['Waiting thread', 'Main thread', 'Kernel']}
-  steps={[
-    { lane: 0, text: 'futex wait on the word' },
-    { lane: 2, text: 'files the wait under (address space, address)', kind: 'fix' },
-    { lane: 1, text: 'fork(): a child starts' },
-    { lane: 1, text: 'writes the word (sem_post)', note: 'The parent moves to frame G; the address stays.' },
-    { lane: 1, text: 'futex wake on the word' },
-    { lane: 2, text: 'finds the wait under the same name', kind: 'fix' },
-    { lane: 0, text: 'woken' },
-  ]}
-/>
+<FutexFork fixed />
 
 ## The test that stands guard
 

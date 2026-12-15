@@ -37,13 +37,14 @@ ncurses, spun. htop counts a hundred such empty waits and then leaves.
 <Sequence
   title="Before the change"
   lanes={['Program', 'C library', 'Kernel']}
+  things={{ s: { icon: 'zap', label: 'SIGWINCH' } }}
   steps={[
-    { lane: 0, text: 'poll: wait for a key, 1.5 s at most' },
-    { lane: 1, text: 'bare call: waits on the event queue', kind: 'wait' },
-    { lane: 2, text: 'SIGWINCH: ends the call with EINTR', note: 'The kernel only ends the call; the handler is the library’s to run.' },
-    { lane: 1, text: 'returns EINTR, handler not run', kind: 'stuck', note: 'The signal stays waiting.' },
-    { lane: 0, text: 'poll again' },
-    { lane: 2, text: 'a signal is waiting: EINTR at once', kind: 'stuck', note: 'And again, and again: htop leaves after a hundred.' },
+    { lane: 0, text: 'poll: wait for a key, 1.5 s at most', send: { to: 1, icon: 'hand', label: 'wait' } },
+    { lane: 1, text: 'bare call: waits on the event queue', kind: 'wait', send: { to: 2, icon: 'hand', label: 'wait' } },
+    { lane: 2, text: 'SIGWINCH: ends the call with EINTR', note: 'The kernel only ends the call; the handler is the library’s to run.', move: { s: 1 } },
+    { lane: 1, text: 'returns EINTR, handler not run', kind: 'stuck', note: 'The signal stays waiting.', send: { to: 0, icon: 'x', label: 'EINTR' } },
+    { lane: 0, text: 'poll again', send: { to: 1, icon: 'hand', label: 'wait' } },
+    { lane: 2, text: 'a signal is waiting: EINTR at once', kind: 'stuck', note: 'And again, and again: htop leaves after a hundred.', send: { to: 1, icon: 'x', label: 'EINTR' } },
   ]}
 />
 
@@ -67,13 +68,14 @@ redox_rt::sys::posix_wait(callback)
 <Sequence
   title="After the change"
   lanes={['Program', 'C library', 'Kernel']}
+  things={{ s: { icon: 'zap', label: 'SIGWINCH' } }}
   steps={[
-    { lane: 0, text: 'poll: wait for a key, 1.5 s at most' },
-    { lane: 1, text: 'waits on the event queue', kind: 'wait' },
-    { lane: 2, text: 'SIGWINCH: ends the call with EINTR' },
-    { lane: 1, text: 'enters the handler, then returns EINTR', kind: 'fix' },
-    { lane: 0, text: 'handler has run: redraws at the new size' },
-    { lane: 0, text: 'poll again: waits for a key', kind: 'wait' },
+    { lane: 0, text: 'poll: wait for a key, 1.5 s at most', send: { to: 1, icon: 'hand', label: 'wait' } },
+    { lane: 1, text: 'waits on the event queue', kind: 'wait', send: { to: 2, icon: 'hand', label: 'wait' } },
+    { lane: 2, text: 'SIGWINCH: ends the call with EINTR', move: { s: 1 } },
+    { lane: 1, text: 'enters the handler, then returns EINTR', kind: 'fix', move: { s: 0 } },
+    { lane: 0, text: 'handler has run: redraws at the new size', move: { s: 'gone' } },
+    { lane: 0, text: 'poll again: waits for a key', kind: 'wait', send: { to: 1, icon: 'hand', label: 'wait' } },
   ]}
 />
 

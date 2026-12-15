@@ -41,12 +41,14 @@ that is awake, and the driver sees an empty ring.
 <Sequence
   title="Before the change"
   lanes={['File system', 'Disk driver']}
+  things={{ m: { icon: 'flag', label: 'I sleep' }, r: { icon: 'file', label: 'request' } }}
+  shelf="The ring they share"
   steps={[
-    { lane: 1, text: 'ring empty: writes "I sleep"', note: 'The write is not yet seen by the other processor.' },
-    { lane: 0, text: 'puts a request in the ring', note: 'Not yet seen by the other processor either.' },
+    { lane: 1, text: 'ring empty: writes "I sleep"', note: 'The write is not yet seen by the other processor.', move: { m: 1 } },
+    { lane: 0, text: 'puts a request in the ring', note: 'Not yet seen by the other processor either.', move: { r: 0 } },
     { lane: 0, text: 'does the driver sleep? reads "no"', note: 'It reads the old header, so it does not wake the driver.' },
     { lane: 1, text: 'is there a request? reads "no", sleeps', kind: 'stuck', note: 'It read the old ring.' },
-    { lane: 0, text: 'waits for the answer, up to 15 seconds', kind: 'stuck', note: 'Meanwhile every program waiting on a file waits too.' },
+    { lane: 0, text: 'waits for the answer, up to 15 seconds', kind: 'stuck', note: 'Meanwhile every program waiting on a file waits too.', move: { m: 'shelf', r: 'shelf' } },
   ]}
 />
 

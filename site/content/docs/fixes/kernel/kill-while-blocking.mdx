@@ -40,9 +40,10 @@ finishes ending, and whatever waits for that program waits for ever.
 <Sequence
   title="Before the change"
   lanes={['Processor A: a thread of the program', 'Processor B: the program ends']}
+  things={{ k: { icon: 'skull', label: 'to be killed' } }}
   steps={[
     { lane: 0, text: 'about to wait: marks itself blocked' },
-    { lane: 1, text: 'marks the thread to be killed, makes it runnable', note: "Done once. Processor A took its copy of the mark before this." },
+    { lane: 1, text: 'marks the thread to be killed, makes it runnable', note: "Done once. Processor A took its copy of the mark before this.", move: { k: 0 } },
     { lane: 0, text: 'switch: it is runnable, so it goes on', note: "The processor's copy of the mark is still false." },
     { lane: 0, text: 'system call ends: no kill seen', note: 'It goes back to its program as if woken.' },
     { lane: 0, text: 'waits again: blocked, switches away', kind: 'stuck' },
@@ -71,10 +72,11 @@ if self.being_sigkilled {
 <Sequence
   title="After the change"
   lanes={['Processor A: a thread of the program', 'Processor B: the program ends']}
+  things={{ k: { icon: 'skull', label: 'to be killed' } }}
   steps={[
-    { lane: 1, text: 'marks the thread to be killed, makes it runnable' },
-    { lane: 0, text: 'about to wait: block() sees the mark', kind: 'fix', note: "It stays runnable, and the processor's copy is set." },
-    { lane: 0, text: 'system call ends: the thread is ended', kind: 'fix' },
+    { lane: 1, text: 'marks the thread to be killed, makes it runnable', move: { k: 1 } },
+    { lane: 0, text: 'about to wait: block() sees the mark', kind: 'fix', note: "It stays runnable, and the processor's copy is set.", move: { k: 0 } },
+    { lane: 0, text: 'system call ends: the thread is ended', kind: 'fix', move: { k: 'gone' } },
     { lane: 1, text: 'the program has ended' },
   ]}
 />

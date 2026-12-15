@@ -43,12 +43,13 @@ then a program that does not go on.
 <Sequence
   title="Before the change"
   lanes={['Ending thread', 'Joiner', 'Kernel']}
+  things={{ b: { icon: 'memory', label: 'control block', at: 0 } }}
   steps={[
-    { lane: 0, text: 'marks its result ready', note: 'In a word of its own control block.' },
+    { lane: 0, text: 'marks its result ready', note: 'In a word of its own control block.', send: { to: 1, icon: 'flag', label: 'ready' } },
     { lane: 1, text: 'sees the mark: no need to sleep' },
-    { lane: 1, text: 'frees the control block', note: 'Its memory is unmapped.' },
-    { lane: 0, text: 'futex wake on the word' },
-    { lane: 2, text: 'address not mapped: EFAULT', kind: 'stuck' },
+    { lane: 1, text: 'frees the control block', note: 'Its memory is unmapped.', move: { b: 'gone' } },
+    { lane: 0, text: 'futex wake on the word', send: { to: 2, icon: 'bell', label: 'wake' } },
+    { lane: 2, text: 'address not mapped: EFAULT', kind: 'stuck', send: { to: 0, icon: 'x', label: 'EFAULT' } },
     { lane: 0, text: 'aborts, in a handler that needs the block', kind: 'stuck', note: 'Invalid opcode, then a page fault. The program stands still.' },
   ]}
 />

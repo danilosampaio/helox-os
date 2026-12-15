@@ -59,15 +59,16 @@ Four things in that table were wrong:
 <Sequence
   title="Before the change"
   lanes={['Program A', 'File system', 'Program B']}
+  things={{ x: { icon: 'file', label: 'file x' }, p: { icon: 'memory', label: 'pages of x, under N' }, y: { icon: 'file', label: 'file y, number N' } }}
   steps={[
-    { lane: 0, text: 'maps file x' },
-    { lane: 1, text: 'reads the pages of x, keeps them under its number N' },
-    { lane: 0, text: 'unmaps x, closes it, deletes it' },
+    { lane: 0, text: 'maps file x', move: { x: 0 } },
+    { lane: 1, text: 'reads the pages of x, keeps them under its number N', move: { p: 1 } },
+    { lane: 0, text: 'unmaps x, closes it, deletes it', move: { x: 'gone' } },
     { lane: 1, text: 'the pages stay under N', kind: 'wait', note: 'Nothing takes the entry out of the table.' },
-    { lane: 2, text: 'creates file y, writes to it' },
-    { lane: 1, text: 'y gets the number N', note: 'The node of x is free, and is given again at once.' },
+    { lane: 2, text: 'creates file y, writes to it', send: { to: 1, icon: 'file', label: 'y' } },
+    { lane: 1, text: 'y gets the number N', note: 'The node of x is free, and is given again at once.', move: { y: 2 } },
     { lane: 2, text: 'maps y' },
-    { lane: 1, text: 'finds pages under N, hands them out unread', kind: 'stuck', note: 'Program B sees the bytes of the deleted file x.' },
+    { lane: 1, text: 'finds pages under N, hands them out unread', kind: 'stuck', note: 'Program B sees the bytes of the deleted file x.', move: { p: 2 } },
   ]}
 />
 

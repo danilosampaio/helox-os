@@ -28,11 +28,12 @@ There was no way for a program to hear a key while another had the keyboard.
 <Sequence
   title="Before the change"
   lanes={['Orbital', 'Desktop window', 'App window']}
+  things={{ k: { icon: 'keyboard', label: 'the keyboard', at: 2 } }}
   steps={[
     { lane: 2, text: 'has the keyboard' },
-    { lane: 0, text: 'Alt pressed: to the window with the keyboard' },
+    { lane: 0, text: 'Alt pressed: to the window with the keyboard', send: { to: 2, icon: 'keyboard', label: 'Alt' } },
     { lane: 2, text: 'gets Alt' },
-    { lane: 0, text: 'Tab pressed: to the window with the keyboard' },
+    { lane: 0, text: 'Tab pressed: to the window with the keyboard', send: { to: 2, icon: 'keyboard', label: 'Tab' } },
     { lane: 2, text: 'gets Alt+Tab' },
     { lane: 1, text: 'never told', kind: 'stuck', note: 'The desktop cannot show the windows to choose among.' },
   ]}
@@ -73,12 +74,13 @@ reach it.
 <Sequence
   title="After the change"
   lanes={['Orbital', 'Desktop window', 'App window']}
+  things={{ k: { icon: 'keyboard', label: 'the keyboard', at: 2 } }}
   steps={[
     { lane: 2, text: 'has the keyboard' },
-    { lane: 0, text: 'Alt pressed: a key held for a combination' },
+    { lane: 0, text: 'Alt pressed: a key held for a combination', send: { to: 1, icon: 'keyboard', label: 'Alt' } },
     { lane: 1, text: 'gets Alt' },
     { lane: 2, text: 'gets Alt' },
-    { lane: 0, text: "Tab with Alt: one of the desktop's combinations", kind: 'fix' },
+    { lane: 0, text: "Tab with Alt: one of the desktop's combinations", kind: 'fix', send: { to: 1, icon: 'keyboard', label: 'Tab' } },
     { lane: 1, text: 'gets Tab: shows the windows to choose among' },
     { lane: 2, text: 'does not see Tab' },
   ]}

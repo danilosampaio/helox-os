@@ -1,12 +1,16 @@
+import { highlight } from 'fumadocs-core/highlight';
 import { ArrowRight, Bug, Cpu, Download, Globe, HardDrive, Layers, Monitor, Wifi } from 'lucide-react';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { CopyCommand } from '@/components/landing/copy-command';
 import { type Scene, Tour } from '@/components/landing/tour';
+import { SystemMap } from '@/components/scenes/system-map';
 import { gitConfig } from '@/lib/shared';
 
 const repo = `https://github.com/${gitConfig.user}/${gitConfig.repo}`;
-const stick = `curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/${gitConfig.user}/${gitConfig.repo}/main/make-stick.sh | bash`;
+const stick = `curl --proto '=https' --tlsv1.2 -fsSL \\
+https://raw.githubusercontent.com/${gitConfig.user}/${gitConfig.repo}/main/make-stick.sh \\
+| bash`;
 
 const scenes: Scene[] = [
   { id: 'desktop', label: 'Desktop', still: '/shots/desktop.webp', alt: 'The Helox desktop: a strip at the top, a clock and gauges at the right, a dock at the bottom, over a landscape at night', caption: 'The desktop: a strip with the open windows, the machine’s gauges, and a dock over a cloth of light. All of it is a web page.' },
@@ -28,13 +32,19 @@ const features: { icon: ReactNode; title: string; text: string }[] = [
 ];
 
 const costs: [string, string, string][] = [
-  ['From power-on to the sign-in screen', '2.5 s', '13.2 s'],
-  ['From signing in to the desktop', 'under 1 s', '11.2 s'],
-  ['Memory in use at the desktop', '299 MB', '1146 MB'],
-  ['The system on its disk', '382 MB', '1256 MB'],
+  ['From power-on to the sign-in screen', '2.6 s', '10.6 s'],
+  ['From signing in to the desktop', 'under 1 s', '5.1 s'],
+  ['Memory in use at the desktop', '299 MB', '1452 MB'],
+  ['The system on its disk', '382 MB', '1284 MB'],
 ];
 
-export default function HomePage() {
+export default async function HomePage() {
+  const coloured = await highlight(stick, {
+    lang: 'bash',
+    themes: { light: 'light-plus', dark: 'dark-plus' },
+    defaultColor: false,
+    components: { pre: ({ children }) => <>{children}</> },
+  });
   return (
     <main className="flex flex-1 flex-col">
       {/* Hero */}
@@ -85,6 +95,25 @@ export default function HomePage() {
                 <p className="text-sm leading-relaxed text-fd-muted-foreground">{feature.text}</p>
               </div>
             ))}
+          </div>
+        </div>
+      </section>
+
+      {/* How it fits together */}
+      <section className="border-b bg-fd-muted/20">
+        <div className="mx-auto max-w-4xl px-6 py-20">
+          <h2 className="text-center text-3xl font-semibold tracking-tight">How it fits together</h2>
+          <p className="mx-auto mt-3 max-w-2xl text-center text-fd-muted-foreground">
+            From the desktop down to the kernel. Touch a part to see what it is and whom it talks to, or change to Redox
+            as it comes to see what Helox puts in its place.
+          </p>
+          <div className="mt-6">
+            <SystemMap />
+          </div>
+          <div className="flex justify-center">
+            <Link href="/docs/architecture" className="inline-flex items-center gap-2 rounded-md border bg-fd-background px-4 py-2 text-sm font-medium transition-colors hover:bg-fd-accent">
+              The architecture in detail <ArrowRight className="size-4" />
+            </Link>
           </div>
         </div>
       </section>
@@ -172,7 +201,7 @@ export default function HomePage() {
             On Linux, this finds the stick, asks before it erases anything, writes the live image and reads it back to
             check. Then start the PC from the stick.
           </p>
-          <CopyCommand command={stick} />
+          <CopyCommand command={stick}>{coloured}</CopyCommand>
           <p className="text-center text-sm text-fd-muted-foreground">
             Early days: Helox has been tried on one machine so far, a Beelink SER9 (Ryzen AI 9 HX 370). What does not
             work yet is in{' '}

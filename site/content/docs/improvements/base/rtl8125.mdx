@@ -45,11 +45,12 @@ received from the first busy seconds on.
 <Sequence
   title="Before the change"
   lanes={['RTL8125', 'Driver']}
+  things={{ a: { icon: 'flag', label: 'cause' }, b: { icon: 'flag', label: 'new cause' } }}
   steps={[
-    { lane: 0, text: 'packet in: a cause stands, a message is sent' },
-    { lane: 1, text: 'reads the causes' },
-    { lane: 0, text: 'another packet: a new cause, no message', note: 'A cause was already standing, so nothing changed for the chip.' },
-    { lane: 1, text: 'clears the causes it read' },
+    { lane: 0, text: 'packet in: a cause stands, a message is sent', move: { a: 0 }, send: { to: 1, icon: 'bell', label: 'interrupt' } },
+    { lane: 1, text: 'reads the causes', send: { to: 0, icon: 'eye' } },
+    { lane: 0, text: 'another packet: a new cause, no message', note: 'A cause was already standing, so nothing changed for the chip.', move: { b: 0 } },
+    { lane: 1, text: 'clears the causes it read', move: { a: 'gone' } },
     { lane: 0, text: 'the new cause still stands: no message ever again', kind: 'stuck' },
     { lane: 1, text: 'waits for an interrupt', kind: 'stuck', note: 'Nothing received from then on.' },
   ]}
@@ -67,13 +68,14 @@ the last one the kernel passes on.
 <Sequence
   title="After the change"
   lanes={['RTL8125', 'Driver']}
+  things={{ a: { icon: 'flag', label: 'cause' }, b: { icon: 'flag', label: 'new cause' } }}
   steps={[
-    { lane: 0, text: 'packet in: a cause stands, a message is sent' },
-    { lane: 1, text: 'tells the chip to keep quiet', kind: 'fix' },
-    { lane: 1, text: 'reads and clears the causes' },
-    { lane: 0, text: 'another packet: a new cause, kept back' },
-    { lane: 1, text: 'reads the ring, then lets the chip speak', kind: 'fix' },
-    { lane: 0, text: 'the cause stands: a message at once' },
+    { lane: 0, text: 'packet in: a cause stands, a message is sent', move: { a: 0 }, send: { to: 1, icon: 'bell', label: 'interrupt' } },
+    { lane: 1, text: 'tells the chip to keep quiet', kind: 'fix', send: { to: 0, icon: 'hand', label: 'quiet' } },
+    { lane: 1, text: 'reads and clears the causes', move: { a: 'gone' } },
+    { lane: 0, text: 'another packet: a new cause, kept back', move: { b: 0 } },
+    { lane: 1, text: 'reads the ring, then lets the chip speak', kind: 'fix', send: { to: 0, icon: 'play', label: 'speak' } },
+    { lane: 0, text: 'the cause stands: a message at once', send: { to: 1, icon: 'bell', label: 'interrupt' } },
   ]}
 />
 

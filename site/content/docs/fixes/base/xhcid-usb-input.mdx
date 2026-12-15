@@ -34,12 +34,13 @@ requests on one thread, the whole scheme waited with it.
 <Sequence
   title="Before the change"
   lanes={['Scheme thread', 'Controller', 'IRQ reactor']}
+  things={{ t: { icon: 'ticket', label: 'transfer' }, e: { icon: 'bell', label: 'its event' } }}
   steps={[
-    { lane: 0, text: 'puts a transfer on the keyboard\'s ring' },
-    { lane: 1, text: 'key pressed: runs the transfer at once', note: 'An interrupt endpoint needs no doorbell.' },
-    { lane: 1, text: 'reports the event' },
-    { lane: 2, text: 'nobody waits for it yet: "Lost event TRB", dropped', kind: 'stuck' },
-    { lane: 0, text: 'tells the reactor it waits for that transfer' },
+    { lane: 0, text: 'puts a transfer on the keyboard\'s ring', move: { t: 1 } },
+    { lane: 1, text: 'key pressed: runs the transfer at once', note: 'An interrupt endpoint needs no doorbell.', move: { t: 'gone', e: 1 } },
+    { lane: 1, text: 'reports the event', move: { e: 2 } },
+    { lane: 2, text: 'nobody waits for it yet: "Lost event TRB", dropped', kind: 'stuck', move: { e: 'gone' } },
+    { lane: 0, text: 'tells the reactor it waits for that transfer', send: { to: 2, icon: 'hand', label: 'I wait' } },
     { lane: 0, text: 'waits for an event that is gone', kind: 'stuck', note: 'And every other device of the controller waits behind it.' },
   ]}
 />

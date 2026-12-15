@@ -41,10 +41,12 @@ is done. Neither goes on.
 <Sequence
   title="Before the change"
   lanes={['Thread 1', 'Thread 2']}
+  things={{ l: { icon: 'lock', label: 'the one lock', at: 'shelf' } }}
+  shelf="Free"
   steps={[
-    { lane: 0, text: 'call_once(outer): takes the lock', note: 'Only one call_once at a time sets the global variable.' },
-    { lane: 0, text: '__once_proxy: lets go of the lock, runs outer()' },
-    { lane: 1, text: 'call_once(outer): takes the lock', note: 'The lock is free again, so thread 2 gets it.' },
+    { lane: 0, text: 'call_once(outer): takes the lock', note: 'Only one call_once at a time sets the global variable.', move: { l: 0 } },
+    { lane: 0, text: '__once_proxy: lets go of the lock, runs outer()', move: { l: 'shelf' } },
+    { lane: 1, text: 'call_once(outer): takes the lock', note: 'The lock is free again, so thread 2 gets it.', move: { l: 1 } },
     { lane: 1, text: 'pthread_once: outer is under way, wait', kind: 'wait', note: 'It sleeps, and the lock stays taken.' },
     { lane: 0, text: 'inside outer(): call_once(inner) wants the lock', kind: 'stuck', note: 'Thread 1 waits for thread 2…' },
     { lane: 1, text: 'still waiting for outer to finish', kind: 'stuck', note: '…and thread 2 waits for thread 1. For ever.' },
@@ -69,15 +71,17 @@ once.call_once_or_wait(|| init_routine(), || unsafe { let_go_of_call_once() });
 <Sequence
   title="After the change"
   lanes={['Thread 1', 'Thread 2']}
+  things={{ l: { icon: 'lock', label: 'the one lock', at: 'shelf' } }}
+  shelf="Free"
   steps={[
-    { lane: 0, text: 'call_once(outer): takes the lock' },
-    { lane: 0, text: '__once_proxy: lets go of the lock, runs outer()' },
-    { lane: 1, text: 'call_once(outer): takes the lock' },
-    { lane: 1, text: 'about to wait: calls __once_proxy with nothing to do', kind: 'fix', note: 'This lets go of the lock before sleeping.' },
+    { lane: 0, text: 'call_once(outer): takes the lock', move: { l: 0 } },
+    { lane: 0, text: '__once_proxy: lets go of the lock, runs outer()', move: { l: 'shelf' } },
+    { lane: 1, text: 'call_once(outer): takes the lock', move: { l: 1 } },
+    { lane: 1, text: 'about to wait: calls __once_proxy with nothing to do', kind: 'fix', note: 'This lets go of the lock before sleeping.', move: { l: 'shelf' } },
     { lane: 1, text: 'pthread_once: wait for outer', kind: 'wait' },
-    { lane: 0, text: 'inside outer(): call_once(inner) takes the lock', note: 'The lock is free.' },
-    { lane: 0, text: 'outer() returns' },
-    { lane: 1, text: 'woken: outer is done' },
+    { lane: 0, text: 'inside outer(): call_once(inner) takes the lock', note: 'The lock is free.', move: { l: 0 } },
+    { lane: 0, text: 'outer() returns', move: { l: 'shelf' } },
+    { lane: 1, text: 'woken: outer is done', send: { to: 1, from: 0, icon: 'bell' } },
   ]}
 />
 
