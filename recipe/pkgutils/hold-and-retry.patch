@@ -1,5 +1,5 @@
 diff --git a/pkg-cli/src/main.rs b/pkg-cli/src/main.rs
-index d040f9e..e367344 100644
+index d040f9e..9b612c3 100644
 --- a/pkg-cli/src/main.rs
 +++ b/pkg-cli/src/main.rs
 @@ -122,6 +122,28 @@ fn process_packages(input: Vec<String>, library: &mut Library, all: bool) -> Vec
@@ -43,12 +43,17 @@ index d040f9e..e367344 100644
              library.install(packages)?;
              needs_apply = true;
          }
-@@ -281,7 +306,7 @@ fn execute_command(
+@@ -281,7 +306,12 @@ fn execute_command(
          }
          Commands::Update { packages, all } => {
              let empty = packages.is_empty();
 -            let packages = process_packages(packages, library, all || empty);
 +            let packages = without_held(process_packages(packages, library, all || empty));
++            // An empty list tells the library to update everything installed, held packages included:
++            // when only held ones were named, nothing is to be done.
++            if packages.is_empty() {
++                return Ok(());
++            }
              library.update(packages)?;
              needs_apply = true;
          }

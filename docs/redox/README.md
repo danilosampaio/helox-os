@@ -185,7 +185,7 @@ from Redox's server (`/etc/pkg.d/50_redox`). One thing had to change. `pkg updat
 package that differs from the server's of the same name, and the packages built here with our patches
 differ: unchanged, it put Redox's own `base`, `bootloader`, `gtk3` and `kernel` back and undid every fix
 above. So this image's `pkg` skips the names in `/etc/pkg/hold`, for `update` and for `install` alike, and
-says so (`Held back by /etc/pkg/hold: ...`). The file names the patched packages (six since `orbital` joined them), `orbdata`, whose `orbital.toml` the image replaces, and `relibc`, the C
+says so (`Held back by /etc/pkg/hold: ...`); when only held names were given it does nothing (an empty list would have meant every package). The file names the patched packages (six since `orbital` joined them), `orbdata`, whose `orbital.toml` the image replaces, and `relibc`, the C
 library, which stays in step with the kernel. To let one go, take its line out.
 
 Tried in a VM: `nano` installed and ran; `pkg install base` did nothing; `pkg update` replaced 130 packages
