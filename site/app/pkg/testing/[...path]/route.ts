@@ -17,8 +17,11 @@ export async function GET(_request: Request, { params }: { params: Promise<{ pat
     next: { revalidate: 60 },
   });
   if (!answer.ok) return new Response('the releases could not be read', { status: 502 });
-  const releases: { tag_name: string; draft: boolean }[] = await answer.json();
-  const newest = releases.find((release) => !release.draft && release.tag_name.startsWith('v'));
+  const releases: { tag_name: string; draft: boolean; published_at: string }[] = await answer.json();
+  // GitHub's list does not begin with the newest: the latest (promoted) release may come before it.
+  const [newest] = releases
+    .filter((release) => !release.draft && release.tag_name.startsWith('v'))
+    .sort((a, b) => b.published_at.localeCompare(a.published_at));
   if (!newest) return new Response('no release yet', { status: 404 });
   return Response.redirect(`https://github.com/${repo}/releases/download/${newest.tag_name}/${file}`, 307);
 }
