@@ -209,6 +209,15 @@ export COOKBOOK_MAKE_JOBS=8
 # here, are fetched first, by hand, the way the cookbook would have: that revision, its submodules, and
 # our patches on top.
 if [ "${PINNED:-}" = 1 ]; then
+    # Redox's package server stands behind a check for robots that GitHub's machines do not pass. Of it a
+    # pinned build needs only its public key and its list of packages, and that list is the one in
+    # config/prebuilt-packages.lock (name and hash of each package): both are put where the cookbook
+    # keeps them, new, so that it asks the server for neither.
+    mkdir -p build/remotes
+    printf 'pkey = "%s"\n' 578b09da56eb4ae1d1ab356b84ab860ca763ca859bed7557a91954c3bf59677e > build/remotes/pub_key_static.redox-os.org.toml
+    { printf 'build_id = "helox-pinned"\n\n[packages]\n'
+      awk -F'\t' '!/^#/ && NF >= 4 { printf "\"%s\" = \"%s\"\n", $1, $4 }' "$here/config/prebuilt-packages.lock"
+    } > build/remotes/repo_static.redox-os.org_x86_64-unknown-redox.toml
     for rev in "$here"/recipe/*/rev; do
         name="$(basename "$(dirname "$rev")")"
         theirs="$(dirname "$(find "$here/redox/recipes" \( -name source -o -name target \) -prune -o -type f -path "*/$name/recipe.toml" -print | head -n 1)")"
