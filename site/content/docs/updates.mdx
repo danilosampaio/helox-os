@@ -1,0 +1,71 @@
+---
+title: Updating Helox
+description: "An installed Helox updates itself from Helox's own releases, kernel and drivers included, with pkg underneath and Helox's key on every package."
+---
+
+An installed Helox takes its updates from Helox's releases on GitHub, the way a Linux distribution takes
+them from its mirrors. A system started from the USB stick has nothing to update: it is the image as it
+was written.
+
+## Using it
+
+In **Settings**, under **Updates**:
+
+1. **Check for updates** says which release is out and how many packages it changes.
+2. **Update** installs them. What `pkg` says as it goes is shown under the button.
+3. **Restart** runs the new system.
+
+From a terminal:
+
+```bash
+helox-update check          # which release is out, and the packages it changes
+sudo helox-update apply     # installs them; then restart
+```
+
+The kernel, the drivers, the desktop, Firefox and the apps are all updated this way. The boot loader in
+the EFI partition is not: an error there would leave the machine unable to start, and it changes rarely.
+
+## What happens underneath
+
+<Sequence
+  title="An update, from the button to the restart"
+  lanes={['Settings', 'Root (the session)', 'helox-update', "Helox's server"]}
+  steps={[
+    { lane: 0, text: 'Check for updates', note: 'The page asks the bridge, which asks the session script running as root.' },
+    { lane: 1, text: 'helox-update check --json' },
+    { lane: 2, text: 'asks for helox-release.toml and repo.toml' },
+    { lane: 3, text: 'helox-os.vercel.app/pkg leads to the latest release on GitHub', note: 'One redirect: the files of a release are all in one place.' },
+    { lane: 2, text: 'compares repo.toml with what pkg installed', note: '/etc/pkg/packages.toml has the hash of every installed package.' },
+    { lane: 0, text: 'Helox v… is available: N packages change' },
+    { lane: 0, text: 'Update' },
+    { lane: 2, text: 'pkg update --yes the changed packages', kind: 'fix', note: 'pkg checks each package against Helox’s key.' },
+    { lane: 3, text: 'each NAME.pkgar, from the release' },
+    { lane: 2, text: 'writes the new release into /etc/helox-release' },
+    { lane: 0, text: 'Updated. Restart' },
+  ]}
+/>
+
+- **Where packages come from.** `/etc/pkg.d/10_helox` names Helox's server,
+  `https://helox-os.vercel.app/pkg`. It is asked before Redox's own (`50_redox`): `pkg` takes each package
+  from the first server that has it, and the list of packages from the first one. A program only Redox has
+  (`pkg install nano`) still comes from Redox's server.
+- **What a release carries.** Every package its image was made of, as the build made them, the list of
+  them with their hashes (`repo.toml`), Helox's public key, and `helox-release.toml`, which says which
+  release it is. The site sends `/pkg/FILE` to `github.com/…/releases/latest/download/FILE`.
+- **Signatures.** Every package of a release is signed with Helox's key, kept by the release workflow as a
+  secret; its public half is
+  [`config/helox-pkg-key.pub.toml`](https://github.com/danilosampaio/helox-os/blob/main/config/helox-pkg-key.pub.toml).
+  `pkg` keeps a server's key after its first answer and refuses a package signed with another.
+- **The packages Helox patches.** Plain `pkg` holds back the packages Helox changes (`/etc/pkg/hold`): if
+  Helox's server did not answer, `pkg` would go on to Redox's own list, whose packages of those names lack
+  Helox's changes. `helox-update` asks Helox's server first, and lets them through only when it answered.
+- **A release appears whole.** The release workflow makes the release a draft, puts every file on it, and
+  only then makes it the latest: a system that updates at that moment never finds a release without its
+  packages.
+
+The code: [`recipe/webdesk/helox-update`](https://github.com/danilosampaio/helox-os/blob/main/recipe/webdesk/helox-update),
+the `update.*` methods of the bridge
+([`bridge/src/connection.rs`](https://github.com/danilosampaio/helox-os/blob/main/bridge/src/connection.rs)),
+and the Updates section of Settings
+([`shell/src/apps/settings/main.tsx`](https://github.com/danilosampaio/helox-os/blob/main/shell/src/apps/settings/main.tsx)).
+How a release is made is on [How a release is made](/docs/releases).

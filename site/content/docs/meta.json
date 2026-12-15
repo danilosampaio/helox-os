@@ -1,7 +1,1 @@
-{
-  "pages": [
-    "index",
-    "fixes",
-    "improvements"
-  ]
-}
+{ "pages": ["index", "---Using Helox---", "updates", "---Making Helox---", "releases", "fixes", "improvements"] }
