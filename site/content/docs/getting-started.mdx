@@ -52,10 +52,17 @@ the screenshots and recordings you make), which is there to find out what went w
 free space that belongs to no partition, or a partition that may be erased. The disk needs a GPT partition
 table and an EFI partition, which any system installed by UEFI has made.
 
-Making room is done by the installer only on **btrfs**. An ext4 or NTFS partition has to be made smaller from
-the other system (on Windows, Disk Management) or with a tool such as GParted. Making a btrfs partition
-smaller is tested with btrfs's own tools and by Linux in a virtual machine, and has not been done on a real
-machine yet.
+The installer makes room in a partition of Linux, **btrfs** (as Fedora has) or **ext4** (as Ubuntu and Debian
+have). A partition of Windows has to be made smaller in Windows itself, in Disk Management.
+
+- **btrfs**: nothing is moved. Only the end that was never used is given up.
+- **ext4**: the files at the end are moved towards the beginning, which may take minutes. Keep a laptop
+  plugged in. If the power goes meanwhile, the system in that partition does not start until you put it back:
+  start from the stick again, open Install Helox, and press **Put it back as it was** on that partition. Every
+  block written over was copied first, so it comes back with all its files.
+
+Both are tested by Linux in a virtual machine, with the power cut at many places, and have not been done on a
+real machine yet.
 
 The first restart goes into Helox. At every one after it, **the system that was there starts as before**: to
 start Helox, open the firmware's boot menu and choose "Helox".

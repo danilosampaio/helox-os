@@ -19,13 +19,13 @@ const scenes: Scene[] = [
   { id: 'firefox', label: 'Firefox', still: '/shots/firefox.webp', video: '/shots/firefox', alt: 'Firefox opening and scrolling a Wikipedia page', caption: 'Firefox, built for Helox, with sound, in a small Wayland host of its own. YouTube plays.' },
   { id: 'packages', label: 'Packages', still: '/shots/packages.webp', video: '/shots/packages', alt: 'A terminal where pkg installs htop, which then runs', caption: 'pkg installs programs from Redox’s package server: here htop, installed and running.' },
   { id: 'alttab', label: 'Alt+Tab', still: '/shots/alttab.webp', video: '/shots/alttab', alt: 'The open windows as a stack of cyan holograms, going round', caption: 'Alt+Tab: the open windows as a stack of holograms going into depth.' },
-  { id: 'install', label: 'Installing', still: '/shots/install.webp', video: '/shots/install', alt: 'The installer making a Linux partition smaller and offering the space it freed', caption: 'The installer makes room beside Linux by shrinking a btrfs partition, files in place, and puts Helox there.' },
+  { id: 'install', label: 'Installing', still: '/shots/install.webp', video: '/shots/install', alt: 'The installer making a Linux partition smaller and offering the space it freed', caption: 'The installer makes room beside Linux by making its partition smaller, with all its files, and puts Helox there.' },
 ];
 
 const features: { icon: ReactNode; title: string; text: string }[] = [
   { icon: <Monitor />, title: 'A desktop made of web pages', text: 'The strip, the dock, Settings, the System monitor and the installer are web pages in one full-screen WebKit view, with a service bridge that reaches the system for them.' },
   { icon: <Globe />, title: 'Firefox, with sound', text: 'Redox’s port of Firefox, built here with an output for sound and run through a small Wayland host, since Redox’s window system does not speak Wayland. YouTube plays.' },
-  { icon: <HardDrive />, title: 'Installs beside your system', text: 'From the live USB stick onto a partition of its own, next to Linux or Windows, with its own boot entry. The installer can make room by shrinking a btrfs partition.' },
+  { icon: <HardDrive />, title: 'Installs beside your system', text: 'From the live USB stick onto a partition of its own, next to Linux or Windows, with its own boot entry. The installer can make room by making a Linux partition smaller, btrfs or ext4.' },
   { icon: <Wifi />, title: 'Wi-Fi and cable', text: 'A driver of its own for the Intel AX200, with WPA2, and one for the Realtek RTL8125. The network panel lists networks, joins and leaves them.' },
   { icon: <Cpu />, title: 'Made to run on a real PC', text: 'NVMe, USB keyboards, mice and sticks, sound, shutdown and restart, all tried on real hardware, and a record of each session kept on the stick to find what went wrong.' },
   { icon: <Bug />, title: 'Every change to Redox, explained', text: 'Each defect found and mended in Redox has a page: what was seen, where in Redox’s code it came from, the change, and the test that keeps it mended.' },

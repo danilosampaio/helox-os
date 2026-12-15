@@ -7,7 +7,7 @@ import { type Moment, Region, Stage } from './stage';
 const moments: Moment[] = [
   { who: 'You', say: 'open Install Helox, in the dock.', note: 'It is there only when the system runs from the stick.' },
   { who: 'Install Helox', say: 'lists the disks, their partitions and the free space.' },
-  { who: 'You', say: 'press Make smaller, if there is no free space.', note: 'Only another system’s btrfs partition, as Fedora has.' },
+  { who: 'You', say: 'press Make smaller, if there is no free space.', note: 'On a partition of Linux, btrfs or ext4. Windows makes its own smaller.' },
   { who: 'The disk', say: 'the other system’s partition ends earlier, with all its files.', note: 'It can be undone until something is installed there.', good: true },
   { who: 'You', say: 'press Install here, and say how many GB.' },
   { who: 'The disk', say: 'gets a new partition, with the running system copied into it.' },
@@ -57,7 +57,7 @@ export function Installing() {
               <path d="M 206 56 h 244" className="stroke-helox/40" />
               <text x={216} y={51} fontSize={10.5} fontWeight={600} className="fill-helox">Install Helox</text>
               <Row y={82} size="600 MB" name="boot partition" />
-              <Row y={106} size={room ? '447 GB' : '511 GB'} name="linux (btrfs)" button={room ? undefined : 'Make smaller'} hot={at === 2} />
+              <Row y={106} size={room ? '447 GB' : '511 GB'} name="linux" button={room ? undefined : 'Make smaller'} hot={at === 2} />
               {room && !copied && <Row y={142} size="64 GB" name="free space" button="Install here" hot={at === 4} bright />}
               {copied && <Row y={142} size="64 GB" name="Helox" bright />}
               {copied && !out && (
@@ -101,7 +101,7 @@ export function Installing() {
             <motion.circle cx={DISK.x + 39} cy={DISK.y + 41} r={6} className="fill-helox" initial={false} animate={{ opacity: at >= 6 ? 1 : 0, scale: at >= 6 ? 1 : 3 }} style={{ transformOrigin: `${DISK.x + 39}px ${DISK.y + 41}px` }} />
             <motion.rect x={DISK.x + EFI} y={DISK.y} height={DISK.height} rx={8} className="fill-fd-muted stroke-fd-muted-foreground/60" strokeWidth={1.5} initial={false} animate={{ width: other }} transition={{ duration: 1.4, ease: 'easeInOut' }} />
             <text x={DISK.x + EFI + 16} y={DISK.y + 26} fontSize={13} fontWeight={600} className="fill-fd-foreground">The other system</text>
-            <text x={DISK.x + EFI + 16} y={DISK.y + 45} fontSize={12} className="fill-fd-muted-foreground">{room ? '447 GB' : '511 GB'}, its files where they were</text>
+            <text x={DISK.x + EFI + 16} y={DISK.y + 45} fontSize={12} className="fill-fd-muted-foreground">{room ? '447 GB' : '511 GB'}, with all its files</text>
             <motion.rect x={DISK.x + EFI + OTHER - ROOM + 4} y={DISK.y} height={DISK.height} rx={8} className="fill-helox/25 stroke-helox" strokeWidth={2} initial={false} animate={{ width: copied ? ROOM - 4 : 0, opacity: copied ? 1 : 0 }} transition={{ duration: copied ? 2.6 : 0.3 }} />
             <motion.text x={DISK.x + EFI + OTHER - ROOM / 2} y={DISK.y + 36} textAnchor="middle" fontSize={14} fontWeight={600} className="fill-fd-foreground" initial={false} animate={{ opacity: copied ? 1 : 0 }} transition={{ delay: copied ? 1.4 : 0 }}>
               Helox
