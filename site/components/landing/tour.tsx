@@ -14,11 +14,12 @@ export function Tour({ scenes }: { scenes: Scene[] }) {
   const [at, setAt] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [inView, setInView] = useState(false);
+  const [hidden, setHidden] = useState(false);
   const [done, setDone] = useState(0);
   const frame = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const scene = scenes[at];
-  const running = playing && inView;
+  const running = playing && inView && !hidden;
 
   const go = useCallback(
     (to: number) => {
@@ -31,6 +32,14 @@ export function Tour({ scenes }: { scenes: Scene[] }) {
   // Nothing moves by itself for who asked the system for less motion.
   useEffect(() => setPlaying(!window.matchMedia('(prefers-reduced-motion: reduce)').matches), []);
 
+  // Behind another window or tab it waits, and goes on from where it was.
+  useEffect(() => {
+    const look = () => setHidden(document.visibilityState === 'hidden');
+    look();
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, []);
+
   useEffect(() => {
     const seen = new IntersectionObserver(([entry]) => setInView(entry.isIntersecting), { threshold: 0.4 });
     if (frame.current) seen.observe(frame.current);
@@ -39,7 +48,9 @@ export function Tour({ scenes }: { scenes: Scene[] }) {
 
   useEffect(() => {
     if (scene.video) {
-      if (running) video.current?.play().catch(() => setPlaying(false));
+      // Only a browser that does not let videos start by themselves stops it: a start cut short, as when the
+      // browser saves power, is not that.
+      if (running) video.current?.play().catch((error: DOMException) => error.name === 'NotAllowedError' && setPlaying(false));
       else video.current?.pause();
       return;
     }
