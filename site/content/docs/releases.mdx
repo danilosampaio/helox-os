@@ -53,8 +53,9 @@ the new revision. The skill `helox-upgrade` (in `.claude/skills/`) carries this 
     { lane: 1, text: 'the list it writes must be the committed one', kind: 'fix' },
     { lane: 1, text: 'packs the image, runs ./test.sh' },
     { lane: 2, text: 'v…: a draft with the image and every package' },
-    { lane: 2, text: 'made the latest only when complete', kind: 'fix', note: 'Installed systems update from the latest release.' },
-    { lane: 2, text: '"live": the image again, for make-stick.sh' },
+    { lane: 2, text: 'a pre-release once complete: the testing channel', kind: 'fix', note: 'Only systems switched to testing get it.' },
+    { lane: 0, text: 'tries it on a real installation, then runs Promote' },
+    { lane: 2, text: 'the latest release: the stable channel, and "live" for make-stick.sh' },
   ]}
 />
 
@@ -67,4 +68,5 @@ developer's machine before tagging.
 
 ## 4. Installed systems
 
-The release's packages are what an installed Helox updates from: see [Updating Helox](/docs/updates).
+The release's packages are what an installed Helox updates from, on the testing channel as soon as it
+is built and on the stable channel once promoted: see [Updating Helox](/docs/updates).

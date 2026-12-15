@@ -25,6 +25,22 @@ sudo helox-update apply     # installs them; then restart
 The kernel, the drivers, the desktop, Firefox and the apps are all updated this way. The boot loader in
 the EFI partition is not: an error there would leave the machine unable to start, and it changes rarely.
 
+## Trying a release first: channels
+
+A new release is first a **pre-release**: only systems on the **testing** channel get it. Once it has been
+tried on a real installation, the workflow **Promote** (run by hand with the release's tag) makes it the
+latest release, and every system on the **stable** channel, the default, gets it; so does `make-stick.sh`.
+
+```bash
+helox-update channel                 # which one this system is on
+sudo helox-update channel testing    # every new release, as soon as it is built
+sudo helox-update channel stable     # only the releases made everyone's
+```
+
+The stable channel is `/pkg`, which leads to the latest release. The testing channel is `/pkg/testing`,
+which leads to the newest release, pre-releases included
+([`site/app/pkg/testing`](https://github.com/danilosampaio/helox-os/tree/main/site/app/pkg/testing)).
+
 ## What happens underneath
 
 <Sequence
@@ -60,8 +76,8 @@ the EFI partition is not: an error there would leave the machine unable to start
   Helox's server did not answer, `pkg` would go on to Redox's own list, whose packages of those names lack
   Helox's changes. `helox-update` asks Helox's server first, and lets them through only when it answered.
 - **A release appears whole.** The release workflow makes the release a draft, puts every file on it, and
-  only then makes it the latest: a system that updates at that moment never finds a release without its
-  packages.
+  only then makes it a pre-release: a system that updates at that moment never finds a release without
+  its packages.
 
 The code: [`recipe/webdesk/helox-update`](https://github.com/danilosampaio/helox-os/blob/main/recipe/webdesk/helox-update),
 the `update.*` methods of the bridge
