@@ -1,5 +1,5 @@
 # Makes a tested release the one everyone gets: the latest release (where installed systems on the stable
-# channel take their updates, through https://helox-os.vercel.app/pkg) and the image of the release "live"
+# channel take their updates, through https://helox-os.dev/pkg) and the image of the release "live"
 # (where make-stick.sh downloads from). Run from the Actions tab with the release's tag, once it has been
 # tried on a real installation switched to the testing channel (helox-update channel testing).
 name: Promote

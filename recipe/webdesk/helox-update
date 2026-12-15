@@ -15,8 +15,8 @@
 set -uo pipefail
 
 here_release=/etc/helox-release
-stable=https://helox-os.vercel.app/pkg
-testing=https://helox-os.vercel.app/pkg/testing
+stable=https://helox-os.dev/pkg
+testing=https://helox-os.dev/pkg/testing
 packages=/etc/pkg/packages.toml
 work=/tmp/helox-update
 json=0
@@ -58,11 +58,13 @@ live() {
     return 1
 }
 
-# The first line of /etc/pkg.d/10_helox that is not a comment.
+# The first line of /etc/pkg.d/10_helox that is not a comment. The first releases had the server's older name,
+# which still answers: it is the same server.
 server() {
     local line
     while IFS= read -r line; do
         line="${line//[[:space:]]/}"
+        line="${line/helox-os.vercel.app/helox-os.dev}"
         [ -n "$line" ] && [ "${line:0:1}" != "#" ] && { printf '%s\n' "$line"; return; }
     done < /etc/pkg.d/10_helox 2> /dev/null
 }

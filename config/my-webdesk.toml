@@ -72,12 +72,12 @@ commit = "@helox-commit@"
 # leads to the files of Helox's latest release on GitHub (site/next.config.mjs).
 [[files]]
 path = "/etc/pkg.d/10_helox"
-data = "https://helox-os.vercel.app/pkg\n"
+data = "https://helox-os.dev/pkg\n"
 
 # The key Helox's packages are signed with (config/helox-pkg-key.pub.toml): pkg holds that server to it, and
 # does not ask the server for it, so Redox's packages install even when Helox's server does not answer.
 [[files]]
-path = "/etc/pkg/keys/helox-os.vercel.app.toml"
+path = "/etc/pkg/keys/helox-os.dev.toml"
 data = """
 pkey = "08d24557355a37cf6bb6ac0d90d87cd033da7a55142fcd570b32b56753cfd483"
 """

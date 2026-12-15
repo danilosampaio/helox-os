@@ -107,7 +107,7 @@ jobs:
           test "$(stat -c %s helox-live.iso.zst)" -lt 2147483648
           # The packages of this release, for helox-update and pkg on installed systems: the repository the
           # build made (every package of the image, signed with Helox's key), its public key, and what the
-          # release is. They are reached through https://helox-os.vercel.app/pkg, which leads to the latest
+          # release is. They are reached through https://helox-os.dev/pkg, which leads to the latest
           # release's files (site/next.config.mjs).
           mkdir -p "$RUNNER_TEMP/pkg"
           cp redox/repo/x86_64-unknown-redox/* "$RUNNER_TEMP/pkg/"

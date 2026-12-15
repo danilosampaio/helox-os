@@ -332,7 +332,7 @@ the new system. From a terminal: `helox-update check`, then `sudo helox-update a
 from the USB stick has nothing to update; it says so.
 
 What happens underneath: `/etc/pkg.d/10_helox` names Helox's package server,
-`https://helox-os.vercel.app/pkg`, which leads to the files of Helox's latest release on GitHub. Every
+`https://helox-os.dev/pkg`, which leads to the files of Helox's latest release on GitHub. Every
 release carries the packages its image was made of, signed with Helox's key (the release workflow keeps
 it as a secret; its public half is `config/helox-pkg-key.pub.toml`), with their list (`repo.toml`) and a
 note of which release it is (`helox-release.toml`). `helox-update` compares that list with what pkg has
