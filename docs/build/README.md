@@ -112,9 +112,9 @@ short. It takes about ten minutes.
 
 A tag `v...` pushed to GitHub, or "Run workflow" on the Release workflow in the Actions tab, builds the live
 image on GitHub's machine (`.github/workflows/release.yml`), runs `./test.sh` on it, and publishes it twice:
-in a release named for the tag (or for the day and hour, when started by hand), with the list of commits
-since the one before, and in the release `live`, made again each time, whose address never changes and
-which `make-stick.sh` downloads from. The image is `redox-live.iso` packed with zstd (`helox-live.iso.zst`,
+as a pre-release named for the tag (or for the day and hour, when started by hand), with the list of
+commits since the one before; once promoted, the image also goes to the release `live`, whose address never
+changes and which `make-stick.sh` downloads from. The image is `redox-live.iso` packed with zstd (`helox-live.iso.zst`,
 about 450 MB against 3.9 GB unpacked), with its SHA-256 beside it.
 
 Two things the build needs are not made there: Firefox, an hour and 29 GB of compiling, more than that
@@ -134,6 +134,14 @@ Firefox's release is named for the start of the SHA-256 of `recipe/firefox-helox
 build whose recipe has another key stops. The packages' release is found by its list: the one whose
 `.lock` is `config/prebuilt-packages.lock`. The workflow fetches both with `./release-inputs.py fetch`,
 builds pinned, and stops if the list the build writes differs from the committed one.
+
+Each release also carries every package of its image, signed with Helox's key (the secret
+`HELOX_PKG_KEY`, given to `build-image.sh`; without it a build signs with a key of its own), with their list
+`repo.toml`, the public key and `helox-release.toml`: what installed systems update from (see "Updating an
+installed Helox" in `docs/real-hardware/`). The release is a draft until all of them are there, and then a
+pre-release: the testing channel. The workflow Promote (`.github/workflows/promote.yml`, run from the
+Actions tab with the tag) makes it the latest, for the stable channel, and the image of `live`. The site (`site/next.config.mjs`) sends `/pkg/...` to the latest release's files, which
+are all in one place, since pkg asks for them under a folder.
 
 What the workflow leaves out is the suite in a virtual machine (`./test.sh --vm`): run it on the build
 machine before tagging.

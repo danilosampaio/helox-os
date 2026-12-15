@@ -104,14 +104,30 @@ def firefox_release(published):
 
 
 def publish(tag, title, notes, files):
-    head = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-    release = json.load(call("POST", "releases", {"tag_name": tag, "target_commitish": head, "name": title, "body": notes,
-                                                  "prerelease": True, "make_latest": "false"}))
+    """Puts FILES on the pre-release TAG, made if it is not there yet. A file that a broken upload left half
+    there is sent again, and an upload that breaks is tried again, up to three times."""
+    release = next((item for item in releases() if item["tag_name"] == tag), None)
+    if release is None:
+        # A tag that is on GitHub already stays where it is; a new one is made on main as GitHub has it.
+        release = json.load(call("POST", "releases", {"tag_name": tag, "target_commitish": "main", "name": title, "body": notes,
+                                                      "prerelease": True, "make_latest": "false"}))
     for path in files:
         size = path.stat().st_size
-        print(f"uploading {path.name} ({size // (1 << 20)} MiB)")
-        with path.open("rb") as content:
-            call("POST", release["upload_url"].split("{")[0] + f"?name={path.name}", data=content, length=size, kind="application/octet-stream")
+        for attempt in range(3):
+            there = next((asset for asset in json.load(call("GET", f"releases/{release['id']}/assets?per_page=100")) if asset["name"] == path.name), None)
+            if there and there["state"] == "uploaded" and there["size"] == size:
+                break
+            if there:
+                call("DELETE", there["url"])
+            print(f"uploading {path.name} ({size // (1 << 20)} MiB)")
+            try:
+                with path.open("rb") as content:
+                    call("POST", release["upload_url"].split("{")[0] + f"?name={path.name}", data=content, length=size, kind="application/octet-stream")
+                break
+            except (OSError, urllib.error.URLError) as error:
+                print(f"  broke off ({error}); again")
+        else:
+            sys.exit(f"{path.name}: three uploads broke off")
     print(f"published {tag}: {release['html_url']}")
 
 

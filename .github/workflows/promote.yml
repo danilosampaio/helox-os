@@ -1,0 +1,38 @@
+# Makes a tested release the one everyone gets: the latest release (where installed systems on the stable
+# channel take their updates, through https://helox-os.vercel.app/pkg) and the image of the release "live"
+# (where make-stick.sh downloads from). Run from the Actions tab with the release's tag, once it has been
+# tried on a real installation switched to the testing channel (helox-update channel testing).
+name: Promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release to make everyone's (v...)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  promote:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Make it the latest, and the image of "live"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          case "$TAG" in v*) ;; *) echo "not a release of Helox: $TAG"; exit 1 ;; esac
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx repo.toml || { echo "$TAG has no packages"; exit 1; }
+          gh release edit "$TAG" --prerelease=false --latest
+          gh release download "$TAG" --pattern 'helox-live.iso.zst*' --dir image
+          commit="$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)"
+          gh release delete live --yes --cleanup-tag 2> /dev/null || true
+          gh release create live --target "$commit" --title "Helox live image (the newest: $TAG)" --prerelease \
+            --notes "The same image as $TAG, at an address that does not change, for make-stick.sh." \
+            image/helox-live.iso.zst image/helox-live.iso.zst.sha256
