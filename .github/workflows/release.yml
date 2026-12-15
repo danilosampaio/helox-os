@@ -120,7 +120,7 @@ jobs:
         run: |
           # What the build leaves that neither the tests nor the release need: the container's caches, what
           # each recipe compiled on the way, the container's images, and the hard disk image (only the live
-          # image is published). The machine stopped once in the tests with 14 GB left.
+          # image is published).
           sudo rm -rf redox/build/podman
           find redox/recipes -path '*/target/*/build' -prune -exec rm -rf {} +
           podman system prune --all --force > /dev/null || true

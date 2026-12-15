@@ -2,8 +2,9 @@
 //! holding another system's loader, a partition of that other system full of its data, and free space.
 //! What it must do, and what it must leave alone.
 
-use std::collections::BTreeMap;
+use std::collections::{hash_map::DefaultHasher, BTreeMap};
 use std::fs::{self, File, OpenOptions};
+use std::hash::Hasher;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -98,6 +99,23 @@ fn make_source(path: &Path) {
     .unwrap();
 }
 
+/// A digest of a stretch of the disk, to tell whether it changed. Read a piece at a time: the disk is 4 GiB,
+/// mostly holes, and whole copies of it in memory took more than a machine has.
+fn digest(disk: &Path, first: u64, sectors: u64) -> u64 {
+    let mut file = File::open(disk).unwrap();
+    file.seek(SeekFrom::Start(first * SECTOR)).unwrap();
+    let mut left = (sectors * SECTOR) as usize;
+    let mut piece = vec![0u8; 1 << 20];
+    let mut hasher = DefaultHasher::new();
+    while left > 0 {
+        let length = left.min(piece.len());
+        file.read_exact(&mut piece[..length]).unwrap();
+        hasher.write(&piece[..length]);
+        left -= length;
+    }
+    hasher.finish()
+}
+
 fn installer(args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_helox-install")).args(args).output().unwrap()
 }
@@ -109,7 +127,11 @@ fn installs_beside_another_system_and_touches_nothing_else() {
     make_disk(&disk);
     make_source(&source);
     fs::write(&loader, b"MZ helox's loader").unwrap();
-    let before = fs::read(&disk).unwrap();
+    // The other system's partition, what lies between the partitions, and the disk after the new one.
+    let tail = FREE_FROM + FREE_SECTORS;
+    let others = [(OTHER.0, OTHER.1), (EFI.0 + EFI.1, OTHER.0 - EFI.0 - EFI.1), (OTHER.0 + OTHER.1, FREE_FROM - OTHER.0 - OTHER.1), (tail, DISK - 34 - tail)];
+    let seen = || others.map(|(first, sectors)| digest(&disk, first, sectors));
+    let before = seen();
 
     let free = format!("{FREE_FROM}:{FREE_SECTORS}");
     let out = installer(&["install", "--disk", disk.to_str().unwrap(), "--free", &free, "--source", source.to_str().unwrap(), "--loader", loader.to_str().unwrap()]);
@@ -125,13 +147,7 @@ fn installs_beside_another_system_and_touches_nothing_else() {
     assert_eq!(table.partitions().len(), 3);
 
     // The other system's partition, and every byte between the partitions, are as they were.
-    let after = fs::read(&disk).unwrap();
-    let span = |first: u64, sectors: u64| (first * SECTOR) as usize..((first + sectors) * SECTOR) as usize;
-    assert!(after[span(OTHER.0, OTHER.1)] == before[span(OTHER.0, OTHER.1)], "the other system's partition changed");
-    assert!(after[span(EFI.0 + EFI.1, OTHER.0 - EFI.0 - EFI.1)] == before[span(EFI.0 + EFI.1, OTHER.0 - EFI.0 - EFI.1)]);
-    assert!(after[span(OTHER.0 + OTHER.1, FREE_FROM - OTHER.0 - OTHER.1)] == before[span(OTHER.0 + OTHER.1, FREE_FROM - OTHER.0 - OTHER.1)]);
-    let tail = FREE_FROM + FREE_SECTORS;
-    assert!(after[span(tail, DISK - 34 - tail)] == before[span(tail, DISK - 34 - tail)], "the disk after the new partition changed");
+    assert_eq!(seen(), before, "the other system's partition, or the room around the partitions, changed");
 
     // The EFI partition holds the other system's loader as it was, and Helox's beside it.
     let mut file = File::open(&disk).unwrap();
@@ -157,13 +173,13 @@ fn installs_beside_another_system_and_touches_nothing_else() {
     drop(system);
 
     // And its record can be read back from another system, without the disk being written to.
-    let disk_before_record = fs::read(&disk).unwrap();
+    let disk_before_record = digest(&disk, 0, DISK);
     let to = at.0.join("record");
     let out = installer(&["record", "--disk", disk.to_str().unwrap(), "--to", to.to_str().unwrap()]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
     assert!(fs::read(to.join("helox.log")).unwrap().starts_with(b"a line of the log\n"));
     assert_eq!(fs::read(to.join("media.tar")).unwrap().len(), 2048);
-    assert!(fs::read(&disk).unwrap() == disk_before_record, "reading the record wrote to the disk");
+    assert_eq!(digest(&disk, 0, DISK), disk_before_record, "reading the record wrote to the disk");
 }
 
 /// A boot entry as another system's tools write them: here for the file named, in the partition named.
@@ -242,7 +258,7 @@ fn refuses_what_would_harm_the_other_system() {
     make_disk(&disk);
     make_source(&source);
     fs::write(&loader, b"MZ helox's loader").unwrap();
-    let before = fs::read(&disk).unwrap();
+    let before = digest(&disk, 0, DISK);
     let (d, s, l) = (disk.to_str().unwrap(), source.to_str().unwrap(), loader.to_str().unwrap());
     let cases: [(&[&str], &str); 6] = [
         (&["--free", &format!("{}:{}", OTHER.0, FREE_SECTORS)], "over another partition"),
@@ -266,5 +282,5 @@ fn refuses_what_would_harm_the_other_system() {
     fs::write(&loader, b"MZ helox's loader").unwrap();
     let out = installer(&["install", "--disk", d, "--free", &free, "--source", s, "--loader", l, "--dry-run"]);
     assert!(out.status.success());
-    assert!(fs::read(&disk).unwrap() == before, "a refusal or a dry run wrote to the disk");
+    assert_eq!(digest(&disk, 0, DISK), before, "a refusal or a dry run wrote to the disk");
 }
