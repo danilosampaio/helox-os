@@ -242,7 +242,10 @@ def save(name: str, new: str) -> int:
     return 0
 
 
-def upstream(name: str, revision: str | None) -> int:
+def compare_upstream(name: str, revision: str | None) -> dict:
+    """Our patches of NAME tried on Redox's newest revision (or REVISION), without changing anything of
+    ours: what changed, and for each patch "applies", "in-redox", "does-not-apply", "not-tried" (after one
+    on the same files that does not apply) or "submodule"."""
     source = Source(name)
     if not source.present():
         sys.exit(f"{name}: source not fetched")
@@ -254,24 +257,15 @@ def upstream(name: str, revision: str | None) -> int:
         sys.exit(f"could not fetch {wanted}: {fetched.stderr.decode().strip()}")
     new = git(source.root, "rev-parse", "FETCH_HEAD").stdout.decode().strip()
     ours = (HERE / "recipe" / name / "rev").read_text().strip()
-    print(f"{name}: ours {ours[:10]}, Redox's {wanted} now {new[:10]}")
+    found = {"name": name, "wanted": wanted, "ours": ours, "new": new, "commits": 0, "moved": [], "inside": [], "patches": []}
     if new == ours:
-        print("  the same: nothing to do")
-        return 0
-    log = git(source.root, "log", "--oneline", f"{ours}..{new}", check=False).stdout.decode().splitlines()
-    if log:
-        print(f"  {len(log)} commits since ours (of the last 50 fetched)")
+        return found
+    found["commits"] = len(git(source.root, "log", "--oneline", f"{ours}..{new}", check=False).stdout.decode().splitlines())
     patches = patches_of(name)
     all_files = sorted({path for patch in patches for path in touched(patch)})
     inside = [path for path in all_files if source.repo_of(path)[0] != source.root]
-    if inside:
-        print(f"  in submodules, not tried here: {', '.join(inside)}")
-    moved = [path for path in all_files if path not in inside and source.at(path, ours) != source.at(path, new)]
-    if moved:
-        print("  files of ours that Redox changed since:")
-        for path in moved:
-            print(f"    {path}")
-    bad = 0
+    found["inside"] = inside
+    found["moved"] = [path for path in all_files if path not in inside and source.at(path, ours) != source.at(path, new)]
     place = Path(tempfile.mkdtemp(prefix=f"patches-{name}-new-"))
     for path in all_files:
         content = source.at(path, new)
@@ -281,24 +275,55 @@ def upstream(name: str, revision: str | None) -> int:
     stuck: set[str] = set()
     for patch in patches:
         if any(path in inside for path in touched(patch)):
-            print(f"  {patch.name}: touches a submodule, not tried")
+            found["patches"].append((patch.name, "submodule", ""))
             continue
         if stuck & set(touched(patch)):
             # Its files are not as it expects: an earlier patch of ours on them did not apply.
-            bad += 1
-            print(f"  {patch.name}: not tried, after one on the same files that does not apply ({', '.join(sorted(stuck & set(touched(patch))))})")
+            found["patches"].append((patch.name, "not-tried", ", ".join(sorted(stuck & set(touched(patch))))))
             stuck |= set(touched(patch))
             continue
         applied = subprocess.run(["git", "apply", "--whitespace=nowarn", str(patch)], cwd=place, capture_output=True)
         if applied.returncode == 0:
-            print(f"  {patch.name}: applies")
+            found["patches"].append((patch.name, "applies", ""))
         elif subprocess.run(["git", "apply", "-R", "--check", str(patch)], cwd=place, capture_output=True).returncode == 0:
-            print(f"  {patch.name}: already in Redox's (the same change, or one that reads the same)")
+            found["patches"].append((patch.name, "in-redox", ""))
+        else:
+            stuck |= set(touched(patch))
+            found["patches"].append((patch.name, "does-not-apply", "\n".join(applied.stderr.decode().strip().splitlines()[:4])))
+    return found
+
+
+def upstream(name: str, revision: str | None) -> int:
+    found = compare_upstream(name, revision)
+    new, ours = found["new"], found["ours"]
+    print(f"{name}: ours {ours[:10]}, Redox's {found['wanted']} now {new[:10]}")
+    if new == ours:
+        print("  the same: nothing to do")
+        return 0
+    if found["commits"]:
+        print(f"  {found['commits']} commits since ours (of the last 50 fetched)")
+    if found["inside"]:
+        print(f"  in submodules, not tried here: {', '.join(found['inside'])}")
+    if found["moved"]:
+        print("  files of ours that Redox changed since:")
+        for path in found["moved"]:
+            print(f"    {path}")
+    bad = 0
+    for patch, verdict, detail in found["patches"]:
+        if verdict == "submodule":
+            print(f"  {patch}: touches a submodule, not tried")
+        elif verdict == "not-tried":
+            bad += 1
+            print(f"  {patch}: not tried, after one on the same files that does not apply ({detail})")
+        elif verdict == "applies":
+            print(f"  {patch}: applies")
+        elif verdict == "in-redox":
+            print(f"  {patch}: already in Redox's (the same change, or one that reads the same)")
         else:
             bad += 1
-            stuck |= set(touched(patch))
-            print(f"  {patch.name}: does not apply\n    " + "\n    ".join(applied.stderr.decode().strip().splitlines()[:4]))
-    print(f"  {len(patches) - bad} of {len(patches)} apply, or are in it already, on {new[:10]}")
+            print(f"  {patch}: does not apply\n    " + "\n    ".join(detail.splitlines()))
+    total = len(found["patches"])
+    print(f"  {total - bad} of {total} apply, or are in it already, on {new[:10]}")
     return 1 if bad else 0
 
 

@@ -150,7 +150,7 @@ How it was measured and what is behind each line: [docs/benchmark](docs/benchmar
 | [docs/known-problems](docs/known-problems/README.md) | What does not work, or not well |
 | [docs/history](docs/history/README.md) | The first trial of WebKit on Redox, with its measurements |
 
-For work on Helox with Claude Code there are skills in `.claude/skills/`: changing one of Redox's packages, building the image and trying it in the VM, reading YouTube's verdict on a browser, rebuilding Firefox.
+For work on Helox with Claude Code there are skills in `.claude/skills/`: changing one of Redox's packages, building the image and trying it in the VM, reading YouTube's verdict on a browser, rebuilding Firefox, and moving to a newer Redox.
 
 ## Licence
 

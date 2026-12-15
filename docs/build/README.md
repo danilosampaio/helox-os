@@ -22,6 +22,7 @@ Inside the code the desktop is still called by its working name, "webdesk" (`web
 | `test.sh` | Runs every test that needs no virtual machine, one line a part, and with `--vm IMAGE` the suite in a virtual machine as well (see "Tests") |
 | `make-stick.sh` | Writes the live image to a USB stick: finds the stick, asks before it writes, reads it back to compare (see "Put Helox on a USB stick" in `docs/real-hardware/`) |
 | `release-inputs.py`, `.github/workflows/release.yml` | Releases on GitHub: the workflow that builds and publishes the live image, and the script that keeps on GitHub the two things it cannot make (see "Releases") |
+| `upgrade.py` | What moving Helox to Redox's newest would take: newer prebuilt packages, the revision each patched package would move to and what becomes of each of our patches there, written as the plan of the next release (`releases/next.toml`; see "Releases") |
 | `read-stick-logs.py` | Reads back, on Linux, what a session started from the stick recorded on it |
 | `theme/` | Helox's colours for the COSMIC apps and the pictures of Orbital's title-bar buttons |
 | `firmware/` | Intel's firmware for the one wireless card Helox drives, with its licence |
@@ -136,3 +137,14 @@ builds pinned, and stops if the list the build writes differs from the committed
 
 What the workflow leaves out is the suite in a virtual machine (`./test.sh --vm`): run it on the build
 machine before tagging.
+
+### A release from a newer Redox
+
+Updating Helox is not only taking Redox's newer packages: the packages Helox patches move with them, and a
+patch may no longer fit. `./upgrade.py check` reads Redox's package server and says what a release made
+from Redox's newest would change: which prebuilt packages have a newer build, and for each package we
+patch, the revision Redox's own newest build of it came from and, for each of our patches, whether it
+applies there, is in Redox already, or needs remaking. `./upgrade.py plan` writes the same as
+`releases/next.toml`, with a verdict: the packages whose patches need work before a build. The move itself
+(new revisions, patches made again, a build that takes the newest packages, the tests, a new copy of the
+packages on GitHub, a tag) is in the skill `helox-upgrade`.
