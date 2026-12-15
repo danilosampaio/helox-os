@@ -86,9 +86,6 @@ jobs:
           path: build.log
           if-no-files-found: ignore
 
-      - name: Tests
-        run: ./test.sh
-
       - name: Pack
         run: |
           zstd -q -19 -T0 redox/build/x86_64/my-webdesk/redox-live.iso -o helox-live.iso.zst
@@ -96,6 +93,20 @@ jobs:
           ls -l helox-live.iso.zst
           # GitHub takes files of up to 2 GiB.
           test "$(stat -c %s helox-live.iso.zst)" -lt 2147483648
+
+      - name: Room for the tests
+        run: |
+          # What the build leaves that neither the tests nor the release need: the container's caches, what
+          # each recipe compiled on the way, the container's images, and the hard disk image (only the live
+          # image is published). The machine stopped once in the tests with 14 GB left.
+          sudo rm -rf redox/build/podman
+          find redox/recipes -path '*/target/*/build' -prune -exec rm -rf {} +
+          podman system prune --all --force > /dev/null || true
+          rm -f redox/build/x86_64/my-webdesk/harddrive.img
+          df -h /
+
+      - name: Tests
+        run: ./test.sh
 
       - name: Publish
         env:
