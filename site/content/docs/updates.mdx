@@ -71,7 +71,8 @@ which leads to the newest release, pre-releases included
 - **Signatures.** Every package of a release is signed with Helox's key, kept by the release workflow as a
   secret; its public half is
   [`config/helox-pkg-key.pub.toml`](https://github.com/danilosampaio/helox-os/blob/main/config/helox-pkg-key.pub.toml).
-  `pkg` keeps a server's key after its first answer and refuses a package signed with another.
+  That half comes with the system (`/etc/pkg/keys/helox-os.vercel.app.toml`), and `pkg` refuses a package of
+  Helox's server signed with another.
 - **The packages Helox patches.** Plain `pkg` holds back the packages Helox changes (`/etc/pkg/hold`): if
   Helox's server did not answer, `pkg` would go on to Redox's own list, whose packages of those names lack
   Helox's changes. `helox-update` asks Helox's server first, and lets them through only when it answered.

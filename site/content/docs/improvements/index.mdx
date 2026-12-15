@@ -3,7 +3,7 @@ title: Improvements to Redox
 description: What Helox adds to Redox's own code, for its desktop and for real hardware, with how Redox did it before and how it was checked.
 ---
 
-These 29 pages are the changes to Redox's own code that add something Redox did not have, for Helox's
+These 30 pages are the changes to Redox's own code that add something Redox did not have, for Helox's
 desktop and for running on a real PC: drivers, the boot picture, what the desktop asks of Orbital, and
 what the file system does to be fast. The defects Helox mends are under [Fixes to Redox](/docs/fixes).
 
@@ -38,3 +38,4 @@ what the file system does to be fast. The defects Helox mends are under [Fixes t
 | Boot loader | [Copy only the blocks in use](/docs/improvements/bootloader/used-blocks-only) | The live copy skips free room: 67 s instead of 146 s on the real PC |
 | Boot loader | [Helox in the boot list](/docs/improvements/bootloader/boot-entry) | At each start the boot loader adds a "Helox" boot entry for an installed Helox that has none |
 | pkg | [Packages held back from pkg](/docs/improvements/pkgutils/hold-and-retry) | `pkg` leaves alone the packages in `/etc/pkg/hold`, and asks again when a name does not resolve |
+| pkg | [A package server's key, known beforehand](/docs/improvements/pkgutils/pinned-server-keys) | a server's key can come with the system, so a server that does not answer no longer stops installations from the others |

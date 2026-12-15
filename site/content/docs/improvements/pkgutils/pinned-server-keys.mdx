@@ -1,0 +1,56 @@
+---
+title: A package server's key, known beforehand
+description: pkg fetched the key of every server before it installed anything, so one server that did not answer stopped every installation. A key that comes with the system is now used as it is, and not asked for.
+---
+
+<Facts
+  part={<>pkgutils, the package manager <code>pkg</code> (<a href="https://gitlab.redox-os.org/redox-os/pkgutils/-/blob/1d2e4b6985f7b42bdb2e7de389fe31698fbedfb0/pkg-lib/src/repo_manager.rs#L313"><code>pkg-lib/src/repo_manager.rs</code></a>)</>}
+  patch="pkgutils/pinned-server-keys.patch"
+  test="No automatic test"
+/>
+
+## What was seen
+
+`sudo pkg install htop` found htop on Redox's server, asked whether to go on, and then failed
+(2026-12-15):
+
+```text
+error: Download error: HTTP error status: 404
+```
+
+The 404 was not about htop. It came from the other server in the list, Helox's own, which had no release
+to give yet.
+
+## What Redox does
+
+Before the first installation `pkg` fetches the public key of every server it knows
+([`sync_keys_internal`](https://gitlab.redox-os.org/redox-os/pkgutils/-/blob/1d2e4b6985f7b42bdb2e7de389fe31698fbedfb0/pkg-lib/src/repo_manager.rs#L313)), and
+gives up at the first one that does not answer. Redox has one server, where this makes no difference.
+Helox has two, and a package of one waited on the other.
+
+The key is also taken on trust: whatever the server answers the first time is what its packages are
+checked against from then on.
+
+## The change
+
+When `pkg` reads its servers ([`update_remotes`](https://gitlab.redox-os.org/redox-os/pkgutils/-/blob/1d2e4b6985f7b42bdb2e7de389fe31698fbedfb0/pkg-lib/src/repo_manager.rs#L136)),
+a server whose key is in `/etc/pkg/keys/HOST.toml` gets that key, and is not asked for it:
+
+```rust title="pkg-lib/src/repo_manager.rs (after the change)"
+for (host, remote) in &mut self.remote_map {
+    let pinned = install_path.config_files.join(format!("keys/{host}.toml"));
+    if pinned.is_file() {
+        remote.pubkey = Some(RepoPublicKeyFile::open(&pinned)?.pkey);
+    }
+}
+```
+
+Helox's image comes with its own key there
+([`config/my-webdesk.toml`](https://github.com/danilosampaio/helox-os/blob/main/config/my-webdesk.toml)).
+A package that claims to be Helox's and was signed with another key is refused from the first
+installation on, and Redox's packages install whether or not Helox's server answers.
+
+## The test that stands guard
+
+There is no automatic test. In the virtual machine, with Helox's server answering 404, htop installed and
+ran.

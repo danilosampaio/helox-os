@@ -1,0 +1,19 @@
+diff --git a/pkg-lib/src/repo_manager.rs b/pkg-lib/src/repo_manager.rs
+index 96afab6..79781f7 100644
+--- a/pkg-lib/src/repo_manager.rs
++++ b/pkg-lib/src/repo_manager.rs
+@@ -159,6 +159,14 @@ impl RepoManager {
+                 }
+             }
+         }
++        // A server whose key came with the system (etc/pkg/keys/HOST.toml) is held to that key, which is not
++        // asked of the server: installing from another server needs no answer from this one.
++        for (host, remote) in &mut self.remote_map {
++            let pinned = install_path.config_files.join(format!("keys/{host}.toml"));
++            if pinned.is_file() {
++                remote.pubkey = Some(RepoPublicKeyFile::open(&pinned)?.pkey);
++            }
++        }
+         // optional local path
+         let _ = self.add_local("local", "", target, &install_path.config_files);
+         Ok(())

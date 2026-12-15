@@ -1,6 +1,7 @@
 {
   "title": "pkg",
   "pages": [
-    "hold-and-retry"
+    "hold-and-retry",
+    "pinned-server-keys"
   ]
 }
