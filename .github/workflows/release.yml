@@ -45,6 +45,9 @@ jobs:
           # into the image (/etc/helox-release) and names the release.
           if [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"; else tag="v$(date -u +%Y.%m.%d-%H%M)"; fi
           echo "HELOX_VERSION=$tag" >> "$GITHUB_ENV"
+          # Tagged now, while the commit is the newest of main: an hour later main may have moved on, and this
+          # workflow may not tag a commit whose workflow files are no longer main's (HTTP 403).
+          [ "$GITHUB_REF_TYPE" = tag ] || git push origin "$GITHUB_SHA:refs/tags/$tag"
 
       - uses: actions/setup-node@v4
         with:
@@ -150,7 +153,11 @@ jobs:
           # A draft until every file is there, then a pre-release: the testing channel, which installed systems
           # switched to it update from (helox-update channel testing). Everyone else gets it only once it is
           # promoted (.github/workflows/promote.yml), after a test on a real installation.
-          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Helox $tag" --notes-file notes.md \
+          gh release create "$tag" --draft --verify-tag --title "Helox $tag" --notes-file notes.md \
             helox-live.iso.zst helox-live.iso.zst.sha256
           gh release upload "$tag" "$RUNNER_TEMP"/pkg/*
           gh release edit "$tag" --draft=false --prerelease
+
+      - name: No release, no tag
+        if: (failure() || cancelled()) && github.ref_type != 'tag'
+        run: git push --delete origin "$HELOX_VERSION"

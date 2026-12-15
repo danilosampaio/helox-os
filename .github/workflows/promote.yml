@@ -31,8 +31,9 @@ jobs:
           gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx repo.toml || { echo "$TAG has no packages"; exit 1; }
           gh release edit "$TAG" --prerelease=false --latest
           gh release download "$TAG" --pattern 'helox-live.iso.zst*' --dir image
-          commit="$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)"
+          # On the newest commit of main, whatever the release was made of: this workflow may not tag one whose
+          # workflow files are no longer main's (HTTP 403). The release's own tag says what is in the image.
           gh release delete live --yes --cleanup-tag 2> /dev/null || true
-          gh release create live --target "$commit" --title "Helox live image (the newest: $TAG)" --prerelease \
+          gh release create live --title "Helox live image (the newest: $TAG)" --prerelease \
             --notes "The same image as $TAG, at an address that does not change, for make-stick.sh." \
             image/helox-live.iso.zst image/helox-live.iso.zst.sha256
