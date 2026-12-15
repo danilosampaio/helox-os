@@ -4,10 +4,11 @@ import { test } from "node:test";
 
 import { EMOJI } from "../src/emoji";
 import { FLUENT } from "../src/fluent";
+import { FLUENT_LINUX } from "../src/fluentlinux";
 import { iconFile } from "../src/icons";
 import { plain, searchIcons } from "../src/iconsearch";
 
-const ALL = [...FLUENT, ...EMOJI.map((name) => `emoji/${name}`)];
+const ALL = [...FLUENT_LINUX.map((name) => `fluent-linux/${name}`), ...FLUENT, ...EMOJI.map((name) => `emoji/${name}`)];
 // static/icons/words.js sets a global; read here as the page would.
 const words: Record<string, string> = (() => {
   const box: { __heloxIconWords?: Record<string, string> } = {};
@@ -60,4 +61,11 @@ test("every icon has its file, and the words file names only icons that exist", 
   for (const icon of ALL) readFileSync(new URL(iconFile(icon), here));
   const known = new Set(ALL);
   assert.deepEqual(Object.keys(words).filter((icon) => !known.has(icon)), []);
+});
+
+test("an app's icon of the dock's set is found by the names that program is known by, in either language", () => {
+  const found = (asked: string) => searchIcons(ALL, asked, words);
+  assert.ok(found("nautilus").includes("fluent-linux/file-manager"));
+  assert.ok(found("navegador").includes("fluent-linux/web-browser"));
+  assert.ok(found("gimp").includes("fluent-linux/gimp"));
 });

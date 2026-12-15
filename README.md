@@ -85,7 +85,7 @@ end: [docs/architecture](docs/architecture/README.md).
 ### What Helox adds to Redox
 
 - **A desktop made of web pages**, animated (a dock whose icons float over a cloth of light, gauges, a
-  ring of windows for Alt+Tab), with the sign-in screen, Settings, a System monitor and an installer.
+  stack of holograms for Alt+Tab), with the sign-in screen, Settings, a System monitor and an installer.
 - **A start on real hardware from a USB stick**, with a script that makes the stick, a boot animation, and
   a record of each session written to the stick itself (the system's log, screenshots, screen recordings),
   read back on Linux with `read-stick-logs.py`. Tried on one machine so far, a Beelink SER9 (Ryzen AI 9 HX

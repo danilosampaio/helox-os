@@ -25,19 +25,25 @@ function swell(x: number, z: number, t: number): number {
   return 0.05 * Math.sin(0.55 * x + 0.9 * t) + 0.04 * Math.sin(1.3 * z - 1.3 * t) + 0.035 * Math.sin(0.4 * (x + 2 * z) + 0.6 * t);
 }
 
+/** The other way of moving, to be tried beside the first (`floor=wave`): the lines stand still and the
+ *  cloth undulates, its waves running across it and toward the eye. */
+function waves(x: number, z: number, t: number): number {
+  return 0.08 * Math.sin(0.7 * x + 0.5 * z - 1.5 * t) + 0.06 * Math.sin(0.35 * x - 1.1 * z + 1.1 * t) + 0.03 * Math.sin(1.4 * z + 0.9 * t);
+}
+
 /** Across the screen in pixels to across the scene, at a depth. */
 function across(px: number, width: number, z: number): number {
   return ((px - width / 2) * z) / SPREAD;
 }
 
-export function draw(ctx: CanvasRenderingContext2D, width: number, height: number, t: number, floaters: readonly Floater[], ripples: readonly Ripple[]) {
+export function draw(ctx: CanvasRenderingContext2D, width: number, height: number, t: number, floaters: readonly Floater[], ripples: readonly Ripple[], wave = false) {
   const centre = width / 2;
   const drop = height - HORIZON;
   const pressed = floaters.map((f) => ({ x: across(f.x, width, DOCK_DEPTH), weight: f.weight }));
   const touched = ripples.map((r) => ({ x: across(r.x, width, DOCK_DEPTH), age: t - r.born }));
 
   const heightAt = (x: number, z: number) => {
-    let h = swell(x, z, t);
+    let h = wave ? waves(x, z, t) : swell(x, z, t);
     for (const p of pressed) {
       const dx = x - p.x;
       const dz = (z - DOCK_DEPTH) * 2.2;
@@ -94,7 +100,7 @@ export function draw(ctx: CanvasRenderingContext2D, width: number, height: numbe
 
   // Lines across, coming toward the viewer.
   ctx.beginPath();
-  for (let z = 0.86 + STEP - ((t * FLOW) % STEP); z <= FAR; z += STEP) {
+  for (let z = 0.86 + STEP - (wave ? 0 : (t * FLOW) % STEP); z <= FAR; z += STEP) {
     for (let px = -24; px <= width + 24; px += 24) {
       const x = across(px, width, z);
       px === -24 ? ctx.moveTo(px, sy(x, z)) : ctx.lineTo(px, sy(x, z));

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
-/** Where an icon's picture is: a plain name is of the first set (fluent.ts), `emoji/NAME` of the second
- *  (emoji.ts). */
+/** Where an icon's picture is: a plain name is of Microsoft's colour icons (fluent.ts), `fluent-linux/NAME`
+ *  and `emoji/NAME` of the sets in those folders (fluentlinux.ts, emoji.ts). */
 export const iconFile = (icon: string) => `icons/${icon.includes("/") ? icon : `fluent/${icon}`}.svg`;
 
 const KEPT = "helox-dock-icons";

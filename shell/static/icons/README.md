@@ -1,5 +1,13 @@
 # Icons in colour, for the dock
 
+`fluent-linux/`: the apps of the Fluent icon theme for Linux, by Vince Liuice, GPL-3.0 (`COPYING` there;
+https://github.com/vinceliuice/Fluent-icon-theme, `src/scalable/apps/` at the commit of 2026-12-14), each
+file as it is there, named as there. The theme also gives each icon other names, those the programs are
+known by (its `links/scalable/apps/`): `fluent-linux-names.js` has them all, in small letters, with the
+icon each is, for the guess of an installed app's icon, and `words.js` has them as words to find the icon
+by, with Portuguese words for kinds of program (terminal, navegador, jogo). `shell/src/fluentlinux.ts` lists
+the names; the dock names an icon of this set `fluent-linux/NAME`.
+
 `fluent/`: Fluent UI System Color Icons, by Microsoft Corporation, MIT licence
 (https://github.com/microsoft/fluentui-system-icons), the whole set, each icon at its largest size, as the
 Iconify project packages it (`@iconify-json/fluent-color`), named as there. `shell/src/fluent.ts` lists the

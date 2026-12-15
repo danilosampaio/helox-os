@@ -11,13 +11,16 @@ import { useVeil } from "./veil";
 /** `covered`: a window lies over the whole desktop and lets nothing show through: nobody sees the dock. */
 type Props = { apps: readonly App[]; installedFrom: number; running: ReadonlySet<App["id"]>; onLaunch: (app: App) => void; covered?: boolean };
 
-/** The dock's icons are in colour inside the ring, which alone stays in the desktop's light: Microsoft's
- *  Fluent colour icons (MIT licence), in static/icons/fluent/, each app naming its own (or the one a
- *  person chose for it: the right button on an icon opens the set to choose from). With `icons=neon` in
+/** The dock's icons are in colour inside the ring, which alone stays in the desktop's light: the Fluent
+ *  icon theme for Linux (GPL-3.0), in static/icons/fluent-linux/, each app naming its own (or the one a
+ *  person chose for it: the right button on an icon opens the sets to choose from). With `icons=neon` in
  *  the page's address (the session gives it when the file /etc/webdesk/dock-icons says "neon"), or for an
  *  app that has no file there, the line icon in the desktop's light, as the dock had before. */
 const asked = new URLSearchParams(location.hash.slice(1)).get("icons") ?? new URLSearchParams(location.search).get("icons");
 const SET = asked === "neon" ? null : "fluent";
+/** With `floor=wave` (the file /etc/webdesk/dock-floor saying "wave"), the cloth undulates instead of
+ *  running toward the eye: a test, beside the usual way (see fabric.ts). */
+const WAVE = (new URLSearchParams(location.hash.slice(1)).get("floor") ?? new URLSearchParams(location.search).get("floor")) === "wave";
 
 /** How far the pointer's pull on an icon reaches, in pixels. */
 const PULL = 60;
@@ -107,7 +110,7 @@ export function Dock({ apps, installedFrom, running, onLaunch, covered = false }
 
       busy = settling || ripples.current.length > 0;
       ctx.setTransform(scale, 0, 0, scale, 0, 0);
-      draw(ctx, width, height, t, floaters, ripples.current);
+      draw(ctx, width, height, t, floaters, ripples.current, WAVE);
     };
     frame = requestAnimationFrame(paint);
     return () => cancelAnimationFrame(frame);

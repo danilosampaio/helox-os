@@ -14,7 +14,7 @@ export function searchIcons(all: readonly string[], asked: string, words: Record
   const byName: string[] = [];
   const byWords: string[] = [];
   for (const icon of all) {
-    const name = icon.replace("emoji/", "").split("-");
+    const name = icon.replace(/^[a-z-]+\//, "").toLowerCase().split(/[-._]/);
     if (wanted.every((word) => begins(name, word))) byName.push(icon);
     else if (words && wanted.every((word) => begins([...name, ...(words[icon] ?? "").split(" ")], word))) byWords.push(icon);
   }

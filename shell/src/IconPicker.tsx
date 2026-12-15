@@ -2,13 +2,16 @@ import { useEffect, useMemo, useState } from "react";
 
 import { EMOJI } from "./emoji";
 import { FLUENT } from "./fluent";
+import { FLUENT_LINUX } from "./fluentlinux";
 import { chooseIcon, iconFile } from "./icons";
 import { searchIcons } from "./iconsearch";
 import { t } from "./messages";
 import { useVeil } from "./veil";
 
-/** Every icon there is to choose from: the first set by its plain names, the second as `emoji/NAME`. */
-const ALL = [...FLUENT, ...EMOJI.map((name) => `emoji/${name}`)];
+/** Every icon there is to choose from: the apps of the dock's own set first (`fluent-linux/NAME`), then the
+ *  colour icons by their plain names, then the emoji (`emoji/NAME`). */
+const ALL = [...FLUENT_LINUX.map((name) => `fluent-linux/${name}`), ...FLUENT, ...EMOJI.map((name) => `emoji/${name}`)];
+const bare = (icon: string) => icon.replace(/^[a-z-]+\//, "");
 /** How many are shown at once: the engine on Redox draws without a graphics card, and nobody reads two
  *  thousand icons; the words typed bring the others. */
 const SHOWN = 320;
@@ -69,8 +72,8 @@ export function IconPicker({ app, title, now, onClose }: { app: string; title: s
             <button
               key={icon}
               type="button"
-              title={icon.replace("emoji/", "")}
-              aria-label={icon.replace("emoji/", "")}
+              title={bare(icon)}
+              aria-label={bare(icon)}
               aria-pressed={icon === now}
               className={`grid aspect-square place-items-center border outline-none hover:border-primary hover:bg-primary/15 ${icon === now ? "border-primary bg-primary/15" : "border-transparent"}`}
               onClick={() => (chooseIcon(app, icon), onClose())}

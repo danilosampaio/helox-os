@@ -84,8 +84,9 @@ export function App() {
   // dock's cloth, the turning rings, the gauges of the backdrop. Drawn without a graphics card, they took
   // seven tenths of a processor for a picture no one could see. The top strip is always in sight and goes
   // on; so does everything while the desktop shows something over the windows (the dock called up, a
-  // panel, the windows to choose among).
-  const covered = isCovered(outside, veiled);
+  // panel), but for Alt+Tab: dimmed under the windows to choose among, the backdrop stands still for the
+  // second it is up, and every frame the windows move in is drawn sooner.
+  const covered = isCovered(outside, veiled) || switching !== null;
   useEffect(() => void document.documentElement.classList.toggle("covered", covered), [covered]);
   const backdrop = useRef({ reading, network });
   if (!covered) backdrop.current = { reading, network };
