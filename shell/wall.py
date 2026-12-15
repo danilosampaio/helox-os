@@ -83,6 +83,7 @@ def grow(x, y, angle, length, width, depth):
 
 grow(330, 800, math.radians(80), 160, 24, 4)
 grow(320, 690, math.radians(142), 125, 13, 3)
+boughs.append((346, 710, 320, 690, 13, 4))  # the low bough's foot, in the trunk
 for x, y, x2, y2, w, _ in boughs:
     add(f'<path d="M{x:.0f},{y:.0f} L{x2:.0f},{y2:.0f}" stroke="#0d0a12" stroke-width="{max(w, 2):.1f}" stroke-linecap="square"/>')
 
