@@ -71,6 +71,25 @@ flowchart TB
 | Native apps, a process and a window each | the same, started by the session, in Helox's colours; the desktop's own apps are pages, each in a window `webdesk-view` opens for it |
 | Each app reaching the system by itself | native apps still do; the desktop's own apps ask the desktop, and the desktop asks the bridge |
 
+### The stack
+
+| Layer | What it is made with |
+|---|---|
+| Kernel, drivers, file system, C library | Redox OS: its microkernel, user-space drivers, RedoxFS and relibc, in Rust, with our patches |
+| Windows | Orbital, Redox's display server and window manager (Rust), with our patches |
+| Desktop | React 19 and TypeScript, Tailwind, shadcn/ui components, Lucide icons, bundled by esbuild into one script and one stylesheet; no server |
+| The desktop's window | `webdesk-view`, in C: GTK 3 and WebKitGTK (Redox's port), one window for the desktop and one for each of its apps |
+| Reaching the system | `webdesk-bridge`, in Rust: lines of JSON on the loopback address, behind a token made at each start |
+| The session | `websession`, a bash script, the only part that runs as root: sign-in loop, starts the apps as the person signed in |
+| Native apps | COSMIC Files, Term and Edit (Rust, Redox's ports); Firefox 150, built by Helox from Redox's port |
+| Wayland programs | `webdesk-wayland`, in Rust: runs one Wayland program in a window of Orbital |
+| Sound | Redox's mixer `audiod` and its Intel HDA driver; a `libpulse.so.0` of our own, in C, for Firefox |
+| Installer | `helox-install`, in Rust |
+| Build and tests | Redox's cookbook in podman, driven by `build-image.sh`; QEMU with KVM, driven from scripts in `vmtest/` |
+
+Inside the code the desktop is still called by its working name, "webdesk" (`webdesk-bridge`,
+`websession`, `/usr/share/webdesk`).
+
 ### Who runs as whom, and how they talk
 
 ```mermaid
