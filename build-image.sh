@@ -285,9 +285,6 @@ for name in sorted(from_source):
 print(",".join(sorted(by_git)))
 PY
 )"
-    # A source from git, with the script some recipes run on it, is fetched by the cookbook itself, as
-    # source whatever the image's list says.
-    [ -z "$by_git" ] || make "f.$by_git" REPO_BINARY=0
     # The crates of what is compiled here in Rust, into the cargo home of the cookbook's container: the
     # offline mode builds with what is there, and a tree fetched anew has none.
     for name in $(sed -n 's/^"\{0,1\}\([A-Za-z0-9_.-]*\)"\{0,1\} = "source"$/\1/p' "$here/redox/config/x86_64/my-webdesk.toml"); do
@@ -297,7 +294,16 @@ PY
     done
     # The crates of Redox's own build tools, which the offline mode builds without fetching (a tree
     # fetched anew, as on GitHub's machine, has none yet).
+    # The cookbook's container, set up first: the steps below run in it.
+    make build/container.tag
     make cargo-fetch
+    # A source from git, with the script some recipes run on it, is fetched by the cookbook itself, as
+    # source whatever the image's list says. Those scripts use the cross compiler's tools (libtool's), so
+    # the compiler is unpacked first, from the archives kept with the packages.
+    if [ -n "$by_git" ]; then
+        make prefix REPO_OFFLINE=1
+        make "f.$by_git" REPO_BINARY=0
+    fi
     export REPO_OFFLINE=1
 fi
 # The recipes are ours and change often: clean them, so that they are cooked again each time.
