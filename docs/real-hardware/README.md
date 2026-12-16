@@ -285,6 +285,7 @@ The steps:
 3. **Install**. A partition is made in the free space, the system is copied into it, and Helox's boot
    loader is put in the disk's EFI partition as `\EFI\helox\bootx64.efi`, beside the others. It takes
    under a minute on an SSD.
+   Beside the loader, the file `partition` says which partition it is to start.
    Last, it adds an entry named "Helox" to the firmware's boot list, at its end, and asks the firmware for
    that one at the next start only.
 4. **Restart now**, and take the stick out when the screen goes dark: this start is the installed Helox.
@@ -293,6 +294,14 @@ The steps:
 
 Where a firmware refuses the entry, the app says so and gives the other way: start from the stick once
 more, and Helox's boot loader, which finds the loader that was installed, adds the entry then.
+
+**More than one Helox on a disk.** Installed in free space beside a Helox that is there, the new one has a
+folder, an entry and a partition name of its own, "Helox 2" (then "Helox 3", up to nine), and the first one's
+loader is not touched: one can be kept on the releases and the other used for trying images. Each loader
+starts the partition named in its `partition` file. A loader installed before 2026-12-16 has no such file and
+starts the first RedoxFS partition the firmware lists, which in the VM and on the Beelink is the one with the lowest number. Installing over a Helox keeps
+its folder and its entry. `helox-install record` reads the partition named "Helox"; for another one give its
+number (`--partition 5`).
 
 How a partition is made smaller (`installer/src/btrfs.rs`, `installer/src/table.rs`): btrfs keeps its
 device's size in its chunk tree and in its superblock, and only those numbers change, the tree's first,
@@ -321,7 +330,7 @@ it is put back, then judged by Linux: each time every file as it was), and from 
 real machine yet.
 
 What is written when there is free space already, and nothing else: the partition table (one entry added, when a partition is made), the
-new partition, one new file in the EFI partition, and in the firmware the entry, the boot order with it at
+new partition, one new folder with two files in the EFI partition, and in the firmware the entry, the boot order with it at
 the end, and the choice for the next start (the variables `Boot####`, `BootOrder` and `BootNext`). `installer/` is the program (`helox-install`); the
 session's root script runs it when the app asks. It also runs on Linux against an image file, which is how
 it is checked: on a test disk with another system's boot files, two ext4 partitions with files and free

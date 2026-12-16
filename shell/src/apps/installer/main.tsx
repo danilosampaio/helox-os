@@ -11,7 +11,7 @@ import { ALIGN, GB, SECTOR, type DiskInfo, type Free, type Look, type Partition,
 type Disks = { live: boolean; disks: DiskInfo[] };
 /** Where Helox is to go: a stretch of free space, of which so many sectors are taken, or a partition that is there. */
 type Place = { disk: DiskInfo; free?: Free; partition?: Partition };
-type Status = { started: boolean; step: string | null; percent: number | null; error: string | null; entry?: string | null; noEntry?: string | null; next?: boolean; done: boolean; ended: boolean };
+type Status = { started: boolean; step: string | null; percent: number | null; error: string | null; name?: string | null; entry?: string | null; noEntry?: string | null; next?: boolean; done: boolean; ended: boolean };
 
 /** Another system's partition that is to give room: made smaller, or taken out whole. */
 type Room = { disk: DiskInfo; partition: Partition; deed: "shrink" | "delete"; look: Look | null };
@@ -181,7 +181,7 @@ function Installer() {
               </p>
             )}
             <ol className="grid list-decimal gap-2 pl-5">
-              {(!status.entry ? t.install.nextByStick : status.next ? t.install.next : t.install.next.slice(1)).map((step) => (
+              {(!status.entry ? t.install.nextByStick(status.name ?? "Helox") : t.install.next(status.name ?? "Helox").slice(status.next ? 0 : 1)).map((step) => (
                 <li key={step}>{step}</li>
               ))}
             </ol>

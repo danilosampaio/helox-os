@@ -47,10 +47,14 @@ fn pattern(sector: u64) -> [u8; 512] {
 }
 
 fn make_disk(path: &Path) {
+    make_disk_of(path, DISK);
+}
+
+fn make_disk_of(path: &Path, sectors: u64) {
     let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path).unwrap();
-    file.set_len(DISK * SECTOR).unwrap();
+    file.set_len(sectors * SECTOR).unwrap();
     let mut file = file;
-    gpt::mbr::ProtectiveMBR::with_lb_size(u32::try_from(DISK - 1).unwrap()).overwrite_lba0(&mut file).unwrap();
+    gpt::mbr::ProtectiveMBR::with_lb_size(u32::try_from(sectors - 1).unwrap()).overwrite_lba0(&mut file).unwrap();
     let mut table = GptConfig::new().writable(true).initialized(false).logical_block_size(LogicalBlockSize::Lb512).create_from_device(Box::new(file), None).unwrap();
     let mut all = BTreeMap::new();
     all.insert(1, Partition { part_type_guid: partition_types::EFI, part_guid: uuid::Uuid::new_v4(), first_lba: EFI.0, last_lba: EFI.0 + EFI.1 - 1, flags: 0, name: "EFI System Partition".into() });
@@ -249,6 +253,67 @@ fn the_firmware_is_told_of_it_after_the_other_system_and_once() {
     // A firmware that takes nothing: the installation is done all the same, and says so.
     fs::remove_dir_all(&vars).unwrap();
     assert!(install(&["--partition", "3"]).contains("\nno-entry "));
+}
+
+/// Two on one disk, the first put there by an installer that knew of one only: the second gets a folder, an
+/// entry and a partition name of its own, and nothing of the first changes.
+#[test]
+fn a_second_one_leaves_the_first_as_it_is() {
+    const GLOBAL: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
+    let at = place("second");
+    let (disk, source, loader, vars) = (at.0.join("disk.img"), at.0.join("source.img"), at.0.join("loader.efi"), at.0.join("vars"));
+    make_disk_of(&disk, 2 * DISK);
+    make_source(&source);
+    fs::create_dir(&vars).unwrap();
+
+    let install = |place: &[&str], bytes: &[u8]| {
+        fs::write(&loader, bytes).unwrap();
+        let mut args = vec!["install", "--disk", disk.to_str().unwrap(), "--source", source.to_str().unwrap(), "--loader", loader.to_str().unwrap(), "--variables", vars.to_str().unwrap()];
+        args.extend_from_slice(place);
+        let out = installer(&args);
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success(), "{said}");
+        said
+    };
+    let esp = || {
+        let file = OpenOptions::new().read(true).write(true).open(&disk).unwrap();
+        fatfs::FileSystem::new(StreamSlice::new(file, EFI.0 * SECTOR, (EFI.0 + EFI.1) * SECTOR).unwrap(), fatfs::FsOptions::new()).unwrap()
+    };
+    let in_esp = |path: &str| {
+        let mut bytes = Vec::new();
+        esp().root_dir().open_file(path).ok()?.read_to_end(&mut bytes).unwrap();
+        Some(bytes)
+    };
+    let partitions = || GptConfig::new().writable(false).logical_block_size(LogicalBlockSize::Lb512).open(&disk).unwrap().partitions().clone();
+
+    // The first, above the room left for the second; then without the file that the older installer did not write.
+    let said = install(&["--free", &format!("{}:{FREE_SECTORS}", FREE_FROM + FREE_SECTORS)], b"MZ the first");
+    assert!(said.contains("name Helox\n") && said.contains("\nentry Boot0000\n"), "{said}");
+    assert_eq!(in_esp("EFI/helox/partition").unwrap(), format!("{}\n", partitions()[&3].part_guid).as_bytes());
+    esp().root_dir().remove("EFI/helox/partition").unwrap();
+    let first = digest(&disk, FREE_FROM + FREE_SECTORS, FREE_SECTORS);
+
+    let said = install(&["--free", &format!("{FREE_FROM}:{FREE_SECTORS}")], b"MZ the second");
+    assert!(said.contains("name Helox 2\n") && said.contains("\nentry Boot0001\nnext\n"), "{said}");
+    let now = partitions();
+    assert_eq!((now[&3].name.as_str(), now[&4].name.as_str()), ("Helox", "Helox 2"));
+    assert_eq!(in_esp("EFI/helox/bootx64.efi").unwrap(), b"MZ the first");
+    assert_eq!(in_esp("EFI/helox/partition"), None);
+    assert_eq!(in_esp("EFI/helox-2/bootx64.efi").unwrap(), b"MZ the second");
+    assert_eq!(in_esp("EFI/helox-2/partition").unwrap(), format!("{}\n", now[&4].part_guid).as_bytes());
+    assert_eq!(digest(&disk, FREE_FROM + FREE_SECTORS, FREE_SECTORS), first, "the first Helox's partition changed");
+
+    // Each installed again over itself keeps its own folder and entry, the first one too.
+    assert!(install(&["--partition", "4"], b"MZ the second again").contains("name Helox 2\n"));
+    assert_eq!(in_esp("EFI/helox/bootx64.efi").unwrap(), b"MZ the first");
+    assert!(install(&["--partition", "3"], b"MZ the first again").contains("name Helox\n"));
+    assert_eq!(in_esp("EFI/helox-2/bootx64.efi").unwrap(), b"MZ the second again");
+    assert_eq!(fs::read(vars.join(format!("BootOrder-{GLOBAL}"))).unwrap(), [7, 0, 0, 0, 0, 0, 1, 0]);
+
+    // The second one's partition deleted and made again: its folder is taken for the new one.
+    assert!(installer(&["delete", "--disk", disk.to_str().unwrap(), "--partition", "4"]).status.success());
+    assert!(install(&["--free", &format!("{FREE_FROM}:{FREE_SECTORS}")], b"MZ a third").contains("name Helox 2\n"));
+    assert_eq!(in_esp("EFI/helox-2/partition").unwrap(), format!("{}\n", partitions()[&4].part_guid).as_bytes());
 }
 
 #[test]

@@ -14,10 +14,18 @@ use anyhow::{bail, ensure, Context, Result};
 const GLOBAL: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
 /// Kept when the power goes, seen by what starts the system and by the system.
 const ATTRIBUTES: u32 = 1 | 2 | 4;
-const NAME: &str = "Helox";
-const LOADER: &str = "\\EFI\\helox\\bootx64.efi";
 /// The entries looked at, as many as the boot loader's own search (recipe/bootloader/boot-entry.patch).
 const ENTRIES: std::ops::RangeInclusive<u16> = 0..=0xff;
+
+/// What the `nth` Helox of a disk is called in the firmware's list, and its partition in the table.
+pub fn name(nth: usize) -> String {
+    if nth == 1 { "Helox".into() } else { format!("Helox {nth}") }
+}
+
+/// The folder of its loader, in `EFI`.
+pub fn folder(nth: usize) -> String {
+    if nth == 1 { "helox".into() } else { format!("helox-{nth}") }
+}
 
 pub struct Variables(pub PathBuf);
 
@@ -74,7 +82,7 @@ pub struct Esp {
 impl Esp {
     /// The path the firmware is to start: the partition, by its own number, and the file in it. The
     /// firmware looks for that partition on every disk, so the disk is not said.
-    fn loader_path(&self) -> Vec<u8> {
+    fn loader_path(&self, nth: usize) -> Vec<u8> {
         // Media, hard disk; the last two bytes: a GPT table, told apart by a GUID.
         let mut path = vec![4, 1, 42, 0];
         path.extend_from_slice(&self.number.to_le_bytes());
@@ -83,7 +91,7 @@ impl Esp {
         path.extend_from_slice(&self.guid.to_bytes_le());
         path.extend_from_slice(&[2, 2]);
         // Media, a file; then the end.
-        let file = letters(LOADER);
+        let file = letters(&format!("\\EFI\\{}\\bootx64.efi", folder(nth)));
         path.extend_from_slice(&[4, 4]);
         path.extend_from_slice(&(4 + file.len() as u16).to_le_bytes());
         path.extend_from_slice(&file);
@@ -117,12 +125,12 @@ fn from_partition(path: &[u8]) -> &[u8] {
     path
 }
 
-/// Has the firmware know the loader in `esp`: an entry called "Helox" at the end of the boot order, when
+/// Has the firmware know the `nth` loader in `esp`: an entry called "Helox" (or "Helox 2") at the end of the boot order, when
 /// there is none that names that file there, and the next start, that one only, through it. The other
 /// system stays the one the machine starts by itself. Answers with the entry's number, and whether the next
 /// start is to be through it: a firmware may keep the entry and refuse that.
-pub fn register(variables: &Variables, esp: &Esp) -> Result<(u16, Result<()>)> {
-    let wanted = esp.loader_path();
+pub fn register(variables: &Variables, esp: &Esp, nth: usize) -> Result<(u16, Result<()>)> {
+    let wanted = esp.loader_path(nth);
     let mut order = variables.order()?;
     let mut known = None;
     let mut free = None;
@@ -143,7 +151,7 @@ pub fn register(variables: &Variables, esp: &Esp) -> Result<(u16, Result<()>)> {
             // Active (1); the length of the path; the name; the path.
             let mut entry = 1u32.to_le_bytes().to_vec();
             entry.extend_from_slice(&(wanted.len() as u16).to_le_bytes());
-            entry.extend_from_slice(&letters(NAME));
+            entry.extend_from_slice(&letters(&name(nth)));
             entry.extend_from_slice(&wanted);
             variables.set(&format!("Boot{number:04X}"), &entry)?;
             number

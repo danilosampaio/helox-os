@@ -37,5 +37,6 @@ what the file system does to be fast. The defects Helox mends are under [Fixes t
 | Boot loader | [The boot picture](/docs/improvements/bootloader/quiet-boot) | The screen's own resolution, and a boot picture while the live image is copied |
 | Boot loader | [Copy only the blocks in use](/docs/improvements/bootloader/used-blocks-only) | The live copy skips free room: 67 s instead of 146 s on the real PC |
 | Boot loader | [Helox in the boot list](/docs/improvements/bootloader/boot-entry) | At each start the boot loader adds a "Helox" boot entry for an installed Helox that has none |
+| Boot loader | [Which Helox to start](/docs/improvements/bootloader/which-partition) | Each installed boot loader starts its own partition, so a disk can hold more than one Helox |
 | pkg | [Packages held back from pkg](/docs/improvements/pkgutils/hold-and-retry) | `pkg` leaves alone the packages in `/etc/pkg/hold`, and asks again when a name does not resolve |
 | pkg | [A package server's key, known beforehand](/docs/improvements/pkgutils/pinned-server-keys) | a server's key can come with the system, so a server that does not answer no longer stops installations from the others |

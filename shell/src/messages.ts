@@ -103,15 +103,15 @@ const pt = {
     stopped: "o instalador parou sem dizer por quê",
     doneTitle: "Instalado",
     restart: "Reiniciar agora",
-    next: [
+    next: (name: string) => [
       "Reinicie. Só nessa próxima vez o computador inicia direto o Helox instalado no disco. Retire o pendrive quando a tela apagar.",
-      "Das outras vezes, o sistema que já existia continua iniciando sozinho. Para entrar no Helox, abra o menu de boot ao ligar (costuma ser F12, F10, F7 ou Esc) e escolha \"Helox\".",
+      `Das outras vezes, o sistema que já existia continua iniciando sozinho. Para entrar no Helox, abra o menu de boot ao ligar (costuma ser F12, F10, F7 ou Esc) e escolha "${name}".`,
     ],
     noEntry: "O Helox está no disco, mas este computador não deixou gravar a entrada dele na lista de boot. Os passos abaixo resolvem isso.",
-    nextByStick: [
+    nextByStick: (name: string) => [
       "Reinicie e inicie pelo pendrive mais uma vez, como fez agora: se o computador mostrar um menu de boot, escolha o pendrive, não o sistema que já existia. É nessa partida que o Helox entra na lista de boot do computador; basta chegar à tela de entrada.",
       "Depois desligue, retire o pendrive e ligue de novo.",
-      "O sistema que já existia continua iniciando sozinho. Para entrar no Helox, abra o menu de boot ao ligar (costuma ser F12, F10 ou Esc) e escolha \"Helox\".",
+      `O sistema que já existia continua iniciando sozinho. Para entrar no Helox, abra o menu de boot ao ligar (costuma ser F12, F10 ou Esc) e escolha "${name}".`,
     ],
   },
   side: { cpu: "CPU", memory: "MEM", storage: "Disco", network: "Rede", on: "on", off: "off" },
@@ -314,15 +314,15 @@ const en: typeof pt = {
     stopped: "the installer stopped without saying why",
     doneTitle: "Installed",
     restart: "Restart now",
-    next: [
+    next: (name: string) => [
       "Restart. This next time only, the computer starts the Helox on the disk by itself. Take the stick out when the screen goes dark.",
-      "After that, the system that was there goes on starting by itself. To enter Helox, open the boot menu at power-on (usually F12, F10, F7 or Esc) and choose \"Helox\".",
+      `After that, the system that was there goes on starting by itself. To enter Helox, open the boot menu at power-on (usually F12, F10, F7 or Esc) and choose "${name}".`,
     ],
     noEntry: "Helox is on the disk, but this computer did not let its entry be written in the boot list. The steps below take care of that.",
-    nextByStick: [
+    nextByStick: (name: string) => [
       "Restart and start from the USB stick once more, as you did now: if the computer shows a boot menu, choose the stick, not the system that was already there. It is at that start that Helox enters the computer's boot list; reaching the sign-in screen is enough.",
       "Then shut down, take the stick out and turn the computer on again.",
-      "The system that was there goes on starting by itself. To enter Helox, open the boot menu at power-on (usually F12, F10 or Esc) and choose \"Helox\".",
+      `The system that was there goes on starting by itself. To enter Helox, open the boot menu at power-on (usually F12, F10 or Esc) and choose "${name}".`,
     ],
   },
   side: { cpu: "CPU", memory: "MEM", storage: "Disk", network: "Net", on: "on", off: "off" },

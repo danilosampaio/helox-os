@@ -1,0 +1,40 @@
+---
+title: Which Helox to start
+description: An installed boot loader starts the partition it was installed for, so one disk can hold more than one Helox.
+---
+
+<Facts
+  part={<>The boot loader (<a href="https://gitlab.redox-os.org/redox-os/bootloader/-/blob/f3d9261b5fc81418c259c5059f46ee7087e86ed8/src/os/uefi/mod.rs#L192"><code>src/os/uefi/mod.rs</code></a>)</>}
+  patch="bootloader/which-partition.patch"
+  test="Half of it: the installer, in installer/tests/install.rs. The boot loader: a trial in a VM."
+/>
+
+## What was missing
+
+One Helox kept on the releases and another for trying new images, on the same disk. The installer knew of
+one: a second installation wrote its boot loader over the first one's, under the same entry of the
+firmware's boot list.
+
+A folder and an entry for each would not have been enough. Redox's boot loader looks at every partition,
+those of its own disk first, and starts the first RedoxFS file system it finds
+([`src/os/uefi/mod.rs`](https://gitlab.redox-os.org/redox-os/bootloader/-/blob/f3d9261b5fc81418c259c5059f46ee7087e86ed8/src/os/uefi/mod.rs#L192)).
+The second loader would have started the first system.
+
+## The change
+
+The installer gives each Helox a folder in the EFI partition (`\EFI\helox`, `\EFI\helox-2` and on), and
+writes there, beside the loader, a file called `partition` with the identifier the partition table gives to
+the partition it installed to.
+
+The boot loader asks the firmware which file it was started from, reads `partition` in the same folder, and
+puts that partition first among the places to look in. Without the file nothing changes: that is the case
+of the USB stick, and of a Helox installed before this. If the partition named is gone, it says so in the
+log and goes on with the others.
+
+## How it was checked
+
+The installer's half has an automatic test: a second Helox installed beside one that has no `partition`
+file, each installed again over itself, and one deleted and made again. The loader's half was tried in a
+virtual machine whose disk had a released Helox in its last partition and the new one in free space before
+it: each entry of the firmware started its own system. The same was then done on a real PC, a Beelink SER9, beside
+Fedora.

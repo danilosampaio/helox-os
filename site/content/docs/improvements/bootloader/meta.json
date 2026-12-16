@@ -3,6 +3,7 @@
   "pages": [
     "quiet-boot",
     "used-blocks-only",
-    "boot-entry"
+    "boot-entry",
+    "which-partition"
   ]
 }

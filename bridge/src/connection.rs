@@ -533,6 +533,8 @@ fn handle(request: &Request, control: Option<&Mutex<Control>>) -> io::Result<Val
                 "step": last_with("step "),
                 "percent": last_with("copy ").and_then(|n| n.parse::<u64>().ok()),
                 "error": last_with("error: "),
+                // What it is called there: "Helox", or "Helox 2" beside another one.
+                "name": last_with("name "),
                 // The entry made in the firmware's list of what to start, or why there is none.
                 "entry": last_with("entry "),
                 "noEntry": last_with("no-entry "),

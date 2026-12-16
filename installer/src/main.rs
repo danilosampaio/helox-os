@@ -1,8 +1,9 @@
 //! Puts Helox on a disk beside what is already there.
 //!
 //! It writes in three places of the disk and nowhere else: its partition table, when a partition has to be
-//! made in free space; the partition that is to hold Helox; and one new file in its EFI partition, the
-//! boot loader, in a folder of its own. Then it adds that loader to the firmware's list of what to start. The system is copied from the one that is running (the live image,
+//! made in free space; the partition that is to hold Helox; and one new folder in its EFI partition, with
+//! the boot loader and the name of the partition it is to start. A second Helox on the same disk gets a
+//! folder and an entry of its own, "Helox 2", and the first is left as it is. Then it adds that loader to the firmware's list of what to start. The system is copied from the one that is running (the live image,
 //! which Redox keeps in memory), or, for trying this program on another system, from an image file.
 //!
 //!     helox-install list
@@ -11,8 +12,8 @@
 //!     helox-install delete --disk DISK --partition NUMBER
 //!     helox-install install --disk DISK (--free FIRST:SECTORS | --partition NUMBER) [--source FILE[@OFFSET]] [--loader FILE] [--variables FOLDER] [--dry-run]
 //!
-//! `list` prints, as JSON, every disk with its partitions and its free stretches. `install` prints a line for
-//! each step, `copy N` with the percentage while the system is copied, and `done` at the end; anything wrong
+//! `list` prints, as JSON, every disk with its partitions and its free stretches. `install` prints `name` and
+//! what the new system is called in the firmware's list, a line for each step, `copy N` with the percentage while the system is copied, and `done` at the end; anything wrong
 //! is a line that begins with `error:` and a status other than zero. Nothing is asked: whoever runs this has
 //! asked the person already.
 //!
@@ -58,7 +59,8 @@ const SECTOR: u64 = 512;
 const ALIGN: u64 = 2048;
 /// Room for the system as it comes and for something to be done with it.
 const LEAST: u64 = 3 * 1024 * 1024 * 1024 / SECTOR;
-const LOADER_IN_ESP: [&str; 3] = ["EFI", "helox", "bootx64.efi"];
+/// How many Helox one EFI partition may start, each from a folder of its own.
+const MOST: usize = 9;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -426,6 +428,36 @@ fn copy_system<S: Disk, T: Disk>(source: S, target: &mut FileSystem<T>) -> Resul
 
 // ---- the installation -----------------------------------------------------------------------------------
 
+/// The folder of the EFI partition that is to hold the loader, of `helox`, `helox-2`, `helox-3` and on:
+/// answers with its number. Each says in its file `partition` which partition it starts. The one that names
+/// `target` is taken again; otherwise the first that is not there, or whose partition is gone. A folder
+/// without that file was written before there could be two: it is another Helox's when some other partition
+/// holds one that no folder names (`others`: the RedoxFS partitions besides the target).
+fn loader_folder<T: fatfs::ReadWriteSeek>(esp: &fatfs::FileSystem<T>, target: Option<uuid::Uuid>, others: &[uuid::Uuid]) -> Result<usize> {
+    let root = esp.root_dir();
+    let mut folders = Vec::new();
+    for nth in 1..=MOST {
+        let path = format!("EFI/{}", entry::folder(nth));
+        let there = root.open_dir(&path).is_ok();
+        let mut text = String::new();
+        if there {
+            if let Ok(mut file) = root.open_file(&format!("{path}/partition")) {
+                file.read_to_string(&mut text)?;
+            }
+        }
+        folders.push((nth, there, text.trim().parse::<uuid::Uuid>().ok()));
+    }
+    let unnamed = others.iter().any(|other| folders.iter().all(|(_, _, named)| *named != Some(*other)));
+    let own = folders.iter().find(|(_, _, named)| named.is_some() && *named == target);
+    let free = || {
+        folders.iter().find(|(_, there, named)| match named {
+            Some(named) => !others.contains(named),
+            None => !there || !unnamed,
+        })
+    };
+    own.or_else(free).map(|(nth, _, _)| *nth).context("the EFI partition already starts as many Helox as it can")
+}
+
 fn install(args: &[String]) -> Result<()> {
     let disk = PathBuf::from(flag(args, "--disk").context("which disk? (--disk)")?);
     let dry = args.iter().any(|arg| arg == "--dry-run");
@@ -438,42 +470,55 @@ fn install(args: &[String]) -> Result<()> {
     let esp = entry::Esp { number: *efi_number, first: efi.first, sectors: efi.sectors(), guid: efi.guid };
     let efi = (efi.first * SECTOR, (efi.last + 1) * SECTOR);
 
-    let (first, sectors, make) = match (flag(args, "--free"), flag(args, "--partition")) {
+    let (first, sectors, replaced) = match (flag(args, "--free"), flag(args, "--partition")) {
         (Some(stretch), None) => {
             let (first, sectors) = stretch.split_once(':').and_then(|(first, sectors)| Some((first.parse::<u64>().ok()?, sectors.parse::<u64>().ok()?))).context("--free takes FIRST:SECTORS")?;
             ensure!(first % ALIGN == 0 && sectors % ALIGN == 0, "the new partition must begin and end on a megabyte");
             let inside = stretches.iter().any(|(begin, length)| first >= *begin && first + sectors <= begin + length);
             ensure!(inside, "that stretch of the disk is not free");
-            (first, sectors, true)
+            (first, sectors, None)
         }
         (None, Some(number)) => {
             let number: u32 = number.parse().context("--partition takes a number")?;
             let partition = partitions.get(&number).context("the disk has no partition of that number")?;
             ensure!(partition.kind != table::EFI, "that is the EFI partition, which the other systems start from");
-            (partition.first, partition.sectors(), false)
+            (partition.first, partition.sectors(), Some(partition.guid))
         }
         _ => bail!("where on the disk? (--free FIRST:SECTORS or --partition NUMBER, one of them)"),
     };
     ensure!(sectors >= LEAST, "too small: Helox needs {} MB at least", LEAST * SECTOR / 1024 / 1024);
     // The EFI partition must take the loader: it is opened and measured now, and written at the very end.
-    let room = {
+    let mut others = Vec::new();
+    for partition in partitions.values().filter(|partition| Some(partition.guid) != replaced) {
+        let mut signature = [0u8; 8];
+        let mut blocks = Blocks::open(&disk, false)?;
+        blocks.seek(SeekFrom::Start(partition.first * SECTOR))?;
+        blocks.read_exact(&mut signature)?;
+        if &signature == redoxfs::SIGNATURE {
+            others.push(partition.guid);
+        }
+    }
+    let (room, nth) = {
         let esp = fatfs::FileSystem::new(StreamSlice::new(Blocks::open(&disk, false)?, efi.0, efi.1)?, fatfs::FsOptions::new()).context("the EFI partition is not a FAT file system that can be read")?;
         let stats = esp.stats()?;
-        u64::from(stats.free_clusters()) * u64::from(stats.cluster_size())
+        (u64::from(stats.free_clusters()) * u64::from(stats.cluster_size()), loader_folder(&esp, replaced, &others)?)
     };
+    let name = entry::name(nth);
+    println!("name {name}");
     ensure!(room >= loader.len() as u64 + 64 * 1024, "the EFI partition has no room for one more boot loader");
 
-    println!("plan {} sectors from {first}, {}", sectors, if make { "a new partition" } else { "over the partition that is there" });
+    println!("plan {} sectors from {first}, {}", sectors, if replaced.is_none() { "a new partition" } else { "over the partition that is there" });
     if dry {
         println!("done (nothing written: --dry-run)");
         return Ok(());
     }
 
-    if make {
+    let guid = replaced.unwrap_or_else(uuid::Uuid::new_v4);
+    if replaced.is_none() {
         println!("step partition");
         let mut table = Table::read(&disk)?;
         let number = table.free_number().context("the partition table is full")?;
-        table.set(number, Some(&Partition { kind: table::LINUX, guid: uuid::Uuid::new_v4(), first, last: first + sectors - 1, flags: 0, name: "Helox".into() }))?;
+        table.set(number, Some(&Partition { kind: table::LINUX, guid, first, last: first + sectors - 1, flags: 0, name: name.clone() }))?;
         table.write(&disk)?;
     }
 
@@ -501,17 +546,19 @@ fn install(args: &[String]) -> Result<()> {
         let esp = fatfs::FileSystem::new(StreamSlice::new(Blocks::open(&disk, true)?, efi.0, efi.1)?, fatfs::FsOptions::new())?;
         let mut folder = esp.root_dir();
         // Each folder of the way is opened if it is there (whatever its capitals) and made if it is not.
-        for name in &LOADER_IN_ESP[..2] {
+        for name in ["EFI", &entry::folder(nth)] {
             folder = match folder.open_dir(name) {
                 Ok(there) => there,
                 Err(_) => folder.create_dir(name)?,
             };
         }
-        let mut file = folder.create_file(LOADER_IN_ESP[2])?;
-        file.truncate()?;
-        file.write_all(&loader)?;
-        file.flush()?;
-        drop(file);
+        // The partition is named before the loader that asks for it is there.
+        for (name, bytes) in [("partition", format!("{guid}\n").as_bytes()), ("bootx64.efi", &loader[..])] {
+            let mut file = folder.create_file(name)?;
+            file.truncate()?;
+            file.write_all(bytes)?;
+            file.flush()?;
+        }
         drop(folder);
         esp.unmount()?;
     }
@@ -520,7 +567,7 @@ fn install(args: &[String]) -> Result<()> {
 
     if let Some(variables) = entry::variables(flag(args, "--variables")) {
         println!("step entry");
-        match entry::register(&variables, &esp) {
+        match entry::register(&variables, &esp, nth) {
             Ok((number, next)) => {
                 println!("entry Boot{number:04X}");
                 match next {

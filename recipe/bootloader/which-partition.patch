@@ -1,0 +1,175 @@
+--- a/src/os/uefi/helox.rs
++++ b/src/os/uefi/helox.rs
+@@ -5,6 +5,9 @@
+ //! runs at every start, from the USB stick or from a disk, and when it finds that file and no boot entry
+ //! that names it, it adds one, called "Helox", at the end of the boot order. The system that started the
+ //! machine before goes on starting it; Helox is there to be chosen in the firmware's boot menu.
++//!
++//! A disk may hold more than one Helox. The second one's loader is in `\EFI\helox-2` and its entry is
++//! "Helox 2", and so on; in each folder a file, `partition`, names the partition that loader is to start.
+ 
+ use alloc::{format, string::String, vec::Vec};
+ use core::{ptr, slice};
+@@ -16,10 +19,48 @@
+     status::Status,
+ };
+ 
+-use super::device::DevicePathProtocol;
++use super::device::{DevicePathIter, DevicePathProtocol, DiskDevice, device_path_to_string};
+ 
+-const LOADER: &str = "\\EFI\\helox\\bootx64.efi";
+-const NAME: &str = "Helox";
++/// The loader of each Helox a disk may hold, and what its entry is called, as the installer names them.
++fn loaders() -> impl Iterator<Item = (String, String)> {
++    (1..=9).map(|nth| match nth {
++        1 => (String::from("\\EFI\\helox\\bootx64.efi"), String::from("Helox")),
++        _ => (format!("\\EFI\\helox-{nth}\\bootx64.efi"), format!("Helox {nth}")),
++    })
++}
++
++/// Puts first, of the places a system may be started from, the partition this loader was installed for: the
++/// one named in the file `partition` beside it. Without that file (the USB stick's loader, or one installed
++/// before there could be two) the order stays as it is, and the first RedoxFS found is started.
++pub fn own_partition_first(devices: &mut [DiskDevice]) {
++    let Ok(image) = LoadedImage::handle_protocol(std::handle()) else { return };
++    if image.0.FilePath == 0 {
++        return;
++    }
++    let mut path = String::new();
++    for (node, name) in DevicePathIter::new(unsafe { &*(image.0.FilePath as *const DevicePath) }) {
++        if (node.Type, node.SubType) == (4, 4) {
++            path.push('\\');
++            let letters = name.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
++            path.extend(char::decode_utf16(letters.take_while(|letter| *letter != 0)).flatten());
++        }
++    }
++    // The firmware may begin the name with a backslash of its own, or not.
++    let Some((folder, _)) = path.trim_start_matches('\\').rsplit_once('\\') else { return };
++    let Ok(mut files) = FileSystem::handle_protocol(image.0.DeviceHandle) else { return };
++    let Ok(mut root) = files.root() else { return };
++    let Ok(mut file) = root.open(&wstr(&format!("\\{folder}\\partition"))) else { return };
++    let mut bytes = Vec::new();
++    if file.read_to_end(&mut bytes).is_err() {
++        return;
++    }
++    let named = String::from_utf8_lossy(&bytes).trim().to_uppercase();
++    let wanted = format!("GPT,{named})");
++    match devices.iter().position(|device| device_path_to_string(device.device_path.0).contains(&wanted)) {
++        Some(at) => devices[..=at].rotate_right(1),
++        None => log::warn!("Helox: partition {named}, which this loader was installed for, is not there"),
++    }
++}
+ 
+ /// The bytes of a device path, without the node that ends it.
+ fn path_bytes(path: &DevicePath) -> Vec<u8> {
+@@ -37,9 +78,9 @@
+ }
+ 
+ /// The path the firmware is to start: the partition's own, then the file in it, then the end.
+-fn loader_path(partition: &DevicePath) -> Vec<u8> {
++fn loader_path(partition: &DevicePath, loader: &str) -> Vec<u8> {
+     let mut path = path_bytes(partition);
+-    let name = wstr(LOADER);
++    let name = wstr(loader);
+     // A file node: media (4), file path (4), its length, the name in 16-bit letters with its zero.
+     path.extend_from_slice(&[4, 4]);
+     path.extend_from_slice(&((4 + name.len() * 2) as u16).to_le_bytes());
+@@ -92,7 +133,7 @@
+             name.extend(letter.to_uppercase());
+         }
+     }
+-    name.contains("\\EFI\\HELOX\\")
++    name.contains("\\EFI\\HELOX")
+ }
+ 
+ /// Has the firmware bring up every device it knows. Started from a USB stick, it has brought up the stick
+@@ -122,42 +163,44 @@
+     for handle in handles {
+         let Ok(mut files) = FileSystem::handle_protocol(handle) else { continue };
+         let Ok(mut root) = files.root() else { continue };
+-        if root.open(&wstr(LOADER)).is_err() {
+-            continue;
+-        }
+         let Ok(partition) = DevicePathProtocol::handle_protocol(handle) else { continue };
+-        let wanted = loader_path(partition.0);
++        for (loader, name) in loaders() {
++            if root.open(&wstr(&loader)).is_err() {
++                continue;
++            }
++            let wanted = loader_path(partition.0, &loader);
+ 
+-        // Every entry there is, in the boot order or out of it: is this loader named already?
+-        let order = vars::get_boot_order().unwrap_or_default();
+-        let mut free = None;
+-        let mut known = false;
+-        for number in 0..=0x00ff_u16 {
+-            match vars::get_boot_item(number) {
+-                Ok(entry) => known |= entry_path(&entry).map(from_partition) == Some(from_partition(&wanted)),
+-                Err(_) if free.is_none() && !order.contains(&number) => free = Some(number),
+-                Err(_) => {}
++            // Every entry there is, in the boot order or out of it: is this loader named already?
++            let order = vars::get_boot_order().unwrap_or_default();
++            let mut free = None;
++            let mut known = false;
++            for number in 0..=0x00ff_u16 {
++                match vars::get_boot_item(number) {
++                    Ok(entry) => known |= entry_path(&entry).map(from_partition) == Some(from_partition(&wanted)),
++                    Err(_) if free.is_none() && !order.contains(&number) => free = Some(number),
++                    Err(_) => {}
++                }
+             }
+-        }
+-        if known {
+-            continue;
+-        }
+-        let Some(number) = free else { continue };
++            if known {
++                continue;
++            }
++            let Some(number) = free else { continue };
+ 
+-        // Active (1); the length of the path; the name; the path.
+-        let mut entry = Vec::new();
+-        entry.extend_from_slice(&1u32.to_le_bytes());
+-        entry.extend_from_slice(&(wanted.len() as u16).to_le_bytes());
+-        for letter in wstr(NAME) {
+-            entry.extend_from_slice(&letter.to_le_bytes());
+-        }
+-        entry.extend_from_slice(&wanted);
+-
+-        let mut new_order = order;
+-        new_order.push(number);
+-        match vars::set_boot_item(number, &entry).and_then(|_| vars::set_boot_order(&new_order)) {
+-            Ok(_) => log::info!("{}", format!("Helox: boot entry Boot{number:04X} added for {LOADER}")),
+-            Err(status) => log::warn!("Helox: the firmware refused the boot entry: {:?}", status),
++            // Active (1); the length of the path; the name; the path.
++            let mut entry = Vec::new();
++            entry.extend_from_slice(&1u32.to_le_bytes());
++            entry.extend_from_slice(&(wanted.len() as u16).to_le_bytes());
++            for letter in wstr(&name) {
++                entry.extend_from_slice(&letter.to_le_bytes());
++            }
++            entry.extend_from_slice(&wanted);
++
++            let mut new_order = order;
++            new_order.push(number);
++            match vars::set_boot_item(number, &entry).and_then(|_| vars::set_boot_order(&new_order)) {
++                Ok(_) => log::info!("{}", format!("Helox: boot entry Boot{number:04X} added for {loader}")),
++                Err(status) => log::warn!("Helox: the firmware refused the boot entry: {:?}", status),
++            }
+         }
+     }
+ }
+--- a/src/os/uefi/mod.rs
++++ b/src/os/uefi/mod.rs
+@@ -193,7 +193,9 @@
+ 
+         // Search for RedoxFS on disks in prioritized order
+         println!("Looking for RedoxFS:");
+-        for device in disk_device_priority() {
++        let mut devices = disk_device_priority();
++        helox::own_partition_first(&mut devices);
++        for device in devices {
+             if let Some(file_path) = device.file_path {
+                 log::debug!(
+                     " - {}\\{}",
