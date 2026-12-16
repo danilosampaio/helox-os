@@ -36,7 +36,7 @@ def check(name, ok, seen=""):
 
 class System:
     def __init__(self):
-        self.root = pathlib.Path(tempfile.mkdtemp(prefix="helox-updater-"))
+        self.root = pathlib.Path(tempfile.mkdtemp(prefix="updater-test-"))
         text = PROGRAM.read_text()
         for place in ("/etc/", "/usr/share/helox", "/usr/lib/boot", "/usr/bin/helox-update", "/var/lib/helox", "/tmp/helox-update", "/scheme/"):
             text = text.replace(place, f"{self.root}{place}")
@@ -147,7 +147,7 @@ s.write("/usr/share/helox/system/etc/inputrc", "one")
 s.run("settle")
 check("a system on the stick is left as it is", s.read("/etc/inputrc") is None and s.look() == {"live": True})
 
-for folder in pathlib.Path(tempfile.gettempdir()).glob("helox-updater-*"):
+for folder in pathlib.Path(tempfile.gettempdir()).glob("updater-test-*"):
     shutil.rmtree(folder, ignore_errors=True)
 print(f"{len(passed)} passed")
 sys.exit(1 if failed else 0)
