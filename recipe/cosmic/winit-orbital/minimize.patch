@@ -1,0 +1,22 @@
+diff --git a/src/window.rs b/src/window.rs
+index 728c262..c926022 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -303,11 +303,15 @@ impl CoreWindow for Window {
+     }
+ 
+     #[inline]
+-    fn set_minimized(&self, _minimized: bool) {}
++    fn set_minimized(&self, minimized: bool) {
++        // Helox: Orbital keeps a window that is put away as a hidden one, which its list of windows shows
++        // and brings back. Nothing was done here, and the apps' own button did nothing.
++        let _ = self.set_flag(ORBITAL_FLAG_HIDDEN, minimized);
++    }
+ 
+     #[inline]
+     fn is_minimized(&self) -> Option<bool> {
+-        None
++        self.get_flag(ORBITAL_FLAG_HIDDEN).ok()
+     }
+ 
+     #[inline]

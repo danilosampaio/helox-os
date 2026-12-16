@@ -1,0 +1,23 @@
+# The part of winit, the COSMIC apps' window library, that speaks to Orbital, built with our change
+# (minimize.patch) in place of the one winit's repository has. Its own Cargo.toml takes everything from that
+# repository's; here it stands by itself, and what it shares with the rest of winit comes from the same commit.
+[package]
+name = "winit-orbital"
+version = "0.31.0-beta.2"
+edition = "2024"
+license = "Apache-2.0"
+
+[features]
+serde = ["dep:serde", "bitflags/serde", "smol_str/serde", "dpi/serde"]
+
+[dependencies]
+dpi = { git = "https://github.com/pop-os/winit.git", rev = "9567503" }
+winit-core = { git = "https://github.com/pop-os/winit.git", rev = "9567503" }
+bitflags = "2"
+rwh_06 = { package = "raw-window-handle", version = "0.6", features = ["std"] }
+serde = { version = "1", features = ["serde_derive"], optional = true }
+smol_str = "0.3"
+tracing = { version = "0.1.40", default-features = false }
+libredox = "0.1.12"
+orbclient = { version = "0.3.47", default-features = false }
+redox_event = { package = "redox_event", version = "0.4.5" }

@@ -1,0 +1,47 @@
+---
+title: The minimize button of the COSMIC apps
+description: The minimize button in the file manager, the terminal and the text editor did nothing. Their window library had an empty function where Orbital should have been asked to hide the window.
+---
+
+<Facts
+  part={<>winit, the window library of the COSMIC apps (<a href="https://github.com/pop-os/winit/blob/9567503d34130113e36b0167a2b8829c3756e429/winit-orbital/src/window.rs#L306"><code>winit-orbital/src/window.rs</code></a>), and Orbital</>}
+  patch="cosmic-files/minimize.patch"
+  test="None automatic. Checked in a VM."
+/>
+
+## What was seen
+
+The COSMIC apps (the file manager, the terminal and the text editor) draw their own bar at the top of their
+window, with buttons to minimize, maximize and close. Maximize and close worked. Minimize did nothing. With the
+window maximized nobody noticed: the desktop's strip shows its own buttons then, and that one worked.
+
+## Where it came from
+
+The apps make their windows with winit, a library that speaks to each system's window manager. In its part
+for Orbital, the function that minimizes a window was empty
+([line 306](https://github.com/pop-os/winit/blob/9567503d34130113e36b0167a2b8829c3756e429/winit-orbital/src/window.rs#L306)):
+
+```rust title="winit-orbital/src/window.rs (before the change)"
+fn set_minimized(&self, _minimized: bool) {}
+```
+
+Orbital has no minimized windows, but it has hidden ones, and that is what Helox's strip and Alt+Tab take for
+a window that was put away: they list it and bring it back.
+
+## The change
+
+**In winit**, minimizing a window hides it, through the same message to Orbital that shows and hides windows:
+
+```rust title="winit-orbital/src/window.rs (after the change)"
+fn set_minimized(&self, minimized: bool) {
+    let _ = self.set_flag(ORBITAL_FLAG_HIDDEN, minimized);
+}
+```
+
+**In Orbital** (`orbital/9f-put-away-by-itself.patch`), a window that its own program hides passes the
+keyboard to the next window in sight. Only one hidden from the strip did; the other went on getting the
+keys, out of sight.
+
+Helox used to take these three apps ready-made from Redox. It now compiles them, with a copy of winit's part
+for Orbital that has this change
+([`recipe/cosmic/winit-orbital`](https://github.com/danilosampaio/helox-os/tree/main/recipe/cosmic/winit-orbital)).

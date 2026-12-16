@@ -33,9 +33,11 @@ HERE = Path(__file__).resolve().parent
 RECIPES = HERE / "redox" / "recipes"
 DOCS = HERE / "docs" / "redox" / "README.md"
 # What build-image.sh copies into a source from beside its recipe (ours, kept elsewhere in this
-# repository: the wireless crates of wifi/, Redox's ACPI crate with our change of recipe/base/acpi/).
+# repository: the wireless crates of wifi/, Redox's ACPI crate with our change of recipe/base/acpi/,
+# and the COSMIC apps' window library with that of recipe/cosmic/winit-orbital/).
 # A file there that is as its copy is not an edit.
 COPIED = {"base": {"drivers/net/": "helox-wifi/", "helox-acpi/": "helox-acpi/"}}
+COPIED |= {app: {"helox-winit-orbital/": "helox-winit-orbital/"} for app in ("cosmic-edit", "cosmic-files", "cosmic-term")}
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:

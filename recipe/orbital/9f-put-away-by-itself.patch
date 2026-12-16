@@ -1,0 +1,43 @@
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -380,19 +380,6 @@
+             }
+             "hide" => {
+                 self.handle_window_set_flag(id, WindowFlag::Hidden, true)?;
+-                if self.order.focused() == Some(id) {
+-                    // The keyboard goes to the next window in sight, or to the desktop behind them.
+-                    let in_sight = |zorder: WindowZOrder| {
+-                        self.order.focus_order().find(|other| {
+-                            self.windows
+-                                .get(other)
+-                                .is_some_and(|window| !window.hidden && window.zorder == zorder)
+-                        })
+-                    };
+-                    if let Some(next) = in_sight(WindowZOrder::Normal).or(in_sight(WindowZOrder::Back)) {
+-                        self.give_focus(next);
+-                    }
+-                }
+             }
+             "close" => {
+                 if let Some(window) = self.windows.get_mut(&id) {
+@@ -625,6 +612,20 @@
+         if value && flag == WindowFlag::Front {
+             self.give_focus(id);
+         }
++        // One that is put away, by the desktop or by its own program (the button in the bar that the COSMIC
++        // apps draw), leaves the keyboard to the next window in sight, or to the desktop behind them.
++        if value && flag == WindowFlag::Hidden && self.order.focused() == Some(id) {
++            let in_sight = |zorder: WindowZOrder| {
++                self.order.focus_order().find(|other| {
++                    self.windows
++                        .get(other)
++                        .is_some_and(|window| !window.hidden && window.zorder == zorder)
++                })
++            };
++            if let Some(next) = in_sight(WindowZOrder::Normal).or(in_sight(WindowZOrder::Back)) {
++                self.give_focus(next);
++            }
++        }
+         Ok(())
+     }
+ 

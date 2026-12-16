@@ -1,0 +1,25 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index f854bc7..fca0f99 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -8691,7 +8691,6 @@ dependencies = [
+ [[package]]
+ name = "winit-orbital"
+ version = "0.31.0-beta.2"
+-source = "git+https://github.com/pop-os/winit.git?rev=9567503#9567503d34130113e36b0167a2b8829c3756e429"
+ dependencies = [
+  "bitflags 2.13.2",
+  "dpi",
+diff --git a/Cargo.toml b/Cargo.toml
+index d930fc6..df1a1b0 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -181,3 +181,8 @@ members = ["cosmic-files-applet", "cosmic-files-thumbnailer"]
+ [workspace.dependencies]
+ image = "0.25"
+ log = "0.4"
++
++# Helox: the part of winit that speaks to Orbital, with the change that lets a window be put away from the
++# button in its own bar (recipe/cosmic/winit-orbital; build-image.sh puts it here).
++[patch."https://github.com/pop-os/winit.git"]
++winit-orbital = { path = "helox-winit-orbital" }

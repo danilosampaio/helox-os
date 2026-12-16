@@ -134,6 +134,28 @@ if [ -d "$base/source" ] && ! diff -rq "$base/helox-acpi" "$base/source/helox-ac
     rm -rf "$base/source/helox-acpi"
     cp -r "$base/helox-acpi" "$base/source/helox-acpi"
 fi
+# The COSMIC apps (file manager, terminal, text editor) are built here for one change to the window library
+# they share, winit: its part for Orbital, taken at the commit their Cargo.lock names, with our change and a
+# Cargo.toml of its own (recipe/cosmic/winit-orbital). Each app's patch tells cargo to build with this copy.
+winit_rev=9567503d34130113e36b0167a2b8829c3756e429
+winit="$here/redox/build/helox-winit-source"
+if [ "$(git -C "$winit" rev-parse HEAD 2> /dev/null || true)" != "$winit_rev" ]; then
+    rm -rf "$winit"
+    git init -q "$winit"
+    git -C "$winit" fetch -q --depth 1 https://github.com/pop-os/winit.git "$winit_rev"
+    git -C "$winit" checkout -q FETCH_HEAD
+fi
+for app in cosmic-edit cosmic-files cosmic-term; do
+    theirs="$here/redox/recipes/cosmic/$app"
+    rm -rf "$theirs/helox-winit-orbital"
+    mkdir -p "$theirs/helox-winit-orbital"
+    cp -r "$winit/winit-orbital/src" "$winit/LICENSE" "$here/recipe/cosmic/winit-orbital/Cargo.toml" "$theirs/helox-winit-orbital/"
+    git -C "$here/redox" apply --directory="recipes/cosmic/$app/helox-winit-orbital" "$here/recipe/cosmic/winit-orbital/minimize.patch"
+    if [ -d "$theirs/source" ] && ! diff -rq "$theirs/helox-winit-orbital" "$theirs/source/helox-winit-orbital" > /dev/null 2>&1; then
+        rm -rf "$theirs/source/helox-winit-orbital"
+        cp -r "$theirs/helox-winit-orbital" "$theirs/source/helox-winit-orbital"
+    fi
+done
 # The image configuration, with the list of what our recipes depend on, each marked as prebuilt.
 python3 - "$here/redox/recipes" "$here/config/my-webdesk.toml" "$here/redox/config/x86_64/my-webdesk.toml" "$here/recipe" <<'PY'
 import pathlib, re, secrets, sys, tomllib
@@ -165,6 +187,10 @@ for folder in changed:
         copy = "".join(copies)
         text, found = re.subn(r'(?m)^(cd "\$\{COOKBOOK_SOURCE\}" && make install-base)', lambda line: copy + line.group(1), text, count=1)
         assert found == 1, "the base recipe's script changed upstream: look at it again"
+    if folder.name.startswith("cosmic-"):
+        copy = 'rm -rf "${COOKBOOK_SOURCE}/helox-winit-orbital" && cp -r "${COOKBOOK_RECIPE}/helox-winit-orbital" "${COOKBOOK_SOURCE}/helox-winit-orbital"\n'
+        text, found = re.subn(r'(?m)^(cookbook_cargo )', lambda line: copy + line.group(1), text.replace(copy, ""), count=1)
+        assert found == 1, f"the {folder.name} recipe's script changed upstream: look at it again"
     recipe.write_text(text)
 
 # Firefox comes prebuilt, and Redox's server builds it from a newer recipe than the one this tree has, whose
@@ -260,6 +286,9 @@ if [ "${PINNED:-}" = 1 ]; then
             cp -r "$theirs/helox-wifi/." "$theirs/source/drivers/net/"
             cp -r "$theirs/helox-acpi" "$theirs/source/helox-acpi"
         fi
+        if [ -d "$theirs/helox-winit-orbital" ]; then
+            cp -r "$theirs/helox-winit-orbital" "$theirs/source/helox-winit-orbital"
+        fi
     done
     # What is built from source although the image takes Redox's packages: what the server has no
     # package of (gperf, of which only the recipe is there), and every tool the build runs on this machine
@@ -278,6 +307,9 @@ for path in (here / "redox/recipes").glob("**/recipe.toml"):
         recipes.setdefault(path.parent.name, tomllib.loads(path.read_text()) | {"folder": path.parent})
 
 def dependencies(name):
+        if [ -d "$theirs/helox-winit-orbital" ]; then
+            cp -r "$theirs/helox-winit-orbital" "$theirs/source/helox-winit-orbital"
+        fi
     recipe = recipes.get(name, {})
     build, package = recipe.get("build") or {}, recipe.get("package") or {}
     return (build.get("dependencies") or []) + (build.get("dev-dependencies") or []) + (package.get("dependencies") or [])

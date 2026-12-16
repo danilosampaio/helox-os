@@ -3,6 +3,7 @@
   "pages": [
     "wheel-under-pointer",
     "key-letter-with-ctrl",
-    "screen-when-drawn"
+    "screen-when-drawn",
+    "cosmic-minimize"
   ]
 }
