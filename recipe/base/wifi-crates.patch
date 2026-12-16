@@ -1,8 +1,8 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 51aaa5b..cd88188 100644
+index 2710857..c646c73 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -1151,6 +1151,10 @@ dependencies = [
+@@ -1150,6 +1150,10 @@ dependencies = [
   "redox_syscall 0.9.5",
  ]
  
@@ -13,7 +13,7 @@ index 51aaa5b..cd88188 100644
  [[package]]
  name = "ihdad"
  version = "0.1.0"
-@@ -1283,6 +1287,24 @@ version = "1.0.19"
+@@ -1282,6 +1286,24 @@ version = "1.0.19"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
  
@@ -50,7 +50,7 @@ index 51aaa5b..cd88188 100644
  name = "xhcid"
  version = "0.1.0"
 diff --git a/Cargo.toml b/Cargo.toml
-index 202fd17..29d1c51 100644
+index ae7f383..347c156 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -51,9 +51,12 @@ members = [

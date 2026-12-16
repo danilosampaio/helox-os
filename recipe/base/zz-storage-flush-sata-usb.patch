@@ -1,6 +1,8 @@
+diff --git a/drivers/storage/ahcid/src/ahci/disk_ata.rs b/drivers/storage/ahcid/src/ahci/disk_ata.rs
+index b3caf83..b70e4b8 100644
 --- a/drivers/storage/ahcid/src/ahci/disk_ata.rs
 +++ b/drivers/storage/ahcid/src/ahci/disk_ata.rs
-@@ -28,6 +28,8 @@
+@@ -28,6 +28,8 @@ pub struct DiskATA {
      ctbas: [Dma<HbaCmdTable>; 32],
      _fb: Dma<[u8; 256]>,
      buf: Dma<[u8; 256 * 512]>,
@@ -9,15 +11,15 @@
  }
  
  impl DiskATA {
-@@ -56,6 +58,7 @@
+@@ -56,6 +58,7 @@ impl DiskATA {
              ctbas,
              _fb: fb,
-             buf: buf,
+             buf,
 +            flushes: true,
          })
      }
  
-@@ -182,4 +185,18 @@
+@@ -179,4 +182,18 @@ impl Disk for DiskATA {
              }
          }
      }
@@ -36,9 +38,11 @@
 +        Ok(())
 +    }
  }
+diff --git a/drivers/storage/ahcid/src/ahci/hba.rs b/drivers/storage/ahcid/src/ahci/hba.rs
+index 71c59e2..82d0192 100644
 --- a/drivers/storage/ahcid/src/ahci/hba.rs
 +++ b/drivers/storage/ahcid/src/ahci/hba.rs
-@@ -15,6 +15,9 @@
+@@ -15,6 +15,9 @@ const ATA_CMD_WRITE_DMA_EXT: u8 = 0x35;
  const ATA_CMD_IDENTIFY: u8 = 0xEC;
  const ATA_CMD_IDENTIFY_PACKET: u8 = 0xA1;
  const ATA_CMD_PACKET: u8 = 0xA0;
@@ -48,7 +52,7 @@
  const ATA_DEV_BUSY: u8 = 0x80;
  const ATA_DEV_DRQ: u8 = 0x08;
  
-@@ -319,6 +322,31 @@
+@@ -314,6 +317,31 @@ impl HbaPort {
          })
      }
  
@@ -80,9 +84,11 @@
      /// Send ATAPI packet
      pub fn atapi_dma(
          &mut self,
+diff --git a/drivers/storage/ahcid/src/ahci/mod.rs b/drivers/storage/ahcid/src/ahci/mod.rs
+index 4d8cc8c..2f0e495 100644
 --- a/drivers/storage/ahcid/src/ahci/mod.rs
 +++ b/drivers/storage/ahcid/src/ahci/mod.rs
-@@ -40,6 +40,13 @@
+@@ -40,6 +40,13 @@ impl Disk for AnyDisk {
              Self::Atapi(a) => a.write(base, buffer).await,
          }
      }
@@ -96,9 +102,11 @@
  }
  
  pub fn disks(base: usize, name: &str) -> (&'static mut HbaMem, Vec<AnyDisk>) {
+diff --git a/drivers/storage/usbscsid/src/main.rs b/drivers/storage/usbscsid/src/main.rs
+index c9aef84..2f117fb 100644
 --- a/drivers/storage/usbscsid/src/main.rs
 +++ b/drivers/storage/usbscsid/src/main.rs
-@@ -108,6 +108,7 @@
+@@ -108,6 +108,7 @@ fn main() {
              UsbDisk {
                  scsi: &mut scsi,
                  protocol: &mut *protocol,
@@ -106,7 +114,7 @@
              },
          )]),
          &driver_block::FuturesExecutor,
-@@ -136,6 +137,9 @@
+@@ -136,6 +137,9 @@ fn main() {
  struct UsbDisk<'a> {
      scsi: &'a mut Scsi,
      protocol: &'a mut dyn Protocol,
@@ -116,7 +124,7 @@
  }
  
  impl Disk for UsbDisk<'_> {
-@@ -166,4 +170,14 @@
+@@ -166,4 +170,14 @@ impl Disk for UsbDisk<'_> {
              }
          }
      }
@@ -131,9 +139,11 @@
 +        Ok(())
 +    }
  }
+diff --git a/drivers/storage/usbscsid/src/scsi/mod.rs b/drivers/storage/usbscsid/src/scsi/mod.rs
+index 9bcb6fa..06e1b10 100644
 --- a/drivers/storage/usbscsid/src/scsi/mod.rs
 +++ b/drivers/storage/usbscsid/src/scsi/mod.rs
-@@ -121,6 +121,20 @@
+@@ -121,6 +121,20 @@ impl Scsi {
          }
          Err(ScsiError::Unsupported("the disk refused the command"))
      }

@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react';
 
-/** The head of a page about one fix: which part of Redox, our patch, and the test that guards it. */
-export function Facts({ part, patch, test }: { part: ReactNode; patch: string; test: ReactNode }) {
+/** The head of a page about one fix: which part of Redox, our patch (or `instead`, when Redox has the change itself now), and the test that guards it. */
+export function Facts({ part, patch, instead, test }: { part: ReactNode; patch?: string; instead?: ReactNode; test: ReactNode }) {
   const rows: [string, ReactNode][] = [
     ['Part of Redox', part],
-    ['Our change', <a key="patch" href={`https://github.com/danilosampaio/helox-os/blob/main/recipe/${patch}`}><code>recipe/{patch}</code></a>],
+    ['Our change', instead ?? <a key="patch" href={`https://github.com/danilosampaio/helox-os/blob/main/recipe/${patch}`}><code>recipe/{patch}</code></a>],
     ['Test', test],
   ];
   return (

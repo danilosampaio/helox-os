@@ -255,7 +255,7 @@ fn daemon(daemon: daemon::Daemon, mut pcid_handle: PciFunctionHandle) -> ! {
         }
         // An error here is the stack not taking notice of waiting frames just now; it is told
         // again on the next turn.
-        if let Err(error) = net.tick() {
+        if let Err(error) = net.tick().and_then(|()| net.notify_readers()) {
             log::debug!("network scheme: {error}");
         }
     }

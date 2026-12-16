@@ -1,6 +1,58 @@
+diff --git a/drivers/usb/xhcid/src/xhci/device/enumerator.rs b/drivers/usb/xhcid/src/xhci/device/enumerator.rs
+index 36fa008..f0f3f55 100644
+--- a/drivers/usb/xhcid/src/xhci/device/enumerator.rs
++++ b/drivers/usb/xhcid/src/xhci/device/enumerator.rs
+@@ -7,6 +7,7 @@ use log::{debug, info, warn};
+ use syscall::EAGAIN;
+ 
+ use crate::xhci::port::PortFlags;
++use crate::xhci::transfer::irq_reactor::block_on;
+ use crate::xhci::{PortId, Xhci};
+ 
+ pub struct DeviceEnumerationRequest {
+@@ -109,7 +110,7 @@ impl<const N: usize> DeviceEnumerator<N> {
+                     }
+                 }
+ 
+-                let result = futures::executor::block_on(self.hci.attach_device(port_id));
++                let result = block_on(self.hci.attach_device(port_id));
+                 match result {
+                     Ok(_) => {
+                         info!("Device on port {} was attached", port_id);
+@@ -128,7 +129,7 @@ impl<const N: usize> DeviceEnumerator<N> {
+                     port_id,
+                     self.hci.get_pls(port_id)
+                 );
+-                let result = futures::executor::block_on(self.hci.detach_device(port_id));
++                let result = block_on(self.hci.detach_device(port_id));
+                 match result {
+                     Ok(was_connected) => {
+                         if was_connected {
+diff --git a/drivers/usb/xhcid/src/xhci/scheme.rs b/drivers/usb/xhcid/src/xhci/scheme.rs
+index 96b4631..6619c1b 100644
+--- a/drivers/usb/xhcid/src/xhci/scheme.rs
++++ b/drivers/usb/xhcid/src/xhci/scheme.rs
+@@ -22,7 +22,6 @@ use std::sync::atomic;
+ use std::{cmp, str};
+ 
+ use common::io::Io;
+-use futures::executor::block_on;
+ use log::{info, trace};
+ use redox_scheme::scheme::SchemeSync;
+ use redox_scheme::{CallerCtx, OpenResult};
+@@ -43,6 +42,7 @@ use super::context::{
+ };
+ pub use super::device::descriptors::AnyDescriptor;
+ pub use super::transfer::{div_round_up, handle_event_trb, handle_transfer_event_trb, ControlFlow};
++use super::transfer::irq_reactor::block_on;
+ use super::{port, usb, EndpNum, PortId, Xhci};
+ use crate::driver_interface::*;
+ 
+diff --git a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
+index da5f70b..516dfcf 100644
 --- a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
 +++ b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,7 @@ use std::future::Future;
  use std::io::prelude::*;
  use std::os::unix::io::AsRawFd;
  use std::pin::Pin;
@@ -8,7 +60,7 @@
  use std::sync::{Arc, Mutex};
  use std::task;
  
-@@ -96,6 +97,8 @@
+@@ -96,6 +97,8 @@ pub struct IrqReactor<const N: usize> {
      irq_receiver: Receiver<NewPendingTrb>,
      device_enumerator_sender: Sender<DeviceEnumerationRequest>,
      states: Vec<State>,
@@ -17,7 +69,7 @@
      // TODO: Since the IRQ reactor is the only part of this driver that gets event TRBs, perhaps
      // the event ring should be owned here?
  }
-@@ -106,8 +109,14 @@
+@@ -106,8 +109,14 @@ enum EventProcessResult {
      NoEvent,
      EventRingFull,
      RegularEvent,
@@ -32,7 +84,7 @@
  impl<const N: usize> IrqReactor<N> {
      pub fn new(hci: Arc<Xhci<N>>, irq_file: Option<InterruptVector>) -> Self {
          let device_enumerator_sender = hci.device_enumerator_sender.clone();
-@@ -119,6 +128,7 @@
+@@ -119,6 +128,7 @@ impl<const N: usize> IrqReactor<N> {
              irq_receiver,
              device_enumerator_sender,
              states: Vec::new(),
@@ -40,7 +92,7 @@
          }
      }
      // TODO: Configure the amount of time wait when no more work can be done (for IRQ-less polling).
-@@ -145,9 +155,9 @@
+@@ -145,9 +155,9 @@ impl<const N: usize> IrqReactor<N> {
  
              loop {
                  match self.process_one_event(&mut event_ring, &mut event_trb_index) {
@@ -53,7 +105,7 @@
                      EventProcessResult::RegularEvent => {}
                  }
              }
-@@ -244,6 +254,7 @@
+@@ -244,6 +254,7 @@ impl<const N: usize> IrqReactor<N> {
                          loop {
                              match self.process_one_event(&mut event_ring, &mut event_trb_index) {
                                  EventProcessResult::NoEvent => break,
@@ -61,7 +113,7 @@
                                  EventProcessResult::EventRingFull
                                  | EventProcessResult::RegularEvent => {}
                              }
-@@ -264,6 +275,7 @@
+@@ -264,6 +275,7 @@ impl<const N: usize> IrqReactor<N> {
                      EventProcessResult::RegularEvent => {
                          count += 1;
                      }
@@ -69,7 +121,7 @@
                  }
              }
          }
-@@ -306,7 +318,25 @@
+@@ -306,7 +318,25 @@ impl<const N: usize> IrqReactor<N> {
              } //TODO Handle the other unprompted events
              _ => {
                  trace!("Received a non-status trb");
@@ -96,7 +148,7 @@
              }
          }
  
-@@ -383,7 +413,8 @@
+@@ -383,7 +413,8 @@ impl<const N: usize> IrqReactor<N> {
                  .inspect(|req| trace!("Received request: {:X?}", req)),
          );
      }
@@ -106,7 +158,7 @@
          //TODO: handle TRBs without an attached state
  
          trace!("ACK TRB {:X?}", trb);
-@@ -426,7 +457,7 @@
+@@ -426,7 +457,7 @@ impl<const N: usize> IrqReactor<N> {
                              event_trb: trb.clone(),
                          }));
  
@@ -115,7 +167,7 @@
                      } else if trb.completion_trb_pointer().is_none() {
                          warn!("Command TRB somehow resulted in an error that only can be caused by transfer TRBs. Ignoring event TRB: {:?}.", trb);
                      }
-@@ -455,7 +486,7 @@
+@@ -455,7 +486,7 @@ impl<const N: usize> IrqReactor<N> {
                                          src_trb: src_trb,
                                          event_trb: trb.clone(),
                                      }));
@@ -124,7 +176,7 @@
                                  }
                              }
                              None => {
-@@ -471,7 +502,7 @@
+@@ -471,7 +502,7 @@ impl<const N: usize> IrqReactor<N> {
                                  // regular commands and transfers, and send the error TRB to all of them, or
                                  // possibly an error code wrapped in a Result.
                                  self.acknowledge_failed_transfer_trbs(trb);
@@ -133,7 +185,7 @@
                              }
                          }
                      }
-@@ -492,7 +523,7 @@
+@@ -492,7 +523,7 @@ impl<const N: usize> IrqReactor<N> {
                  StateKind::Other(trb_type) if trb_type as u8 == trb.trb_type() => {
                      let state = self.states.remove(index);
                      state.finish(None);
@@ -142,7 +194,7 @@
                  }
  
                  _ => (),
-@@ -500,12 +531,7 @@
+@@ -500,12 +531,7 @@ impl<const N: usize> IrqReactor<N> {
  
              index += 1;
          }
@@ -156,7 +208,7 @@
      }
      fn acknowledge_failed_transfer_trbs(&mut self, trb: Trb) {
          let mut index = 0;
-@@ -631,6 +657,45 @@
+@@ -631,6 +657,45 @@ impl Future for EventTrbFuture {
      }
  }
  
@@ -202,49 +254,3 @@
  impl<const N: usize> Xhci<N> {
      pub fn get_transfer_trb(&self, paddr: u64, id: RingId) -> Option<Trb> {
          self.with_ring(id, |ring| ring.phys_addr_to_entry(self.cap.ac64(), paddr))
---- a/drivers/usb/xhcid/src/xhci/scheme.rs
-+++ b/drivers/usb/xhcid/src/xhci/scheme.rs
-@@ -22,7 +22,6 @@
- use std::{cmp, str};
- 
- use common::io::Io;
--use futures::executor::block_on;
- use log::{info, trace};
- use redox_scheme::scheme::SchemeSync;
- use redox_scheme::{CallerCtx, OpenResult};
-@@ -43,6 +42,7 @@
- };
- pub use super::device::descriptors::AnyDescriptor;
- pub use super::transfer::{div_round_up, handle_event_trb, handle_transfer_event_trb, ControlFlow};
-+use super::transfer::irq_reactor::block_on;
- use super::{port, usb, EndpNum, PortId, Xhci};
- use crate::driver_interface::*;
- 
---- a/drivers/usb/xhcid/src/xhci/device/enumerator.rs
-+++ b/drivers/usb/xhcid/src/xhci/device/enumerator.rs
-@@ -7,6 +7,7 @@
- use syscall::EAGAIN;
- 
- use crate::xhci::port::PortFlags;
-+use crate::xhci::transfer::irq_reactor::block_on;
- use crate::xhci::{PortId, Xhci};
- 
- pub struct DeviceEnumerationRequest {
-@@ -109,7 +110,7 @@
-                     }
-                 }
- 
--                let result = futures::executor::block_on(self.hci.attach_device(port_id));
-+                let result = block_on(self.hci.attach_device(port_id));
-                 match result {
-                     Ok(_) => {
-                         info!("Device on port {} was attached", port_id);
-@@ -128,7 +129,7 @@
-                     port_id,
-                     self.hci.get_pls(port_id)
-                 );
--                let result = futures::executor::block_on(self.hci.detach_device(port_id));
-+                let result = block_on(self.hci.detach_device(port_id));
-                 match result {
-                     Ok(was_connected) => {
-                         if was_connected {

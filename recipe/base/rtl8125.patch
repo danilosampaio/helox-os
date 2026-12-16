@@ -637,7 +637,7 @@ index 0000000..3610ee1
 +    }
 +}
 diff --git a/drivers/net/rtl8168d/src/main.rs b/drivers/net/rtl8168d/src/main.rs
-index c660bef..7df1478 100644
+index 0feea1b..a68bafa 100644
 --- a/drivers/net/rtl8168d/src/main.rs
 +++ b/drivers/net/rtl8168d/src/main.rs
 @@ -1,5 +1,7 @@
@@ -795,20 +795,20 @@ index c660bef..7df1478 100644
 -                if unsafe { scheme.adapter_mut().irq() } {
 -                    irq_file.irq_handle().write(&mut irq).unwrap();
 -
--                    scheme.tick().unwrap();
+-                    scheme.notify_readers().unwrap();
 -                }
 +                // Taken note of whatever the chip then says: an interrupt that is left without
 +                // this answer may be the last one the kernel passes on.
 +                unsafe { scheme.adapter_mut().irq(true) };
 +                irq_file.irq_handle().write(&mut irq).unwrap();
-+                scheme.tick().unwrap();
++                scheme.notify_readers().unwrap();
 +                scheme.adapter_mut().listen();
 +            }
 +            Source::Time => {
 +                let mut time = [0; 16];
 +                let _ = time_file.read(&mut time);
 +                unsafe { scheme.adapter_mut().irq(false) };
-+                scheme.tick().unwrap();
++                scheme.notify_readers().unwrap();
 +                scheme.adapter_mut().listen();
 +                arm_timer(&mut time_file, LOOK);
              }

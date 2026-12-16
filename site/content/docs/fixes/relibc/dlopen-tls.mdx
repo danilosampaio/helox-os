@@ -71,9 +71,11 @@ mends it.
 
 ## The change
 
-- The number of libraries loaded at the start is kept (`STATIC_TLS_MODULES`). Only those go into a thread's
-  static block; the blocks of the others stay empty until the thread uses them, and are then allocated for
-  that thread in `__tls_get_addr`.
+- Only the libraries loaded at the start go into a thread's static block; the blocks of the others stay empty
+  until the thread uses them, and are then allocated for that thread in `__tls_get_addr`. Redox mends this, the
+  first of the three, itself since its commit [`db7b4f30`](https://gitlab.redox-os.org/redox-os/relibc/-/commit/db7b4f30)
+  (it marks each library that came with `dlopen`), and Helox relies on that since 2026-12-15. The rest is
+  Helox's.
 - The newest list is kept for the whole process (`LATEST_MASTERS`). A thread takes it over when it is asked
   for a library past the end of its own list, when it makes a new thread, and before it adds the libraries
   of its own `dlopen`. Older lists are never freed: another thread may still be reading one.
@@ -85,9 +87,6 @@ if ti.ti_module > tcb.masters().map_or(0, |masters| masters.len()) {
     tcb.refresh_masters();
 }
 ```
-
-`./patches.py upstream` finds that Redox has since mended threads made after a `dlopen` with wrong
-thread-local variables, its own way.
 
 ## The test that stands guard
 

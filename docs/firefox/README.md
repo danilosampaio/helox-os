@@ -27,8 +27,8 @@ first line, tried 2026-12-04 with every package up to date). What it took to mak
   the window asks the program to close (so it can ask about what is unsaved); a second press does not
   wait. Keys go by the layout chosen in Settings (the session passes its name on, `XKB_DEFAULT_LAYOUT`).
   `WEBDESK_WAYLAND_LOG=1` makes it print what Orbital tells it.
-- **The C library.** Twelve patches to Redox's (`recipe/relibc/`, the table below): one is Redox's own fix,
-  newer than the library the packages are built with; the others are ours. Without the first four
+- **The C library.** Patches to Redox's (`recipe/relibc/`, the table below). The first, for a `dlopen` inside
+  another, is in Redox itself now, and so is part of the second and the third; without those four
   Firefox does not get to a window. Without the fifth and sixth it does, slowly and at a price: four to
   eight of its threads span for ever at full speed, and the page took 70 to 90 seconds to show in a VM
   with four processors, where it now takes about ten.

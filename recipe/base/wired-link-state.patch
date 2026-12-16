@@ -1,6 +1,8 @@
+diff --git a/drivers/net/driver-network/src/lib.rs b/drivers/net/driver-network/src/lib.rs
+index 3e1143c..f1c7a98 100644
 --- a/drivers/net/driver-network/src/lib.rs
 +++ b/drivers/net/driver-network/src/lib.rs
-@@ -27,6 +27,13 @@
+@@ -27,6 +27,13 @@ pub trait NetworkAdapter {
      // FIXME support back pressure on writes by returning EWOULDBLOCK or not
      // returning from the write syscall until there is room.
      fn write_packet(&mut self, buf: &[u8]) -> Result<usize>;
@@ -14,7 +16,7 @@
  }
  
  pub struct NetworkScheme<T: NetworkAdapter> {
-@@ -122,6 +129,7 @@
+@@ -117,6 +124,7 @@ resource_scheme! {
          SchemeRoot(SchemeRoot<T>),
          Data(Data<T>),
          Mac(Mac<T>),
@@ -22,7 +24,7 @@
      }
  }
  
-@@ -168,6 +176,10 @@
+@@ -163,6 +171,10 @@ impl<T: NetworkAdapter> ResourceSync for SchemeRoot<T> {
                  NetworkResource::Mac(Mac(PhantomData)),
                  NewFdFlags::POSITIONED,
              ),
@@ -33,7 +35,7 @@
              _ => return Err(Error::new(EINVAL)),
          };
  
-@@ -284,3 +296,54 @@
+@@ -279,3 +291,54 @@ impl<T: NetworkAdapter> ResourceSync for Mac<T> {
          Ok(())
      }
  }
@@ -88,9 +90,41 @@
 +        Ok(())
 +    }
 +}
+diff --git a/drivers/net/e1000d/src/device.rs b/drivers/net/e1000d/src/device.rs
+index 09af87a..02bf4ed 100644
+--- a/drivers/net/e1000d/src/device.rs
++++ b/drivers/net/e1000d/src/device.rs
+@@ -120,6 +120,10 @@ impl NetworkAdapter for Intel8254x {
+         self.mac_address
+     }
+ 
++    fn link_is_up(&mut self) -> Option<bool> {
++        Some(unsafe { self.read_reg(STATUS) } & 2 == 2)
++    }
++
+     fn available_for_read(&mut self) -> usize {
+         let desc = unsafe { &*(self.receive_ring.as_ptr().add(self.receive_index) as *const Rd) };
+ 
+diff --git a/drivers/net/rtl8168d/src/device.rs b/drivers/net/rtl8168d/src/device.rs
+index 10c7bf9..1e39101 100644
+--- a/drivers/net/rtl8168d/src/device.rs
++++ b/drivers/net/rtl8168d/src/device.rs
+@@ -84,6 +84,10 @@ impl NetworkAdapter for Rtl8168 {
+         self.mac_address
+     }
+ 
++    fn link_is_up(&mut self) -> Option<bool> {
++        Some(self.regs.phys_sts.read() & 1 << 1 != 0)
++    }
++
+     fn available_for_read(&mut self) -> usize {
+         self.next_read()
+     }
+diff --git a/drivers/net/rtl8168d/src/device8125.rs b/drivers/net/rtl8168d/src/device8125.rs
+index 3610ee1..29fab26 100644
 --- a/drivers/net/rtl8168d/src/device8125.rs
 +++ b/drivers/net/rtl8168d/src/device8125.rs
-@@ -104,6 +104,10 @@
+@@ -104,6 +104,10 @@ pub struct Rtl8125 {
      counts: Counts,
      /// Interrupts since the clock last looked.
      since_look: u32,
@@ -101,7 +135,7 @@
  }
  
  /// What the driver did since it started, said in the log every ten seconds in which any of it
-@@ -127,8 +131,10 @@
+@@ -127,8 +131,10 @@ struct Counts {
      received_bad: u64,
      sent: u64,
      sent_bytes: u64,
@@ -113,7 +147,7 @@
  }
  
  impl NetworkAdapter for Rtl8125 {
-@@ -136,6 +142,10 @@
+@@ -136,6 +142,10 @@ impl NetworkAdapter for Rtl8125 {
          self.mac_address
      }
  
@@ -124,7 +158,7 @@
      fn available_for_read(&mut self) -> usize {
          self.catch_up();
          self.next_read()
-@@ -181,8 +191,16 @@
+@@ -181,8 +191,16 @@ impl NetworkAdapter for Rtl8125 {
              return Err(Error::new(EMSGSIZE));
          }
  
@@ -143,7 +177,7 @@
          let wait = Instant::now();
          while self.transmit_ring[self.transmit_i].ctrl.readf(OWN) {
              if wait.elapsed() > Duration::from_millis(20) {
-@@ -239,6 +257,8 @@
+@@ -239,6 +257,8 @@ impl Rtl8125 {
              mac_address: [0; 6],
              counts: Counts::default(),
              since_look: 0,
@@ -152,7 +186,7 @@
          };
  
          module.init()?;
-@@ -356,8 +376,25 @@
+@@ -356,8 +376,25 @@ impl Rtl8125 {
                  self.counts.by_cause[bit] += 1;
              }
          }
@@ -179,7 +213,7 @@
          }
          self.report();
          isr & INTERRUPTS != 0
-@@ -412,9 +449,9 @@
+@@ -412,9 +449,9 @@ impl Rtl8125 {
                  .map(|(bit, n)| format!("{bit}:{n}")).collect::<Vec<_>>().join(" ");
              let waiting = (0..self.receive_ring.len()).filter(|i| !self.receive_ring[*i].ctrl.readf(OWN)).count();
              log::info!(
@@ -191,7 +225,7 @@
                  self.link()
              );
              *said = Some((Instant::now(), c));
-@@ -512,7 +549,12 @@
+@@ -512,7 +549,12 @@ impl Rtl8125 {
          if let Some(rd) = self.receive_ring.last_mut() {
              rd.ctrl.writef(EOR, true);
          }
@@ -204,7 +238,7 @@
              self.transmit_ring[i]
                  .buffer_low
                  .write(self.transmit_buffer[i].physical() as u32);
-@@ -615,6 +657,7 @@
+@@ -615,6 +657,7 @@ impl Rtl8125 {
          self.w32(INTR_STATUS, 0xFFFF_FFFF);
          self.w32(INTR_MASK, INTERRUPTS);
  
@@ -212,22 +246,11 @@
          log::info!("RTL8125 started, link {}", self.link());
          Ok(())
      }
---- a/drivers/net/rtl8168d/src/device.rs
-+++ b/drivers/net/rtl8168d/src/device.rs
-@@ -84,6 +84,10 @@
-         self.mac_address
-     }
- 
-+    fn link_is_up(&mut self) -> Option<bool> {
-+        Some(self.regs.phys_sts.read() & 1 << 1 != 0)
-+    }
-+
-     fn available_for_read(&mut self) -> usize {
-         self.next_read()
-     }
+diff --git a/drivers/net/rtl8168d/src/main.rs b/drivers/net/rtl8168d/src/main.rs
+index a68bafa..9e240ea 100644
 --- a/drivers/net/rtl8168d/src/main.rs
 +++ b/drivers/net/rtl8168d/src/main.rs
-@@ -83,6 +83,13 @@
+@@ -83,6 +83,13 @@ impl NetworkAdapter for Device {
              Device::Rtl8125(device) => device.write_packet(buf),
          }
      }
@@ -241,22 +264,64 @@
  }
  
  use std::ops::{Add, Div, Rem};
---- a/drivers/net/e1000d/src/device.rs
-+++ b/drivers/net/e1000d/src/device.rs
-@@ -120,6 +120,10 @@
-         self.mac_address
+diff --git a/netstack/src/link/ethernet.rs b/netstack/src/link/ethernet.rs
+index dbbdbb6..c167724 100644
+--- a/netstack/src/link/ethernet.rs
++++ b/netstack/src/link/ethernet.rs
+@@ -421,4 +421,8 @@ impl LinkDevice for EthernetLink {
+         let IpCidr::Ipv4(addr) = addr;
+         self.ip_address = Some(addr);
+     }
++
++    fn clear_ip_address(&mut self) {
++        self.ip_address = None;
++    }
+ }
+diff --git a/netstack/src/link/loopback.rs b/netstack/src/link/loopback.rs
+index b102509..fc17a47 100644
+--- a/netstack/src/link/loopback.rs
++++ b/netstack/src/link/loopback.rs
+@@ -59,4 +59,6 @@ impl LinkDevice for LoopbackDevice {
+     fn set_ip_address(&mut self, _addr: smoltcp::wire::IpCidr) {
+         todo!()
+     }
++
++    fn clear_ip_address(&mut self) {}
+ }
+diff --git a/netstack/src/link/mod.rs b/netstack/src/link/mod.rs
+index e36e331..28cc08b 100644
+--- a/netstack/src/link/mod.rs
++++ b/netstack/src/link/mod.rs
+@@ -29,6 +29,8 @@ pub trait LinkDevice {
+ 
+     fn ip_address(&self) -> Option<IpCidr>;
+     fn set_ip_address(&mut self, addr: IpCidr);
++    /// Helox: back to having no address, as before the first one was given.
++    fn clear_ip_address(&mut self);
+ }
+ 
+ #[derive(Default)]
+diff --git a/netstack/src/router/route_table.rs b/netstack/src/router/route_table.rs
+index 8c4cb2e..16a44c1 100644
+--- a/netstack/src/router/route_table.rs
++++ b/netstack/src/router/route_table.rs
+@@ -73,6 +73,11 @@ impl RouteTable {
+         self.rules.retain(|rule| rule.filter != filter);
      }
  
-+    fn link_is_up(&mut self) -> Option<bool> {
-+        Some(unsafe { self.read_reg(STATUS) } & 2 == 2)
++    /// Helox: every route that leaves by one device, gone (the device lost its address).
++    pub fn remove_device(&mut self, dev: &str) {
++        self.rules.retain(|rule| &*rule.dev != dev);
 +    }
 +
-     fn available_for_read(&mut self) -> usize {
-         let desc = unsafe { &*(self.receive_ring.as_ptr().add(self.receive_index) as *const Rd) };
- 
+     pub fn change_src(&mut self, old_src: IpAddress, new_src: IpAddress) {
+         for rule in self.rules.iter_mut().filter(|rule| rule.src == old_src) {
+             rule.src = new_src;
+diff --git a/netstack/src/scheme/netcfg/mod.rs b/netstack/src/scheme/netcfg/mod.rs
+index 425cca7..cbea586 100644
 --- a/netstack/src/scheme/netcfg/mod.rs
 +++ b/netstack/src/scheme/netcfg/mod.rs
-@@ -174,6 +174,30 @@
+@@ -174,6 +174,30 @@ fn mk_iface_node(
                      Ok(())
                  }
              },
@@ -287,48 +352,3 @@
          }
      }
  }
---- a/netstack/src/link/mod.rs
-+++ b/netstack/src/link/mod.rs
-@@ -29,6 +29,8 @@
- 
-     fn ip_address(&self) -> Option<IpCidr>;
-     fn set_ip_address(&mut self, addr: IpCidr);
-+    /// Helox: back to having no address, as before the first one was given.
-+    fn clear_ip_address(&mut self);
- }
- 
- #[derive(Default)]
---- a/netstack/src/link/ethernet.rs
-+++ b/netstack/src/link/ethernet.rs
-@@ -421,4 +421,8 @@
-         let IpCidr::Ipv4(addr) = addr;
-         self.ip_address = Some(addr);
-     }
-+
-+    fn clear_ip_address(&mut self) {
-+        self.ip_address = None;
-+    }
- }
---- a/netstack/src/link/loopback.rs
-+++ b/netstack/src/link/loopback.rs
-@@ -59,4 +59,6 @@
-     fn set_ip_address(&mut self, _addr: smoltcp::wire::IpCidr) {
-         todo!()
-     }
-+
-+    fn clear_ip_address(&mut self) {}
- }
---- a/netstack/src/router/route_table.rs
-+++ b/netstack/src/router/route_table.rs
-@@ -73,6 +73,11 @@
-         self.rules.retain(|rule| rule.filter != filter);
-     }
- 
-+    /// Helox: every route that leaves by one device, gone (the device lost its address).
-+    pub fn remove_device(&mut self, dev: &str) {
-+        self.rules.retain(|rule| &*rule.dev != dev);
-+    }
-+
-     pub fn change_src(&mut self, old_src: IpAddress, new_src: IpAddress) {
-         for rule in self.rules.iter_mut().filter(|rule| rule.src == old_src) {
-             rule.src = new_src;

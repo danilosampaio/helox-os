@@ -1,7 +1,8 @@
-diff --color -ru a/src/event.rs b/src/event.rs
+diff --git a/src/event.rs b/src/event.rs
+index 8ec4c26d..f2e34f7e 100644
 --- a/src/event.rs
 +++ b/src/event.rs
-@@ -43,6 +43,12 @@
+@@ -43,6 +43,12 @@ impl EventQueue {
          self.queue.is_currently_empty(token)
      }
  
@@ -14,10 +15,11 @@ diff --color -ru a/src/event.rs b/src/event.rs
      pub fn read(&self, buf: UserSliceWo, block: bool, token: &mut CleanLockToken) -> Result<usize> {
          if block {
              // timeout is one-time hit
-diff --color -ru a/src/scheme/event.rs b/src/scheme/event.rs
+diff --git a/src/scheme/event.rs b/src/scheme/event.rs
+index a7dcd020..054ca84c 100644
 --- a/src/scheme/event.rs
 +++ b/src/scheme/event.rs
-@@ -72,6 +72,11 @@
+@@ -72,6 +72,11 @@ impl KernelScheme for EventScheme {
  
          let (input_slice, output_slice) = payload.split_at(write_len).ok_or(Error::new(EINVAL))?;
  
@@ -29,47 +31,11 @@ diff --color -ru a/src/scheme/event.rs b/src/scheme/event.rs
          let mut nval_count = 0;
          let mut output_remain = output_slice.into_wo()?;
  
-@@ -106,13 +111,15 @@
-         // nval must be reported immediately
-         let block = read_flags & O_NONBLOCK == 0 && nval_count == 0;
- 
--        let bytes_read = match queue.read(output_remain, block, token) {
--            Ok(bytes) => bytes,
--            Err(Error { errno: EAGAIN }) => return Ok(nval_count * size_of::<Event>()),
--            Err(e) => return Err(e),
--        };
--        let total_bytes_out = (nval_count * size_of::<Event>()) + bytes_read;
-+        let read = queue.read(output_remain, block, token);
- 
-+        // What was registered goes however the wait ended. It used to stay when nothing was ready and
-+        // the caller would not wait, and when a signal ended the wait. The files then went on sending
-+        // their events to a queue that was read only at the caller's next poll, if ever (the kernel
-+        // ran out of memory under a thread that polled once and went on working); and the timeout of
-+        // a poll that would not wait, zero, stayed for the next one, which then came back at once with
-+        // nothing however long it meant to wait: a program that asks first without waiting and then
-+        // with (GLib's main loop, so every GTK program) never slept again.
-         if write_len > 0 {
-             for chunk in input_slice.in_exact_chunks(size_of::<Event>()) {
-                 if let Ok(mut event) = unsafe { chunk.read_exact::<Event>() } {
-@@ -121,7 +128,13 @@
-                 }
-             }
-         }
--        Ok(total_bytes_out)
-+
-+        let bytes_read = match read {
-+            Ok(bytes) => bytes,
-+            Err(Error { errno: EAGAIN }) => 0,
-+            Err(e) => return Err(e),
-+        };
-+        Ok((nval_count * size_of::<Event>()) + bytes_read)
-     }
- 
-     fn close(&self, id: usize, token: &mut CleanLockToken) -> Result<()> {
-diff --color -ru a/src/sync/wait_queue.rs b/src/sync/wait_queue.rs
+diff --git a/src/sync/wait_queue.rs b/src/sync/wait_queue.rs
+index b049ef78..3ad823cc 100644
 --- a/src/sync/wait_queue.rs
 +++ b/src/sync/wait_queue.rs
-@@ -25,6 +25,10 @@
+@@ -25,6 +25,10 @@ impl<T> WaitQueue<T> {
      pub fn is_currently_empty(&self, token: &mut CleanLockToken) -> bool {
          self.inner.lock(token.token()).is_empty()
      }

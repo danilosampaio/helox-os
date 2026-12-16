@@ -32,10 +32,10 @@ const features: { icon: ReactNode; title: string; text: string }[] = [
 ];
 
 const costs: [string, string, string][] = [
-  ['From power-on to the sign-in screen', '2.6 s', '10.6 s'],
-  ['From signing in to the desktop', 'under 1 s', '5.1 s'],
-  ['Memory in use at the desktop', '299 MB', '1452 MB'],
-  ['The system on its disk', '382 MB', '1284 MB'],
+  ['From power-on to the sign-in screen', '2.5 s', '7.2 s'],
+  ['From signing in to the desktop', 'under 1 s', '3.9 s'],
+  ['Memory in use at the desktop', '299 MB', '1351 MB'],
+  ['The system on its disk', '382 MB', '1293 MB'],
 ];
 
 export default async function HomePage() {

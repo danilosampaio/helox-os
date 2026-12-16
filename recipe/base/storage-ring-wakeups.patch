@@ -1,7 +1,8 @@
 diff --git a/drivers/storage/driver-block/src/ring.rs b/drivers/storage/driver-block/src/ring.rs
+index db21508..3a00af1 100644
 --- a/drivers/storage/driver-block/src/ring.rs
 +++ b/drivers/storage/driver-block/src/ring.rs
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,7 @@ use std::fmt::Write;
  use std::io::{self, Read, Seek, SeekFrom};
  use std::pin::{pin, Pin};
  use std::rc::Rc;
@@ -9,7 +10,7 @@ diff --git a/drivers/storage/driver-block/src/ring.rs b/drivers/storage/driver-b
  use std::sync::{Mutex, RwLock};
  
  use common::dma::Dma;
-@@ -16,8 +17,10 @@
+@@ -16,8 +17,10 @@ use redox_rings::op::{
      DiskOpCqe, DiskOpKind, DiskOpSqe, RingCallVerb, RingSetupFlags, RingSetupParams,
      RING_MAX_CQ_ENTRIES, RING_MAX_SQ_ENTRIES,
  };
@@ -22,7 +23,7 @@ diff --git a/drivers/storage/driver-block/src/ring.rs b/drivers/storage/driver-b
  use redox_scheme::scheme::{register_scheme_inner, SchemeAsync, SchemeState};
  use redox_scheme::{
      CallerCtx, OpenResult, RecvFdRequest, RequestKind, Response, SignalBehavior, Socket,
-@@ -34,14 +37,25 @@
+@@ -34,14 +37,25 @@ use zerocopy::TryFromBytes;
  use super::Disk;
  use crate::{EventSource, PhysAddr};
  
@@ -47,10 +48,10 @@ diff --git a/drivers/storage/driver-block/src/ring.rs b/drivers/storage/driver-b
 +        if self.1.load(Ordering::Acquire) & INDEX_MASK != expected_tail {
 +            return FutexWaitResult::Stale;
 +        }
+         // FIXME std sync MutexGuard should not be held across await point
          self.0.lock().unwrap().as_mut().next().await;
          FutexWaitResult::Waited
-     }
-@@ -953,7 +967,7 @@
+@@ -948,7 +962,7 @@ async fn ring_worker_task<Hw: Hardware, D: Disk + Clone + 'static>(
      let mut queue = Vec::<DiskOpSqe>::with_capacity(BATCH_LIMIT);
      let cq = Rc::new(Mutex::new(cq));
      let ev_handle = pin!(executor.register_external_event(pipe_fd.raw(), EventFlags::READ));
@@ -59,24 +60,22 @@ diff --git a/drivers/storage/driver-block/src/ring.rs b/drivers/storage/driver-b
      let wq = WorkQueue::<Hw>::new();
      let mut tmp_buf = [0; 1];
  
-@@ -1104,9 +1118,18 @@
-         };
- 
+@@ -1105,8 +1119,16 @@ impl<D: Disk> DiskWorker<D> {
          loop {
--            match self.cq.lock().unwrap().try_push(cqe) {
--                Ok(_) => break,
-+            let mut cq = self.cq.lock().unwrap();
-+            match cq.try_push(cqe) {
-+                Ok(_) => {
-+                    // As above, for the answer: looked at again whether the other end waits for it.
-+                    fence(Ordering::SeqCst);
-+                    if cq.inner.header.is_wait_head() {
-+                        cq.inner.waiter.notify_on_tail();
+             // This ensures the non-async aware MutexGuard is dropped before an await point
+             let entry = {
+-                match self.cq.lock().unwrap().try_push(cqe) {
+-                    Ok(_) => break,
++                let mut cq = self.cq.lock().unwrap();
++                match cq.try_push(cqe) {
++                    Ok(_) => {
++                        // As above, for the answer: looked at again whether the other end waits for it.
++                        fence(Ordering::SeqCst);
++                        if cq.inner.header.is_wait_head() {
++                            cq.inner.waiter.notify_on_tail();
++                        }
++                        break;
 +                    }
-+                    break;
-+                }
-                 Err(RingPushError::Full(entry)) => {
-+                    drop(cq);
-                     yield_now().await;
-                     cqe = entry;
-                 }
+                     Err(RingPushError::Full(entry)) => entry,
+                     Err(RingPushError::Broken(_entry)) => {
+                         return Err("Failed to push response: broken".to_string());

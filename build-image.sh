@@ -331,6 +331,11 @@ PY
     fi
     export REPO_OFFLINE=1
 fi
+# A pinned build leaves its own list of packages where the cookbook keeps the server's, and the cookbook would
+# take it for that: thrown away, the server is asked again.
+if [ "${PINNED:-}" != 1 ] && grep -qs 'helox-pinned' build/remotes/repo_*.toml; then
+    rm -rf build/remotes
+fi
 # The recipes are ours and change often: clean them, so that they are cooked again each time.
 make c.webdesk c.webdesk-bridge c.webdesk-wayland c.helox-install || true
 make all

@@ -15,10 +15,10 @@ index c2d5215..51c2a54 100644
          (self.value & 0xF) as u8
      }
 diff --git a/drivers/audio/ihdad/src/hda/device.rs b/drivers/audio/ihdad/src/hda/device.rs
-index 308366c..bd51d6c 100755
+index 0c3b8fd..2a3eb4d 100755
 --- a/drivers/audio/ihdad/src/hda/device.rs
 +++ b/drivers/audio/ihdad/src/hda/device.rs
-@@ -353,6 +353,11 @@ impl IntelHDA {
+@@ -350,6 +350,11 @@ impl IntelHDA {
          for i in 0..root_count {
              let afg = self.read_node((codec, root_start + i))?;
              log::debug!("{}", afg);
@@ -30,7 +30,7 @@ index 308366c..bd51d6c 100755
              let afg_count = afg.subnode_count;
              let afg_start = afg.subnode_start;
  
-@@ -365,8 +370,19 @@ impl IntelHDA {
+@@ -362,8 +367,19 @@ impl IntelHDA {
                      HDAWidgetType::BeepGenerator => self.beep_addr = widget.addr,
                      HDAWidgetType::PinComplex => {
                          let config = widget.configuration_default();
@@ -51,7 +51,7 @@ index 308366c..bd51d6c 100755
                          } else if config.is_input() {
                              self.input_pins.push(widget.addr);
                          }
-@@ -383,45 +399,88 @@ impl IntelHDA {
+@@ -380,45 +396,88 @@ impl IntelHDA {
      }
  
      pub fn find_best_output_pin(&mut self) -> Result<WidgetAddr> {
@@ -167,7 +167,7 @@ index 308366c..bd51d6c 100755
      }
  
      /*
-@@ -478,18 +537,53 @@ impl IntelHDA {
+@@ -475,18 +534,53 @@ impl IntelHDA {
          let dac = *path.last().unwrap();
          let pin = *path.first().unwrap();
  
@@ -226,7 +226,7 @@ index 308366c..bd51d6c 100755
  
          // Set DAC stream and channel
          self.set_stream_channel(dac, 1, 0)?;
-@@ -523,10 +617,22 @@ impl IntelHDA {
+@@ -520,10 +614,22 @@ impl IntelHDA {
              // Read widget capabilities
              let caps = self.cmd.cmd12(addr, 0xF00, 0x09)?;
  

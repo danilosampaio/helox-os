@@ -1,4 +1,5 @@
 diff --git a/src/header/pthread/once.rs b/src/header/pthread/once.rs
+index 95d14a7..257845a 100644
 --- a/src/header/pthread/once.rs
 +++ b/src/header/pthread/once.rs
 @@ -1,4 +1,9 @@
@@ -12,7 +13,7 @@ diff --git a/src/header/pthread/once.rs b/src/header/pthread/once.rs
  
  // PTHREAD_ONCE_INIT
  
-@@ -35,10 +40,59 @@
+@@ -35,10 +40,59 @@ pub unsafe extern "C" fn pthread_once(
  
      // TODO: Cancellation points
  
@@ -74,9 +75,10 @@ diff --git a/src/header/pthread/once.rs b/src/header/pthread/once.rs
 +
  pub(crate) type RlctOnce = crate::sync::Once<()>;
 diff --git a/src/ld_so/linker.rs b/src/ld_so/linker.rs
+index cbc9b1a..d0043f6 100644
 --- a/src/ld_so/linker.rs
 +++ b/src/ld_so/linker.rs
-@@ -541,6 +541,24 @@
+@@ -466,6 +466,24 @@ impl Linker {
          })
      }
  
@@ -102,9 +104,10 @@ diff --git a/src/ld_so/linker.rs b/src/ld_so/linker.rs
          let addr_val = addr as usize;
  
 diff --git a/src/sync/once.rs b/src/sync/once.rs
+index 5474284..3895ace 100644
 --- a/src/sync/once.rs
 +++ b/src/sync/once.rs
-@@ -41,6 +41,14 @@
+@@ -41,6 +41,14 @@ impl<T> Once<T> {
          }
      }
      pub fn call_once(&self, constructor: impl FnOnce() -> T) -> &T {
@@ -119,7 +122,7 @@ diff --git a/src/sync/once.rs b/src/sync/once.rs
          match self.status.compare_exchange(
              UNINITIALIZED,
              INITIALIZING,
-@@ -66,33 +74,36 @@
+@@ -66,33 +74,36 @@ impl<T> Once<T> {
                      crate::sync::futex_wake(&self.status, i32::MAX);
                  }
              }
@@ -184,9 +187,10 @@ diff --git a/src/sync/once.rs b/src/sync/once.rs
  
              // TODO: Only for debug builds?
 diff --git a/src/sync/pthread_mutex.rs b/src/sync/pthread_mutex.rs
+index a2e435d..14ef4f7 100644
 --- a/src/sync/pthread_mutex.rs
 +++ b/src/sync/pthread_mutex.rs
-@@ -60,6 +60,10 @@
+@@ -60,6 +60,10 @@ impl RlctMutex {
              },
          })
      }

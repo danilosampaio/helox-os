@@ -1,6 +1,8 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index df66fef..2710857 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -22,7 +22,6 @@
+@@ -22,7 +22,6 @@ dependencies = [
  [[package]]
  name = "acpi"
  version = "6.1.1"
@@ -8,9 +10,11 @@
  dependencies = [
   "bit_field",
   "bitflags 2.13.2",
+diff --git a/Cargo.toml b/Cargo.toml
+index 202fd17..ae7f383 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -136,3 +136,7 @@
+@@ -133,3 +133,7 @@ unused_io_amount = "warn" #TODO: have an abstraction to irq file read/write, the
  
  [patch."https://gitlab.redox-os.org/redox-os/relibc.git"]
  #redox-ioctl = { path = "../../relibc/source/redox-ioctl" }

@@ -43,30 +43,19 @@ themselves and not tried again from Rust.
 
 ## The change
 
-The clock is now kept in the condition variable itself. `pthread_cond_t` has no room for another field, so
-it takes bit 0 of the two counters the condition variable already has, and the counter that wakes waiters
-now goes up in steps of two. All zeros, which is what the static initializer gives, still means the wall
-clock, and the size of the type is the same.
+The attributes themselves are written to, not a copy of them:
 
-```rust title="src/sync/cond.rs (after the change)"
-pub fn with_clock(clock: clockid_t) -> Self {
-    let bit = if clock == CLOCK_MONOTONIC {
-        CLOCK_MONOTONIC_BIT
-    } else {
-        0
-    };
-    Self {
-        cur: AtomicUint::new(bit),
-        prev: AtomicUint::new(bit),
-    }
-}
+```rust title="src/header/pthread/cond.rs (after the change)"
+unsafe { (*attr.cast::<RlctCondAttr>()).clock = clock_id };
 ```
 
-`pthread_condattr_setclock` writes to the attributes themselves and refuses a clock other than these two
-with `EINVAL`; `pthread_cond_init` makes the condition variable with the clock they say; and
-`pthread_cond_timedwait` reads its limit on that clock.
-
-`./patches.py upstream` finds that Redox has since mended the condition variable's clock its own way.
+That is all that is left of this patch. The other two were mended here too until 2026-12-15, with the clock in
+bit 0 of the two counters the condition variable already has, since `pthread_cond_t` has no room for another
+field. Redox now does the same in its own way, in its commit
+[`27aa0922`](https://gitlab.redox-os.org/redox-os/relibc/-/commit/27aa0922): `pthread_cond_init` takes the clock
+from the attributes, and `pthread_cond_timedwait` reads its limit on it. But there the attributes still say
+the wall clock whatever was asked for, since the line above is as it was, so without Helox's change the new
+code never sees another clock.
 
 ## The test that stands guard
 

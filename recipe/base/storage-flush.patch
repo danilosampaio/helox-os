@@ -1,5 +1,5 @@
 diff --git a/drivers/storage/driver-block/src/lib.rs b/drivers/storage/driver-block/src/lib.rs
-index b2bf0ef..025f4e5 100644
+index 8251049..a400b05 100644
 --- a/drivers/storage/driver-block/src/lib.rs
 +++ b/drivers/storage/driver-block/src/lib.rs
 @@ -90,6 +90,14 @@ pub trait Disk {
@@ -14,7 +14,7 @@ index b2bf0ef..025f4e5 100644
 +        Ok(())
 +    }
 +
-     #[allow(unused_variables)]
+     #[expect(unused_variables, reason = "not yet implemented")]
      async unsafe fn read_dma(
          &mut self,
 @@ -127,6 +135,10 @@ impl<T: Disk + ?Sized> Disk for Box<T> {
@@ -28,7 +28,7 @@ index b2bf0ef..025f4e5 100644
  }
  
  pub struct DiskWrapper<T> {
-@@ -671,6 +683,16 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
+@@ -667,6 +679,16 @@ impl<T: Disk> SchemeAsync for DiskSchemeInner<T> {
          }
      }
  
@@ -46,10 +46,10 @@ index b2bf0ef..025f4e5 100644
          Ok(match *self.handles.get_mut(id)? {
              Handle::List(ref handle) => handle.len() as u64,
 diff --git a/drivers/storage/driver-block/src/ring.rs b/drivers/storage/driver-block/src/ring.rs
-index 68d3675..bf47625 100644
+index 7e3c3b8..db21508 100644
 --- a/drivers/storage/driver-block/src/ring.rs
 +++ b/drivers/storage/driver-block/src/ring.rs
-@@ -876,6 +876,22 @@ impl<T: Disk + Clone + 'static, Hw: Hardware> SchemeAsync for RingDiskSchemeInne
+@@ -871,6 +871,22 @@ impl<T: Disk + Clone + 'static, Hw: Hardware> SchemeAsync for RingDiskSchemeInne
          }
      }
  

@@ -63,26 +63,19 @@ events pile up in the kernel's memory until there was none.
 
 ## The change
 
-What a call registers goes when the call ends, however it ends: the read's result is kept, the files are
-taken off, and only then is the result looked at.
+A call starts by throwing away what an earlier one left in the queue, the timeout and any events:
 
 ```rust title="src/scheme/event.rs (after the change)"
-let read = queue.read(output_remain, block, token);
-
-if write_len > 0 {
-    // ... register every file again with no flags, which takes it off
-}
-
-let bytes_read = match read {
-    Ok(bytes) => bytes,
-    Err(Error { errno: EAGAIN }) => 0,
-    Err(e) => return Err(e),
-};
+// One call is one whole poll: what it registers, it waits for and unregisters. An event that
+// came for an earlier call after that call had read its answer says nothing about the files of
+// this one, and is not to be its answer.
+queue.clear(token);
 ```
 
-And a call starts by throwing away what an earlier one left in the queue, the timeout and any events
-(`EventQueue::clear`). An event that came for an earlier call, after that call had read its answer, says
-nothing about the files of this one.
+The other half is Redox's own since its commit
+[`85743b65`](https://gitlab.redox-os.org/redox-os/kernel/-/commit/85743b65) ("Fix poll not clearing up upon
+error"): what a call registers goes when the call ends, however it ends. Helox had the same change from
+2026-12-06 until it moved to that kernel, on 2026-12-15.
 
 ## The test that stands guard
 

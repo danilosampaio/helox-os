@@ -1,6 +1,8 @@
+diff --git a/src/ld_so/linker.rs b/src/ld_so/linker.rs
+index d54d464..d0043f6 100644
 --- a/src/ld_so/linker.rs
 +++ b/src/ld_so/linker.rs
-@@ -268,7 +268,11 @@
+@@ -194,7 +194,11 @@ impl Scope {
                      return Some((sym, binding, obj.clone()));
                  }
  

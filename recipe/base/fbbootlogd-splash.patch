@@ -27,7 +27,7 @@ index 8e58e8d..75c25a4 100644
          for (_crtc, fb, buffer) in &mut self.displays {
              buffer.sync_rect(
 diff --git a/drivers/graphics/fbbootlogd/src/main.rs b/drivers/graphics/fbbootlogd/src/main.rs
-index 8c1bc9a..8755f80 100644
+index 784fec1..4ccdcba 100644
 --- a/drivers/graphics/fbbootlogd/src/main.rs
 +++ b/drivers/graphics/fbbootlogd/src/main.rs
 @@ -1,9 +1,9 @@
@@ -185,8 +185,8 @@ index 8c1bc9a..8755f80 100644
 +                Ok(()) => splash(map, self.moon_shown),
                  Err(err) => {
                      eprintln!("fbbootlogd: failed to create or map framebuffer: {}", err);
-                     return;
-@@ -226,9 +297,233 @@ impl Fbbootlog {
+                 }
+@@ -225,9 +296,233 @@ impl Fbbootlog {
          }
      }
  
