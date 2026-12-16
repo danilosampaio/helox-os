@@ -138,7 +138,8 @@ builds pinned, and stops if the list the build writes differs from the committed
 
 Each release also carries every package of its image, signed with Helox's key (the secret
 `HELOX_PKG_KEY`, given to `build-image.sh`; without it a build signs with a key of its own), with their list
-`repo.toml`, the public key and `helox-release.toml`: what installed systems update from (see "Updating an
+`repo.toml`, the public key and `helox-release.toml` (the release's name, and the packages of its image, which
+the build lists in `packages.txt`): what installed systems update from (see "Updating an
 installed Helox" in `docs/real-hardware/`). The release is a draft until all of them are there, and then a
 pre-release: the testing channel. The workflow Promote (`.github/workflows/promote.yml`, run from the
 Actions tab with the tag) makes it the latest, for the stable channel, and the image of `live`. The site (`site/next.config.mjs`) sends `/pkg/...` to the latest release's files, which

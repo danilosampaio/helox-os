@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Every test that runs on the build machine, one after another, and a line for each part:
-#   ./test.sh            the desktop, the bridge, the installer, the Wayland host, the wireless crates,
+#   ./test.sh            the desktop, the bridge, the installer, the updater, the Wayland host, the wireless crates,
 #                        and the file system's own tests with our changes (when Redox's tree is fetched)
 #   ./test.sh --vm IMAGE [--disk harddrive.img]
 #                        and then another system's btrfs and ext4 made smaller and judged by Linux itself
@@ -24,6 +24,7 @@ part() {
 part "desktop (shell)" bash -c 'cd shell && npm test --silent'
 part "bridge" bash -c 'cd bridge && cargo test --quiet'
 part "installer" bash -c 'cd installer && cargo test --quiet'
+part "updater (helox-update)" python3 vmtest/updater.py
 part "Wayland host (wayland/hosttest)" bash -c 'cd wayland/hosttest && cargo test --quiet'
 part "WPA2 (wifi/wpa)" bash -c 'cd wifi/wpa && cargo test --quiet'
 part "802.11 frames (wifi/ieee80211)" bash -c 'cd wifi/ieee80211 && cargo test --quiet'

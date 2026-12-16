@@ -129,8 +129,8 @@ function Password() {
   );
 }
 
-type Check = { live?: boolean; current?: string; available?: string; built?: string; packages?: string[]; error?: string };
-type Progress = { started: boolean; lines: string[]; ended: boolean | null };
+type Check = { live?: boolean; current?: string; available?: string; built?: string; packages?: string[]; added?: string[]; error?: string };
+type Progress = { started: boolean; lines: string[]; ended: boolean | null; loader: boolean };
 
 /** Helox's own updates (helox-update): whether a newer release is out, and installing it, as root. */
 function Updates() {
@@ -168,7 +168,8 @@ function Updates() {
     return () => clearInterval(timer);
   }, [busy]);
 
-  const count = check?.packages?.length ?? 0;
+  const names = [...(check?.packages ?? []), ...(check?.added ?? [])];
+  const count = names.length;
   const ended = progress?.ended;
   return (
     <div className="grid gap-2">
@@ -178,7 +179,7 @@ function Updates() {
       )}
       {check && !check.live && count > 0 && ended == null && (
         <p className="text-xs text-muted-foreground">
-          {t.settings.updateCurrent(check.current ?? "?")} {check.packages!.slice(0, 12).join(", ")}
+          {t.settings.updateCurrent(check.current ?? "?")} {names.slice(0, 12).join(", ")}
           {count > 12 ? ", …" : ""}
         </p>
       )}
@@ -186,6 +187,7 @@ function Updates() {
         <pre className="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-xs whitespace-pre-wrap">{progress.lines.join("\n")}</pre>
       )}
       {ended === true && <p className="text-primary">{t.settings.updateDone}</p>}
+      {ended === true && progress?.loader && <p className="text-xs text-muted-foreground">{t.settings.updateLoader}</p>}
       {ended === false && <p className="text-destructive">{t.settings.updateFailed}</p>}
       {error && (
         <p role="alert" className="text-xs text-destructive">

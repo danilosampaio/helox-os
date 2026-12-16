@@ -11,7 +11,7 @@ was written.
 
 In **Settings**, under **Updates**:
 
-1. **Check for updates** says which release is out and how many packages it changes.
+1. **Check for updates** says which release is out and how many packages are to be downloaded.
 2. **Update** installs them. What `pkg` says as it goes is shown under the button.
 3. **Restart** runs the new system.
 
@@ -24,6 +24,7 @@ sudo helox-update apply     # installs them; then restart
 
 The kernel, the drivers, the desktop, Firefox and the apps are all updated this way. The boot loader in
 the EFI partition is not: an error there would leave the machine unable to start, and it changes rarely.
+When a release has a newer one, the update says so; only a new installation puts it on the disk.
 
 ## Trying a release first: channels
 
@@ -53,10 +54,12 @@ which leads to the newest release, pre-releases included
     { lane: 2, text: 'asks for helox-release.toml and repo.toml', send: { to: 3, icon: 'eye', label: 'newer?' } },
     { lane: 3, text: 'helox-os.dev/pkg leads to the latest release on GitHub', note: 'The files of a release are all in one place, and the site leads there.', send: { to: 2, icon: 'list' } },
     { lane: 2, text: 'compares repo.toml with what pkg installed', note: '/etc/pkg/packages.toml has the hash of every installed package.' },
-    { lane: 0, text: 'Helox v… is available: N packages change', send: { to: 0, from: 2, icon: 'tag', label: 'v…' } },
+    { lane: 0, text: 'Helox v… is available: N packages to download', send: { to: 0, from: 2, icon: 'tag', label: 'v…' } },
     { lane: 0, text: 'Update', send: { to: 1, icon: 'play', label: 'Update' } },
-    { lane: 2, text: 'pkg update --yes the changed packages', kind: 'fix', note: 'pkg checks each package against Helox’s key.', send: { to: 3, icon: 'hand' } },
+    { lane: 2, text: 'pkg installs the changed packages, and the new ones', kind: 'fix', note: 'pkg checks each package against Helox’s key.', send: { to: 3, icon: 'hand' } },
     { lane: 3, text: 'each NAME.pkgar, from the release', move: { p: 2 } },
+    { lane: 2, text: 'looks at what is installed now', note: 'pkg ends without an error even when it failed.' },
+    { lane: 2, text: 'puts the files that are in no package in place' },
     { lane: 2, text: 'writes the new release into /etc/helox-release' },
     { lane: 0, text: 'Updated. Restart' },
   ]}
@@ -77,9 +80,23 @@ which leads to the newest release, pre-releases included
 - **The packages Helox patches.** Plain `pkg` holds back the packages Helox changes (`/etc/pkg/hold`): if
   Helox's server did not answer, `pkg` would go on to Redox's own list, whose packages of those names lack
   Helox's changes. `helox-update` asks Helox's server first, and lets them through only when it answered.
+- **New packages.** A release's `helox-release.toml` names the packages its image has. One this system was never
+  given comes in with the update; one that was taken out of this system stays out (`/var/lib/helox/packages`
+  remembers what it has had).
+- **Files that are in no package.** The image's own list puts a few files in place: what is started and in
+  which order, Orbital's settings, the key of Helox's server. The desktop's package carries a copy of each in
+  `/usr/share/helox/system`, and the update puts them where they belong. One that was changed on this system
+  is left alone until a release brings a newer one; then the changed one is kept in
+  `/var/lib/helox/replaced`. This is also done at each start, for a system updated another way. The machine's
+  own settings (its name, network, keyboard, language and time zone) are never touched.
+- **A failed update is told as one.** `pkg` ends without an error even when it could not download or install, so
+  `helox-update` looks at what is installed afterwards, and says which packages are missing.
 - **A release appears whole.** The release workflow makes the release a draft, puts every file on it, and
   only then makes it a pre-release: a system that updates at that moment never finds a release without
   its packages.
+
+[`vmtest/updater.py`](https://github.com/danilosampaio/helox-os/blob/main/vmtest/updater.py) tests all of this
+without a virtual machine, in `./test.sh`.
 
 The code: [`recipe/webdesk/helox-update`](https://github.com/danilosampaio/helox-os/blob/main/recipe/webdesk/helox-update),
 the `update.*` methods of the bridge

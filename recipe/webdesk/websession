@@ -122,6 +122,10 @@ set_setting() {
     esac
 }
 
+# The files an update cannot bring as packages are put in place here too: a system updated by a helox-update
+# that knew nothing of them, or by plain pkg, gets them at its next start.
+helox-update settle >> "$log" 2>&1 &
+
 # The picture behind everything, for the moments with no page on screen.
 webdesk-splash >> "$log" 2>&1 &
 

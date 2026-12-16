@@ -115,7 +115,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pkg"
           cp redox/repo/x86_64-unknown-redox/* "$RUNNER_TEMP/pkg/"
           cp config/helox-pkg-key.pub.toml "$RUNNER_TEMP/pkg/id_ed25519.pub.toml"
-          printf 'version = "%s"\nbuilt = "%s"\ncommit = "%s"\n' "$HELOX_VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$GITHUB_SHA" > "$RUNNER_TEMP/pkg/helox-release.toml"
+          printf 'version = "%s"\nbuilt = "%s"\ncommit = "%s"\npackages = "%s"\n' "$HELOX_VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$GITHUB_SHA" "$(cat redox/build/x86_64/my-webdesk/packages.txt)" > "$RUNNER_TEMP/pkg/helox-release.toml"
           ls "$RUNNER_TEMP/pkg" | wc -l
           du -sh "$RUNNER_TEMP/pkg"
 

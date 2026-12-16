@@ -157,10 +157,10 @@ for app in cosmic-edit cosmic-files cosmic-term; do
     fi
 done
 # The image configuration, with the list of what our recipes depend on, each marked as prebuilt.
-python3 - "$here/redox/recipes" "$here/config/my-webdesk.toml" "$here/redox/config/x86_64/my-webdesk.toml" "$here/recipe" <<'PY'
+python3 - "$here/redox/recipes" "$here/config/my-webdesk.toml" "$here/redox/config/x86_64/my-webdesk.toml" "$here/recipe" "$recipes/webdesk/system" <<'PY'
 import pathlib, re, secrets, sys, tomllib
 
-recipes_dir, template, output, ours = map(pathlib.Path, sys.argv[1:])
+recipes_dir, template, output, ours, system = map(pathlib.Path, sys.argv[1:])
 
 # The upstream recipe of each package we change, with its source pinned and patched: two lines of ours
 # follow its "git" line.
@@ -233,6 +233,24 @@ text = text.replace("@helox-version@", os.environ.get("HELOX_VERSION") or "dev")
 text = text.replace("@helox-built@", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
 text = text.replace("@helox-commit@", commit)
 output.write_text(text.replace("# @prebuilt-dependencies@", "\n".join(lines)))
+
+# The files that the image's list puts in place itself, ours and Redox's, belong to no package, and an update
+# moves packages: the webdesk package carries a copy of each, which helox-update puts in its place. Not those
+# that are this machine's own (its name, network, time zone and keyboard, the release it is, its channel).
+def files(config):
+    inside = tomllib.loads(config.read_text())
+    found = {}
+    for include in inside.get("include", []):
+        found |= files((config.parent / include).resolve())
+    return found | {file["path"]: file for file in inside.get("files", [])}
+
+machines = ("/etc/helox-release", "/etc/hostname", "/etc/localtime", "/etc/net/", "/etc/pkg.d/10_helox", "/etc/webdesk/", "/etc/os-release", "/usr/lib/os-release")
+for path, file in files(output).items():
+    if file.get("directory") or file.get("symlink") or path.startswith(machines):
+        continue
+    copy = system / path.lstrip("/")
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text(file["data"])
 print(f"{len(needed)} prebuilt dependencies")
 PY
 printf '%s\n' 'PODMAN_BUILD?=1' 'REPO_BINARY?=1' 'CONFIG_NAME?=my-webdesk' > "$here/redox/.config"
@@ -307,9 +325,6 @@ for path in (here / "redox/recipes").glob("**/recipe.toml"):
         recipes.setdefault(path.parent.name, tomllib.loads(path.read_text()) | {"folder": path.parent})
 
 def dependencies(name):
-        if [ -d "$theirs/helox-winit-orbital" ]; then
-            cp -r "$theirs/helox-winit-orbital" "$theirs/source/helox-winit-orbital"
-        fi
     recipe = recipes.get(name, {})
     build, package = recipe.get("build") or {}, recipe.get("package") or {}
     return (build.get("dependencies") or []) + (build.get("dev-dependencies") or []) + (package.get("dependencies") or [])
@@ -552,6 +567,31 @@ with image.open("r+b") as disk:
 print("log partition added to", image.name)
 PY
 fi
+
+# The names of the packages the image has, for helox-update: the repository beside it has more (what was only
+# needed to build), and a release's new packages are to reach the systems that update to it. They are those
+# the image's list names and all they need.
+python3 - "$here/redox" > "$here/redox/build/x86_64/my-webdesk/packages.txt" <<'PY'
+import pathlib, sys, tomllib
+
+redox = pathlib.Path(sys.argv[1])
+
+def wanted(config):
+    inside = tomllib.loads(config.read_text())
+    found = {}
+    for include in inside.get("include", []):
+        found |= wanted((config.parent / include).resolve())
+    return found | inside.get("packages", {})
+
+todo, seen = [name for name, rule in wanted(redox / "config/x86_64/my-webdesk.toml").items() if rule != "ignore"], set()
+while todo:
+    name = todo.pop()
+    record = redox / "repo/x86_64-unknown-redox" / f"{name}.toml"
+    if name not in seen and record.is_file():
+        seen.add(name)
+        todo += tomllib.loads(record.read_text()).get("depends", [])
+print(" ".join(sorted(seen)))
+PY
 
 # What came ready-made, written down: Redox's server only ever has the latest build of each package and
 # of the cross compiler, so this list is the one record of what this image was made of. A change in it

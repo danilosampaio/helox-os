@@ -566,6 +566,8 @@ fn handle(request: &Request, control: Option<&Mutex<Control>>) -> io::Result<Val
                 "started": !lines.is_empty(),
                 "lines": lines.iter().rev().take(12).rev().collect::<Vec<_>>(),
                 "ended": lines.iter().rev().find_map(|line| line.strip_prefix("exit ")).map(|code| code.trim() == "0"),
+                // The release has a newer boot loader, which an update does not put on the disk.
+                "loader": lines.iter().any(|line| line.starts_with("loader: ")),
             }))
         }
         // The wireless network: what the driver tells is read as it is; choosing a network is root's to do

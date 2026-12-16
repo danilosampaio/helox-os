@@ -1,7 +1,7 @@
 [package]
 description = "The web desktop: its window (a full-screen WebKit view), its session scripts, the program that runs them as another user, and the shell's files"
 
-# The source is this folder: webdesk-view.c, webdesk-as.c, webdesk-shell.c, webdesk-splash.c, helox-logs.c, helox-warm.c, libpulse-helox.c (Firefox's sound), the websession scripts, helox-net, helox-report, helox-update, firefox-helox.js (Firefox's settings), firefox-helox.cfg (what is changed in it that is not a setting), shell/ (the built shell), firmware/, cosmic/ (the COSMIC apps' theme, from theme/cosmic), cosmic-icons-extra/ (from theme/cosmic-icons-extra), zoneinfo/ (the build machine's time zone database) and orbital/ (the buttons of Orbital's title bars, from theme/orbital), all copied in by build-image.sh.
+# The source is this folder: webdesk-view.c, webdesk-as.c, webdesk-shell.c, webdesk-splash.c, helox-logs.c, helox-warm.c, libpulse-helox.c (Firefox's sound), the websession scripts, helox-net, helox-report, helox-update, firefox-helox.js (Firefox's settings), firefox-helox.cfg (what is changed in it that is not a setting), shell/ (the built shell), firmware/, cosmic/ (the COSMIC apps' theme, from theme/cosmic), cosmic-icons-extra/ (from theme/cosmic-icons-extra), zoneinfo/ (the build machine's time zone database) orbital/ (the buttons of Orbital's title bars, from theme/orbital) and system/ (the image's files that are in no package), all copied in by build-image.sh.
 
 [build]
 dependencies = [
@@ -40,6 +40,9 @@ cp -rv "${COOKBOOK_RECIPE}/cosmic-icons-extra/scalable" "${COOKBOOK_STAGE}/usr/s
 # The time zone database (from the build machine, see build-image.sh).
 mkdir -pv "${COOKBOOK_STAGE}/usr/share/zoneinfo"
 cp -r "${COOKBOOK_RECIPE}/zoneinfo/." "${COOKBOOK_STAGE}/usr/share/zoneinfo/"
+# The system's files that belong to no package, for helox-update to put in place (build-image.sh).
+mkdir -pv "${COOKBOOK_STAGE}/usr/share/helox"
+cp -rv "${COOKBOOK_RECIPE}/system" "${COOKBOOK_STAGE}/usr/share/helox/"
 mkdir -pv "${COOKBOOK_STAGE}/usr/share/ui/helox"
 cp -v "${COOKBOOK_RECIPE}/orbital/"*.png "${COOKBOOK_STAGE}/usr/share/ui/helox/"
 mkdir -pv "${COOKBOOK_STAGE}/usr/lib/firmware"

@@ -354,7 +354,7 @@ and the `EFI/helox` folder of the EFI partition from the other system, and the "
 ### Updating an installed Helox
 
 An installed Helox updates itself from Helox's own releases: Settings, "Updates", "Check for updates"
-says which release is out and how many packages it changes, "Update" installs them, and "Restart" runs
+says which release is out and how many packages are to be downloaded, "Update" installs them, and "Restart" runs
 the new system. From a terminal: `helox-update check`, then `sudo helox-update apply`. A system started
 from the USB stick has nothing to update; it says so.
 
@@ -363,9 +363,18 @@ What happens underneath: `/etc/pkg.d/10_helox` names Helox's package server,
 release carries the packages its image was made of, signed with Helox's key (the release workflow keeps
 it as a secret; its public half is `config/helox-pkg-key.pub.toml`), with their list (`repo.toml`) and a
 note of which release it is (`helox-release.toml`). `helox-update` compares that list with what pkg has
-installed (`/etc/pkg/packages.toml`), installs what differs with `pkg update`, the kernel and the drivers
-included, and writes the new release into `/etc/helox-release`. The boot loader in the EFI partition is
-not updated this way.
+installed (`/etc/pkg/packages.toml`), installs what differs and what is new with `pkg install`, the kernel and
+the drivers included, looks whether all of it is there (`pkg` says nothing of a failure in its status), and
+writes the new release into `/etc/helox-release`. New is a package `helox-release.toml` names that this
+system was never given (`/var/lib/helox/packages`). The boot loader in the EFI partition is not updated
+this way; the update says when a release has a newer one.
+
+The files that the image's list (`config/my-webdesk.toml` and the Redox lists it includes) puts in place
+belong to no package. `build-image.sh` gives the `webdesk` package a copy of each, but for those that are the
+machine's own (name, network, zone, keyboard, channel), and `helox-update settle` puts them in place: at the
+end of an update, and at each start, for systems updated by a `helox-update` from before this. A file changed
+on the system is left alone until a release brings another, and is then kept in `/var/lib/helox/replaced`.
+To add such a file, add it to `config/my-webdesk.toml` and nothing else. Tests: `vmtest/updater.py`.
 
 Two channels: an installed system takes the releases made everyone's (`stable`, the default), or every
 new one as soon as it is built (`testing`), to try it on a real installation before anyone else gets it:

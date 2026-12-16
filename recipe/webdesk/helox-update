@@ -4,14 +4,17 @@
 # then runs the new system.
 #
 #   helox-update check [--json]   whether there is a newer release, and which packages it changes
-#   helox-update apply            installs it (as root)
+#   helox-update apply            installs it, with the packages that came in with it (as root)
+#   helox-update settle           puts in place the files of the system that no package can (as root; `apply`
+#                                 does it, and so does each start, for an update that came another way)
 #   helox-update channel [stable|testing]
 #                                 which releases this system takes: the ones made everyone's (stable), or
 #                                 also each new one before that, to try it on a real installation (as root)
 #
 # The server leads to the files of Helox's latest release on GitHub: helox-release.toml (which release it
-# is), x86_64-unknown-redox/repo.toml (every package and its hash) and the packages, signed with Helox's
-# key. A system started from the USB stick has nothing to update: it is the image as written.
+# is, and the names of the packages its image has), x86_64-unknown-redox/repo.toml (every package and its
+# hash) and the packages, signed with Helox's key. A system started from the USB stick has nothing to update:
+# it is the image as written.
 set -uo pipefail
 
 here_release=/etc/helox-release
@@ -19,6 +22,15 @@ stable=https://helox-os.dev/pkg
 testing=https://helox-os.dev/pkg/testing
 packages=/etc/pkg/packages.toml
 work=/tmp/helox-update
+# The system's files that belong to no package because the image's list puts them in place (what is started
+# and in which order, Orbital's settings, the key of Helox's server): the webdesk package brings a copy of
+# each here, by its path (build-image.sh).
+shipped=/usr/share/helox/system
+# What this program keeps: in `system` each of those files as it last put it, in `packages` the names of every
+# package this system has had from a release, in `replaced` what it wrote over.
+kept=/var/lib/helox
+# Where the system those files go to begins; vmtest/updater.py gives another.
+root=
 json=0
 [ "${2:-}" = --json ] && json=1
 
@@ -95,44 +107,104 @@ installed() {
     done < "$packages"
 }
 
+# The names of the packages this system has been given so far. A release's package that is not among them is
+# new; one that is, and is not installed, was taken out by whoever uses this system, and is left out.
+remember() {
+    local name hash
+    mkdir -p "$kept" "$work"
+    if [ ! -e "$kept/packages" ]; then
+        installed > "$work/installed"
+        while read -r name hash; do printf '%s\n' "$name"; done < "$work/installed" > "$kept/packages"
+    fi
+    for name in "$@"; do printf '%s\n' "$name"; done >> "$kept/packages"
+}
+
+# Puts each shipped file in its place, when it is another than the one last put there. One that was changed
+# on this system since stays as it is until a release brings a new one; what is written over then, if it is not
+# what this program had put there itself, is kept.
+settle() {
+    local file path place
+    shopt -s globstar dotglob nullglob
+    for file in "$shipped"/**; do
+        [ -f "$file" ] || continue
+        path="${file#"$shipped"}"
+        place="$root$path"
+        cmp -s "$file" "$kept/system$path" && continue
+        if ! cmp -s "$file" "$place"; then
+            if [ -e "$place" ] && ! cmp -s "$place" "$kept/system$path"; then
+                mkdir -p "$(dirname "$kept/replaced$path")"
+                cp "$place" "$kept/replaced$path" || continue
+            fi
+            mkdir -p "$(dirname "$place")"
+            # Whole or not at all: the start of the system reads some of these.
+            cp "$file" "$place.helox-new" && mv "$place.helox-new" "$place" || { echo "helox-update: $path could not be written" >&2; continue; }
+            echo "Put in place: $path"
+        fi
+        mkdir -p "$(dirname "$kept/system$path")"
+        cp "$file" "$kept/system$path"
+    done
+    # The first releases named the server by its older address; plain pkg reads this file too.
+    local line="" old=/etc/pkg.d/10_helox
+    [ -r "$old" ] && read -r line < "$old"
+    if [[ "$line" == *helox-os.vercel.app* ]]; then
+        printf '%s\n' "${line/helox-os.vercel.app/helox-os.dev}" > "$old"
+        echo "Put in place: $old"
+    fi
+    remember
+}
+
 look() {
     live && { [ "$json" = 1 ] && echo '{"live":true}' || echo "This system runs from the USB stick: install Helox to update it."; exit 0; }
     local url
     url="$(server)"
     [ -n "$url" ] || fail "no Helox package server in /etc/pkg.d/10_helox"
     mkdir -p "$work"
-    curl -fsSL --retry 2 -o "$work/release.toml" "$url/helox-release.toml" || fail "Helox's package server did not answer ($url)"
-    curl -fsSL --retry 2 -o "$work/repo.toml" "$url/x86_64-unknown-redox/repo.toml" || fail "the list of packages could not be read ($url)"
+    curl -fsSL --connect-timeout 15 --retry 3 -o "$work/release.toml" "$url/helox-release.toml" || fail "Helox's package server did not answer ($url)"
+    curl -fsSL --connect-timeout 15 --retry 3 -o "$work/repo.toml" "$url/x86_64-unknown-redox/repo.toml" || fail "the list of packages could not be read ($url)"
     current="$(value version "$here_release")"
     available="$(value version "$work/release.toml")"
     built="$(value built "$work/release.toml")"
     # What would change: every installed package whose hash on the server is another.
     changed=()
-    declare -A offered
+    declare -gA offered
     # Through files: Redox has no /dev/fd, which bash's <(...) needs.
     listed "$work/repo.toml" > "$work/offered"
     installed > "$work/installed"
     while read -r name hash; do offered[$name]=$hash; done < "$work/offered"
+    declare -A here
     while read -r name hash; do
+        here[$name]=1
         [ -n "${offered[$name]:-}" ] && [ "${offered[$name]}" != "$hash" ] && changed+=("$name")
     done < "$work/installed"
+    # And what would come in: the packages of the release's image that this system was never given.
+    added=()
+    [ -r "$kept/packages" ] && while read -r name; do here[$name]=1; done < "$kept/packages"
+    for name in $(value packages "$work/release.toml"); do
+        [ -n "${offered[$name]:-}" ] && [ -z "${here[$name]:-}" ] && added+=("$name")
+    done
+}
+
+# NAME... as a JSON list.
+names() {
+    local name list=""
+    for name in "$@"; do list+="${list:+,}$(quote "$name")"; done
+    printf '[%s]' "$list"
 }
 
 case "${1:-}" in
     check)
         look
         if [ "$json" = 1 ]; then
-            names=""
-            for name in "${changed[@]}"; do names+="${names:+,}$(quote "$name")"; done
             channel=stable
             [ "$(server)" = "$testing" ] && channel=testing
-            printf '{"live":false,"channel":"%s","current":%s,"available":%s,"built":%s,"packages":[%s]}\n' \
-                "$channel" "$(quote "${current:-unknown}")" "$(quote "$available")" "$(quote "$built")" "$names"
-        elif [ ${#changed[@]} = 0 ]; then
+            printf '{"live":false,"channel":"%s","current":%s,"available":%s,"built":%s,"packages":%s,"added":%s}\n' \
+                "$channel" "$(quote "${current:-unknown}")" "$(quote "$available")" "$(quote "$built")" "$(names "${changed[@]}")" "$(names "${added[@]}")"
+        elif [ $((${#changed[@]} + ${#added[@]})) = 0 ]; then
             echo "Helox ${current:-?} is up to date (the newest release is $available)."
         else
             echo "Helox $available is out ($built); this is ${current:-?}. Packages to update (${#changed[@]}):"
-            printf '  %s\n' "${changed[@]}"
+            [ ${#changed[@]} = 0 ] || printf '  %s\n' "${changed[@]}"
+            [ ${#added[@]} = 0 ] || { echo "New packages (${#added[@]}):"; printf '  %s\n' "${added[@]}"; }
             echo "Run 'sudo helox-update apply', then restart."
         fi
         ;;
@@ -153,22 +225,44 @@ case "${1:-}" in
     apply)
         [ "$(id -u)" = 0 ] || fail "updating needs root: sudo helox-update apply"
         look
-        if [ ${#changed[@]} = 0 ]; then
-            echo "Nothing to update: Helox ${current:-?} is the newest."
+        if [ $((${#changed[@]} + ${#added[@]})) = 0 ]; then
+            [ "$current" = "$available" ] || cp "$work/release.toml" "$here_release"
+            echo "Nothing to update: this is Helox $available."
             exit 0
         fi
-        echo "Updating Helox ${current:-?} to $available: ${#changed[@]} packages."
+        echo "Updating Helox ${current:-?} to $available: ${#changed[@]} packages to update, ${#added[@]} new."
+        cp /usr/lib/boot/bootloader.efi "$work/bootloader.efi" 2> /dev/null
         # The packages Helox patches are held back from plain pkg (/etc/pkg/hold), so that Redox's server
         # never puts its own over them; here they come from Helox's server, and are let through.
-        PKG_IGNORE_HOLD=1 pkg update --yes "${changed[@]}" || fail "pkg could not finish the update; nothing was marked as updated"
+        # Asked to install what is there already, pkg updates it: all of it goes in together or not at all.
+        PKG_IGNORE_HOLD=1 pkg install --yes "${changed[@]}" "${added[@]}"
+        # pkg ends well whatever came of it: what it says is installed now is what tells.
+        declare -A now
+        installed > "$work/installed"
+        while read -r name hash; do now[$name]=$hash; done < "$work/installed"
+        missing=()
+        for name in "${changed[@]}" "${added[@]}"; do
+            [ "${now[$name]:-}" = "${offered[$name]}" ] || missing+=("$name")
+        done
+        [ ${#missing[@]} = 0 ] || fail "pkg could not finish the update (${missing[*]}); this is still Helox ${current:-?}"
+        # By the program that has just come, which knows what its release ships.
+        /usr/bin/helox-update settle
+        remember "${added[@]}"
         cp "$work/release.toml" "$here_release"
+        if ! cmp -s "$work/bootloader.efi" /usr/lib/boot/bootloader.efi; then
+            echo "loader: this release has a newer boot loader, which only a new installation puts on the disk; the one there goes on working."
+        fi
         echo "Helox is now $available. Restart to run it."
+        ;;
+    settle)
+        [ "$(id -u)" = 0 ] || fail "this needs root: sudo helox-update settle"
+        live || settle
         ;;
     *)
         count=0
         while IFS= read -r line; do
             count=$((count + 1))
-            [ "$count" -ge 2 ] && [ "$count" -le 14 ] && { line="${line#\#}"; printf '%s\n' "${line# }"; }
+            [ "$count" -ge 2 ] && [ "$count" -le 13 ] && { line="${line#\#}"; printf '%s\n' "${line# }"; }
         done < "$0"
         exit 2
         ;;
