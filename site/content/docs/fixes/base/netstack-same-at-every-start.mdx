@@ -1,0 +1,44 @@
+---
+title: The same connections after every restart
+description: After a restart the first connections could get no answer. The network stack chose the same ports and the same sequence numbers at every start, and the other side still knew the old connections.
+---
+
+<Facts
+  part={<>netstack, the network stack (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/75edb05cbd93ddd0f1b7fcbbf61a4bccd9e3292d/netstack/src/port_set.rs"><code>netstack/src/port_set.rs</code></a>, <a href="https://gitlab.redox-os.org/redox-os/base/-/blob/75edb05cbd93ddd0f1b7fcbbf61a4bccd9e3292d/netstack/src/scheme/mod.rs"><code>netstack/src/scheme/mod.rs</code></a>)</>}
+  patch="base/zzz-not-the-same-at-every-start.patch"
+  test="None automatic. Measured in a VM restarted from inside."
+/>
+
+## What was seen
+
+A Helox in a virtual machine was updated and restarted, and asked whether there was a newer release. The
+question stayed without an answer for five minutes, `curl`'s limit for a connection. Asked again, it was
+answered in a third of a second. The network was up all along.
+
+Sixty connections in a row to one server, right after a restart: fifteen got no answer, the sixth to the
+twenty-first. Sixty without a restart: none.
+
+## Where it came from
+
+A connection is known by four numbers: the two addresses and the two ports. The network stack gave out its
+ports in order, from 49152, and began there at every start. So the first connection after a restart had the
+same four numbers as the first one before it. The other side, or a router on the way, remembers a
+connection for a while, and a machine that restarts does not say goodbye. A packet that opens a connection
+which is there already is not taken for a new one.
+
+The numbers that order a connection's bytes, which are meant to tell an old connection from a new one, did
+not help: they are drawn from a random sequence, and its seed was never set. It was 0 at every start.
+
+Numbers that are easy to foresee are also what forged answers live on: whoever wants to answer a name lookup
+in the name server's place has to guess the port it came from.
+
+## The change
+
+Both begin at a random value, read from the system's source of random numbers when the network stack starts:
+
+```rust title="netstack/src/scheme/mod.rs (after the change)"
+let mut config = Config::new(HardwareAddress::Ip);
+config.random_seed = crate::port_set::random();
+```
+
+Ports still follow one another from there, so one is not used again until the other sixteen thousand have been.

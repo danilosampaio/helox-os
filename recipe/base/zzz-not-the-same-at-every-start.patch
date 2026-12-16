@@ -1,0 +1,52 @@
+--- a/netstack/src/port_set.rs
++++ b/netstack/src/port_set.rs
+@@ -1,7 +1,20 @@
+ use std::collections::btree_map::{BTreeMap, Entry};
++use std::fs::File;
++use std::io::Read;
++use std::time::UNIX_EPOCH;
+ 
+ use smoltcp::iface::SocketHandle;
+ 
++/// A number nobody can tell beforehand, another at each start of the system.
++pub fn random() -> u64 {
++    let mut bytes = [0; 8];
++    match File::open("/scheme/rand").and_then(|mut rand| rand.read_exact(&mut bytes)) {
++        Ok(()) => u64::from_ne_bytes(bytes),
++        // The clock differs from start to start too.
++        Err(_) => UNIX_EPOCH.elapsed().map_or(0, |now| now.as_nanos() as u64),
++    }
++}
++
+ pub struct PortSet {
+     from: u16,
+     range: u16,
+@@ -19,10 +32,13 @@
+         if from > to {
+             return None;
+         }
++        let range = to - from + 1;
+         Some(PortSet {
+             from,
+-            range: to - from + 1,
+-            next: 0,
++            range,
++            // Not the first one at every start: the first connections then had the ports of the first ones
++            // before the restart, and a server or a router that still knew those gave no answer.
++            next: (random() % u64::from(range)) as u16,
+             ports: BTreeMap::new(),
+             held: BTreeMap::new(),
+         })
+--- a/netstack/src/scheme/mod.rs
++++ b/netstack/src/scheme/mod.rs
+@@ -102,7 +102,9 @@
+             |_timestamp, printer| trace!("{}", printer),
+         );
+ 
+-        let config = Config::new(HardwareAddress::Ip);
++        let mut config = Config::new(HardwareAddress::Ip);
++        // What TCP's sequence numbers are drawn from. Left at zero they were the same at every start.
++        config.random_seed = crate::port_set::random();
+         let mut iface = SmoltcpInterface::new(config, &mut network_device, Instant::now());
+         iface.update_ip_addrs(|ip_addrs| ip_addrs.extend(protocol_addrs));
+         iface

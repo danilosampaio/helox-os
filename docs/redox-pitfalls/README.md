@@ -38,6 +38,10 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
 - **A port the system chose was never given back**, and took a low number with it: the 69th name looked up
   took port 68, and DHCP could not start again (`base/zz-wrong-port-number.patch`). `Address already in use`
   for a port nobody has points here. Test: `vmtest/udp-ports.c`.
+- **The first connections after a restart got no answer**: ports and TCP's sequence numbers began at the same
+  values at every start, and the other side still knew the old connections
+  (`base/zzz-not-the-same-at-every-start.patch`). Seen in a VM restarted from inside, never in a fresh one.
+- **`pkg` ends with status 0 whatever happens**: look at `/etc/pkg/packages.toml` afterwards to know.
 
 ### Terminals
 

@@ -6,6 +6,7 @@
     "netstack-two-adapters",
     "netstack-wrong-port-count",
     "netstack-wrong-port-number",
+    "netstack-same-at-every-start",
     "dhcpd-interfaces",
     "dhcpd-name-server-file",
     "procmgr-eintr",

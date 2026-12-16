@@ -45,6 +45,7 @@ What Helox adds to Redox rather than mends is under [Improvements to Redox](/doc
 | Drivers and daemons (base) | [The network stack gave up without a network card](/docs/fixes/base/netstack-two-adapters) | With no supported card, 127.0.0.1 was gone and the sign-in screen never came |
 | Drivers and daemons (base) | [A TCP port that stayed taken](/docs/fixes/base/netstack-wrong-port-count) | After a sign-out the sign-in screen did not come back: its port stayed "Address already in use" |
 | Drivers and daemons (base) | [Ports that never came back](/docs/fixes/base/netstack-wrong-port-number) | A cable put back got no address: a name lookup had taken the DHCP client's port for good |
+| Drivers and daemons (base) | [The same connections after every restart](/docs/fixes/base/netstack-same-at-every-start) | The first connections after a restart could get no answer: they repeated the ones before it |
 | Drivers and daemons (base) | [The DHCP client asked once, and on eth0 only](/docs/fixes/base/dhcpd-interfaces) | At start-up the machine could stay without an address, and `wlan0` could not ask for one |
 | Drivers and daemons (base) | [The network's name server, for every user](/docs/fixes/base/dhcpd-name-server-file) | The terminal and Firefox failed to resolve names that worked as root |
 | Drivers and daemons (base) | [The process manager died of an interrupted wait](/docs/fixes/base/procmgr-eintr) | "Interrupted system call", after which nothing could start a process |
