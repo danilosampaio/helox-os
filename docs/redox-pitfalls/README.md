@@ -35,6 +35,9 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
 - **A TCP port could stay taken for good** after a program wrote to a connection whose other end had
   died and then closed everything: the stack lost count of who held the port
   (`base/netstack-wrong-port-count.patch`). Test: `vmtest/portleak.c`.
+- **A port the system chose was never given back**, and took a low number with it: the 69th name looked up
+  took port 68, and DHCP could not start again (`base/zz-wrong-port-number.patch`). `Address already in use`
+  for a port nobody has points here. Test: `vmtest/udp-ports.c`.
 
 ### Terminals
 

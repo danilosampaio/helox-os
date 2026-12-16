@@ -1,0 +1,36 @@
+--- a/netstack/src/port_set.rs
++++ b/netstack/src/port_set.rs
+@@ -28,22 +28,20 @@
+         })
+     }
+ 
++    /// A free port of the range, the next one after the last given. It is kept by its number, as
++    /// `claim_port` and `release_port` know it. It was kept by its place in the range, from 0, and so never
++    /// given back: every name looked up took one more of the low numbers (the 69th took 68, and DHCP
++    /// found its port in use), until none was left. `vmtest/udp-ports.c` shows it.
+     pub fn get_port(&mut self) -> Option<u16> {
+-        if self.ports.len() >= self.range as usize {
+-            return None;
+-        }
+-
+-        let port = loop {
+-            if let Entry::Vacant(entry) = self.ports.entry(self.next) {
++        for _ in 0..self.range {
++            let port = self.from + self.next;
++            self.next = (self.next + 1) % self.range;
++            if let Entry::Vacant(entry) = self.ports.entry(port) {
+                 entry.insert(1);
+-                let port = self.from + self.next;
+-                self.next = self.next.wrapping_add(1);
+-                break port;
++                return Some(port);
+             }
+-            self.next = self.next.wrapping_add(1);
+-        };
+-
+-        Some(port)
++        }
++        None
+     }
+ 
+     pub fn claim_port(&mut self, port: u16) -> bool {

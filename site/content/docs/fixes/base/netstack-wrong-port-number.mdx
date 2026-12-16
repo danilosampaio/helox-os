@@ -1,0 +1,62 @@
+---
+title: Ports that never came back
+description: A network cable put back got no address. The network stack noted the ports it chose under the wrong numbers, and one of them was the DHCP client's.
+---
+
+<Facts
+  part={<>netstack, the network stack (<a href="https://gitlab.redox-os.org/redox-os/base/-/blob/75edb05cbd93ddd0f1b7fcbbf61a4bccd9e3292d/netstack/src/port_set.rs#L23"><code>netstack/src/port_set.rs</code></a>)</>}
+  patch="base/zz-wrong-port-number.patch"
+  test={<><a href="https://github.com/danilosampaio/helox-os/blob/main/vmtest/udp-ports.c"><code>vmtest/udp-ports.c</code></a>, the <code>udp ports</code> check of <code>./test.sh --vm</code></>}
+/>
+
+## What was seen
+
+On the real machine: started with the cable, the cable taken out, the Wi-Fi joined, and all was well. Then
+the Wi-Fi was left and the cable put back, and there was no network any more. The card was fine: its link was
+up at 1000 Mb/s and packets came in. The log had one line:
+
+```text
+dhcpd: failed to bind udp: Address already in use (os error 98)
+```
+
+The DHCP client asks for an address from port 68, and no other program was using that port.
+
+## Where it came from
+
+A program that does not care about its own port, as every name lookup, is given one by the network stack,
+from 49152 up. The stack keeps a list of the ports in use
+([`port_set.rs`](https://gitlab.redox-os.org/redox-os/base/-/blob/75edb05cbd93ddd0f1b7fcbbf61a4bccd9e3292d/netstack/src/port_set.rs#L23)). `get_port` noted the port it chose by its place in that range, 0 for
+the first one, 1 for the second. The other functions, which claim a port by name and give one back, use the
+port's number.
+
+So closing a socket on port 49152 gave back "49152", which was not in the list, and the 0 stayed. Each
+lookup left one more low number taken, and the 69th one left 68. From then on the DHCP client could not
+start until the machine was started again. At the first start there have been no lookups yet, which is why
+the first address always came.
+
+It had a second end: after 16384 sockets the list was full, and no program could open another one.
+
+## The change
+
+`get_port` notes the port by its number, as the others do:
+
+```rust title="netstack/src/port_set.rs (after the change)"
+for _ in 0..self.range {
+    let port = self.from + self.next;
+    self.next = (self.next + 1) % self.range;
+    if let Entry::Vacant(entry) = self.ports.entry(port) {
+        entry.insert(1);
+        return Some(port);
+    }
+}
+None
+```
+
+The same list serves TCP connections and `ping`, so both are mended with it.
+
+## The test that stands guard
+
+`vmtest/udp-ports.c` opens and closes 200 sockets on ports of the system's choice, then looks whether the
+ports from 1 to 199 are free, and goes on to 17000 sockets. Before the change all 199 were taken, and socket
+16382 was refused. In a virtual machine, with the cable taken out and put back after 100 sockets, there was
+no address before the change.

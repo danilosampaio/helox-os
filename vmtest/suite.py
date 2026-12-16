@@ -9,6 +9,8 @@ What it covers, and the change each check stands guard over (docs/redox-pitfalls
   network      the host is reached and files are fetched from it (the e1000 driver, the network stack)
   fslocks      locks that die with their program, EAGAIN, fsync on a folder (relibc and redoxfs, SQLite)
   portleak     a TCP port is free again once its program closed it (the network stack's port leak)
+  udp ports    a UDP port the system chose is given back, and no other is taken for it (the network stack; a
+               cable put back got no address, since DHCP's port was taken by a name lookup)
   forktest     a waiting thread is still woken after a fork (relibc's futexes after fork)
   jointest     a thread's end always wakes whoever joins it (relibc)
   timedwait    a timed wait on a condition variable ends on time (relibc's timed-wait defect)
@@ -42,7 +44,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 CC = ROOT / "redox/prefix/x86_64-unknown-redox/sysroot/bin/x86_64-unknown-redox-gcc"
 FSTOOL = ROOT / "redox/build/fstools/bin/redoxfs"
-PROGRAMS = ["fslocks", "portleak", "futex-after-fork", "thread-join-storm", "timedwait", "keptpages",
+PROGRAMS = ["fslocks", "portleak", "udp-ports", "futex-after-fork", "thread-join-storm", "timedwait", "keptpages",
             "tls-after-dlopen", "condvar-clock", "small-thread-stack", "fork-held-locks", "mapped-stale", "name-lookups"]
 # Two libraries with thread-local storage, opened by tls-after-dlopen, built from one source twice.
 LIBRARIES = {"libtlsa.so": ("a", "0x1111"), "libtlsb.so": ("b", "0x2222")}
@@ -154,6 +156,8 @@ def live(image, rig, port):
     said("fslocks", status == 0 and "BAD" not in out, out)
     status, out = serial.run("/tmp/t/portleak 47123", 60)
     said("portleak", status is not None and "BAD" not in out and out.count("ok") >= 3, out)
+    status, out = serial.run("/tmp/t/udp-ports 17000", 120)
+    said("udp ports", status == 0 and "BAD" not in out and out.count("ok") >= 2, out)
     status, out = serial.run("/tmp/t/futex-after-fork 200", 120)
     said("forktest", status == 0 and "wake-ups lost: 0" in out, out)
     status, out = serial.run("/tmp/t/thread-join-storm 4 300", 120)

@@ -5,6 +5,7 @@
     "netstack-wake-in-time",
     "netstack-two-adapters",
     "netstack-wrong-port-count",
+    "netstack-wrong-port-number",
     "dhcpd-interfaces",
     "dhcpd-name-server-file",
     "procmgr-eintr",
