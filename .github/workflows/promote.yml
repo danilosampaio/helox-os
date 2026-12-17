@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: write
+  statuses: write
 
 concurrency:
   group: release
@@ -37,3 +38,21 @@ jobs:
           gh release create live --title "Helox live image (the newest: $TAG)" --prerelease \
             --notes "The same image as $TAG, at an address that does not change, for make-stick.sh." \
             image/helox-live.iso.zst image/helox-live.iso.zst.sha256
+
+      # Beside the commit the release was made of, where GitHub does not show by itself what is started by hand.
+      - name: How it ended, among the commit's checks
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          ENDED: ${{ job.status }}
+        run: |
+          case "$ENDED" in
+            success) state=success; said="$TAG is everyone's release" ;;
+            cancelled) state=error; said="Cancelled" ;;
+            *) state=failure; said="Failed" ;;
+          esac
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$commit" -f context=Promote -f state="$state" \
+            -f description="$said" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

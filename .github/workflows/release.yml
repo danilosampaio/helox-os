@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: write
+  statuses: write
 
 concurrency:
   group: release
@@ -27,6 +28,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     steps:
+      # GitHub leaves what is started by hand out of the checks it shows beside a commit: this puts it there,
+      # here as under way and in the last step as it ended.
+      - name: Among the commit's checks
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f context=Release -f state=pending \
+            -f description="Being built" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
       - name: Room on the disk
         run: |
           # The build takes about 30 GB; the machine comes with less than that free.
@@ -161,3 +172,18 @@ jobs:
       - name: No release, no tag
         if: (failure() || cancelled()) && github.ref_type != 'tag'
         run: git push --delete origin "$HELOX_VERSION"
+
+      - name: How it ended, among the commit's checks
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENDED: ${{ job.status }}
+        run: |
+          case "$ENDED" in
+            success) state=success; said="$HELOX_VERSION is in the testing channel" ;;
+            cancelled) state=error; said="Cancelled" ;;
+            *) state=failure; said="Failed" ;;
+          esac
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f context=Release -f state="$state" \
+            -f description="$said" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
