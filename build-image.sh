@@ -134,8 +134,8 @@ if [ -d "$base/source" ] && ! diff -rq "$base/helox-acpi" "$base/source/helox-ac
     rm -rf "$base/source/helox-acpi"
     cp -r "$base/helox-acpi" "$base/source/helox-acpi"
 fi
-# The COSMIC apps (file manager, terminal, text editor) are built here for one change to the window library
-# they share, winit: its part for Orbital, taken at the commit their Cargo.lock names, with our change and a
+# The COSMIC apps (file manager, terminal, text editor) are built here for our changes to the window library
+# they share, winit: its part for Orbital, taken at the commit their Cargo.lock names, with our changes and a
 # Cargo.toml of its own (recipe/cosmic/winit-orbital). Each app's patch tells cargo to build with this copy.
 winit_rev=9567503d34130113e36b0167a2b8829c3756e429
 winit="$here/redox/build/helox-winit-source"
@@ -150,7 +150,7 @@ for app in cosmic-edit cosmic-files cosmic-term; do
     rm -rf "$theirs/helox-winit-orbital"
     mkdir -p "$theirs/helox-winit-orbital"
     cp -r "$winit/winit-orbital/src" "$winit/LICENSE" "$here/recipe/cosmic/winit-orbital/Cargo.toml" "$theirs/helox-winit-orbital/"
-    git -C "$here/redox" apply --directory="recipes/cosmic/$app/helox-winit-orbital" "$here/recipe/cosmic/winit-orbital/minimize.patch"
+    git -C "$here/redox" apply --directory="recipes/cosmic/$app/helox-winit-orbital" "$here/recipe/cosmic/winit-orbital"/*.patch
     if [ -d "$theirs/source" ] && ! diff -rq "$theirs/helox-winit-orbital" "$theirs/source/helox-winit-orbital" > /dev/null 2>&1; then
         rm -rf "$theirs/source/helox-winit-orbital"
         cp -r "$theirs/helox-winit-orbital" "$theirs/source/helox-winit-orbital"

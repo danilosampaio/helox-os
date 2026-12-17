@@ -121,10 +121,6 @@ data = """
 set input-meta on
 set output-meta on
 set convert-meta off
-# What is typed in COSMIC Term reaches the shell as a paste of one letter (Orbital hands text to the
-# program as text put in, which the terminal takes for a paste), and the shell showed what was pasted
-# last in reverse: the last letter typed looked as if the cursor sat on it.
-set enable-active-region off
 """
 
 # GSettings schemas must be compiled, or WebKit's CSS layout breaks (as in upstream's demo.toml).

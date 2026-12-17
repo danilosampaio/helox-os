@@ -1,0 +1,72 @@
+---
+title: Typed, not pasted
+description: In the terminal, Tab completed nothing and vim wrote letters into the text instead of obeying them. The terminal passed each key on as a paste of one letter, and Tab came to it twice.
+---
+
+<Facts
+  part={<>COSMIC Terminal (<a href="https://github.com/pop-os/cosmic-term/blob/fec18d4ab10f53a27c8b997cae354c6ae9d630a6/src/terminal_box.rs#L1232"><code>src/terminal_box.rs</code></a>) and winit, the window library of the COSMIC apps (<a href="https://github.com/pop-os/winit/blob/9567503d34130113e36b0167a2b8829c3756e429/winit-orbital/src/event_loop.rs#L414"><code>winit-orbital/src/event_loop.rs</code></a>)</>}
+  patch="cosmic-term/typed-not-pasted.patch"
+  test="None automatic. Checked in a VM."
+/>
+
+## What was seen
+
+In the terminal, `ls /etc/pas` and Tab did not become `ls /etc/passwd`: the Tab went into the command line as a
+character. In vim, the letters that are commands were written into the text. And in the text editor one Tab moved
+the cursor as far as two.
+
+## Where it came from
+
+A program in a terminal can ask to be told a paste from typing ("bracketed paste"): the terminal then puts a mark
+before and after what is pasted. bash and vim both ask for it, and take what stands between the marks as plain
+text, Tab and commands included.
+
+Orbital tells a window of a typed character with a text event. winit, the window library of the COSMIC apps,
+passes it on as text from an input method, the way Chinese or Japanese is entered on other systems. And the
+terminal treats text from an input method as a paste:
+
+```rust title="src/terminal_box.rs (before the change)"
+input_method::Event::Commit(text) => {
+    if state.is_focused {
+        terminal.paste(text.to_string());
+        shell.capture_event();
+    }
+}
+```
+
+On Linux a plain letter does not come that way, so it is not noticed there. On Orbital every letter does, and Tab
+too: each was a paste of one character.
+
+Tab, moreover, came twice. For Enter, Backspace and Escape Orbital sends a key and no text, but for Tab it sends
+both, and the COSMIC apps took each for a Tab: first the text, then the key.
+
+<Sequence
+  title="Before the change"
+  lanes={['Orbital', 'Terminal', 'bash']}
+  steps={[
+    { lane: 0, text: 'Tab pressed', send: { to: 1, icon: 'keyboard', label: 'text: a tab' } },
+    { lane: 1, text: 'text: passed on as a paste', send: { to: 2, icon: 'keyboard', label: 'paste of a tab' } },
+    { lane: 2, text: 'puts a tab in the line' },
+    { lane: 0, text: 'the same Tab, as a key', send: { to: 1, icon: 'keyboard', label: 'key: Tab' } },
+    { lane: 1, text: 'key: passed on as typed', send: { to: 2, icon: 'keyboard', label: 'Tab' } },
+    { lane: 2, text: 'completes what follows the tab', kind: 'stuck', note: 'Nothing is there to complete.' },
+  ]}
+/>
+
+## The change
+
+**In the terminal**, text that is entered goes to the program as it is, without the marks. What the terminal
+itself pastes still has them.
+
+```rust title="src/terminal_box.rs (after the change)"
+terminal.input_scroll(text.as_bytes().to_vec());
+```
+
+**In winit**, a control character is no text, so Tab is the key only:
+
+```rust title="winit-orbital/src/event_loop.rs (after the change)"
+EventOption::TextInput(TextInputEvent { character }) if character.is_control() => {},
+```
+
+Helox had worked around one sign of this before knowing its cause: bash shows what was pasted last in reverse, so the
+last letter typed looked as if the cursor sat on it, and `/etc/inputrc` turned that off. The setting is gone.

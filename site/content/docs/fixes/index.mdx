@@ -5,7 +5,7 @@ description: Each defect of Redox that Helox mends, with what was seen, its caus
 
 Redox does not take contributions written with the help of language models, so every change Helox makes
 to Redox's own code is kept as a patch in [`recipe/`](https://github.com/danilosampaio/helox-os/tree/main/recipe),
-applied on the revision of Redox each package is built from. These 58 pages are the defects: each says
+applied on the revision of Redox each package is built from. These 62 pages are the defects: each says
 what was seen, where in Redox's code it came from, what the change does, and the test that keeps it mended.
 What Helox adds to Redox rather than mends is under [Improvements to Redox](/docs/improvements).
 
@@ -67,6 +67,7 @@ What Helox adds to Redox rather than mends is under [Improvements to Redox](/doc
 | Orbital | [A key pressed with Ctrl keeps its letter](/docs/fixes/orbital/key-letter-with-ctrl) | Ctrl+X, Ctrl+C and Ctrl+U did nothing in the terminal or the other COSMIC apps |
 | Orbital | [No blink of black before the desktop](/docs/fixes/orbital/screen-when-drawn) | The screen went black for a moment between the boot picture and the desktop |
 | Orbital, COSMIC apps | [The minimize button of the COSMIC apps](/docs/fixes/orbital/cosmic-minimize) | The minimize button in the file manager, the terminal and the text editor did nothing |
+| COSMIC Terminal | [Typed, not pasted](/docs/fixes/orbital/typed-not-pasted) | Tab completed nothing in the terminal, and vim wrote letters into the text instead of obeying them |
 | GTK | [GTK takes the keyboard layout it is told](/docs/fixes/gtk3/keyboard-layout) | A Brazilian keyboard typed as an American one in GTK windows |
 | GTK | [A pointer that leaves is told to be outside](/docs/fixes/gtk3/pointer-leave) | A dock icon stayed lit after the pointer moved up into an app window |
 | GTK | [GTK paints only what changed](/docs/fixes/gtk3/repaint-what-changed) | The desktop at rest took 107% of a processor because each frame repainted the whole window |

@@ -1,0 +1,13 @@
+diff --git a/src/event_loop.rs b/src/event_loop.rs
+index dbebd7f..91d873f 100644
+--- a/src/event_loop.rs
++++ b/src/event_loop.rs
+@@ -411,6 +411,8 @@ impl EventLoop {
+                     );
+                 }
+             },
++            // Helox: Tab comes as text and as a key. The programs obey the key; as text too, one Tab was two.
++            EventOption::TextInput(TextInputEvent { character }) if character.is_control() => {},
+             EventOption::TextInput(TextInputEvent { character }) => {
+                 app.window_event(
+                     window_target,
