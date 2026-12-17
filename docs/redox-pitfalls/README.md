@@ -30,6 +30,8 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
   `LD_DEBUG=load` tells which library an address is in.
 - **`flock` gives the lock to everyone**: it does nothing in relibc, and says it did. `fcntl` with `F_SETLK` works,
   and the lock goes with the process (test: `vmtest/fslocks.c`).
+- **An interrupted wait is an error** (`EINTR`): a loop over events that takes any error for its end dies of a signal
+  that means nothing to it (`base/zzzz-interrupted-wait.patch`).
 - **`poll` on sockets with a time-out** can still hang a program (Python did): see "Known problems".
 
 ### Network

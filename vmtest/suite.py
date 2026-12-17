@@ -11,6 +11,8 @@ What it covers, and the change each check stands guard over (docs/redox-pitfalls
   portleak     a TCP port is free again once its program closed it (the network stack's port leak)
   udp ports    a UDP port the system chose is given back, and no other is taken for it (the network stack; a
                cable put back got no address, since DHCP's port was taken by a name lookup)
+  signals      a signal that means nothing to the network card's driver does not end it (the library every driver
+               waits with: an interrupted wait was taken for a failure, and the network was gone)
   forktest     a waiting thread is still woken after a fork (relibc's futexes after fork)
   jointest     a thread's end always wakes whoever joins it (relibc)
   timedwait    a timed wait on a condition variable ends on time (relibc's timed-wait defect)
@@ -81,9 +83,12 @@ class Serial:
         before = len(self.log())
         # The mark is written so that the echo of the command line itself does not contain it. (Nor should a
         # word a check looks for: the echo is not always the first line, a report of the system's may be.)
-        line = f'{command} 2>&1; echo "SUITE""-END-{self.count} $?"\n'
+        # The line now and then says a letter twice ("END-10" came as "END-100", and a check that had passed was
+        # waited for in vain): each command is a large letter and a small one, which may come more than once.
+        tens, ones = chr(65 + self.count // 10), chr(97 + self.count % 10)
+        line = f'{command} 2>&1; echo "SUITE""-END-{tens}{ones} $?"\n'
         type_in(self.rig, line)
-        mark = re.compile(rf"SUITE-END-{self.count} (\d+)")
+        mark = re.compile("".join(f"{letter}+" for letter in f"SUITE-END-{tens}{ones} ") + r"(\d+)")
         end = time.time() + limit
         while time.time() < end:
             after = self.log()[before:]
@@ -163,6 +168,9 @@ def live(image, rig, port):
                              "od -v -c $C > /tmp/t/c1; od -v -c /tmp/t/c > /tmp/t/c2; cmp /tmp/t/c1 /tmp/t/c2 && printf t > $C "
                              "&& [ $(od -An -c $C) = t ]", 60)
     said("clipboard", status == 0, out)
+    status, out = serial.run("P=$(ps | grep e1000d | tr -s ' ' | cut -d' ' -f1 | head -1); for s in CONT WINCH CHLD URG; do kill -s $s $P; sleep 1; done; "
+                             f"curl -sS -f -m 20 -o /dev/null http://10.0.2.2:{port}/fslocks && kill -s CONT $P", 60)
+    said("signals", status == 0, out)
     status, out = serial.run("/tmp/t/futex-after-fork 200", 120)
     said("forktest", status == 0 and "wake-ups lost: 0" in out, out)
     status, out = serial.run("/tmp/t/thread-join-storm 4 300", 120)

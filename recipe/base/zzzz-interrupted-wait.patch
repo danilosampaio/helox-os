@@ -1,0 +1,353 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -140,3 +140,8 @@
+ # The interpreter of ACPI tables with a change of ours: a copy the image's build script puts here.
+ [patch."https://gitlab.redox-os.org/redox-os/acpi.git"]
+ acpi = { path = "helox-acpi" }
++
++# The library that every driver and daemon here waits for its events with, with a change of ours: a wait that is
++# interrupted goes on.
++[patch.crates-io]
++redox_event = { path = "helox-event" }
+--- /dev/null
++++ b/helox-event/Cargo.toml
+@@ -0,0 +1,22 @@
++[package]
++name = "redox_event"
++version = "0.5.0"
++description = "A Rust library to use Redox I/O events"
++license = "MIT"
++authors = ["Jeremy Soller <jackpot51@gmail.com>"]
++repository = "https://gitlab.redox-os.org/redox-os/event"
++documentation = "https://docs.rs/redox_event"
++edition = "2021"
++
++[lib]
++name = "event"
++path = "src/lib.rs"
++
++[dependencies]
++libredox = { version = "0.2.0", default-features = false, features = ["base"] }
++redox_syscall = { version = "0.9", optional = true }
++bitflags = "2"
++
++[features]
++default = ["wrappers"]
++wrappers = []
+--- /dev/null
++++ b/helox-event/LICENSE
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2017 Redox OS
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+--- /dev/null
++++ b/helox-event/src/lib.rs
+@@ -0,0 +1,43 @@
++#![no_std]
++
++#[cfg(feature = "wrappers")]
++pub extern crate libredox;
++
++#[cfg(feature = "redox_syscall")]
++mod sc {
++    use crate::raw::EventFlags;
++
++    const _: () = {
++        if EventFlags::READ.bits() as usize != syscall::EventFlags::EVENT_READ.bits() {
++            panic!();
++        }
++        if EventFlags::WRITE.bits() as usize != syscall::EventFlags::EVENT_WRITE.bits() {
++            panic!();
++        }
++    };
++    impl From<syscall::flag::EventFlags> for EventFlags {
++        fn from(value: syscall::flag::EventFlags) -> Self {
++            let mut this = Self::empty();
++            this.set(Self::READ, value.contains(syscall::EventFlags::EVENT_READ));
++            this.set(
++                Self::WRITE,
++                value.contains(syscall::EventFlags::EVENT_WRITE),
++            );
++            this
++        }
++    }
++    impl From<EventFlags> for syscall::flag::EventFlags {
++        fn from(value: EventFlags) -> Self {
++            let mut this = Self::empty();
++            this.set(Self::EVENT_READ, value.contains(EventFlags::READ));
++            this.set(Self::EVENT_WRITE, value.contains(EventFlags::WRITE));
++            this
++        }
++    }
++}
++pub mod raw;
++
++#[cfg(feature = "wrappers")]
++mod wrappers;
++#[cfg(feature = "wrappers")]
++pub use wrappers::*;
+--- /dev/null
++++ b/helox-event/src/raw.rs
+@@ -0,0 +1,53 @@
++#[derive(Clone, Copy, Debug, Default)]
++#[repr(C)]
++pub struct RawEventV1 {
++    // NOTE: This field will likely be removed soon (v2), as user_data can already uniquely
++    // identify the origin of any event.
++    pub fd: usize,
++
++    pub user_data: usize,
++    pub flags: u32,
++}
++
++bitflags::bitflags! {
++    #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
++    pub struct EventQueueCreateFlagsV1: usize {
++        const NONE = 0;
++    }
++    #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
++    pub struct EventQueueGetEventsFlagsV1: usize {
++        const NONE = 0;
++        // TODO: const NONBLOCK = 1;
++        // TODO? const RESTART = 2;
++    }
++}
++type RawResult = usize;
++extern "C" {
++    pub fn redox_event_queue_create_v1(flags: u32) -> RawResult;
++
++    pub fn redox_event_queue_get_events_v1(
++        queue: usize,
++        buf: *mut RawEventV1,
++        buf_count: usize,
++        flags: u32,
++        timeout: *const libredox::data::TimeSpec,
++        sigset: *const libredox::data::SigSet,
++    ) -> RawResult;
++    pub fn redox_event_queue_ctl_v1(
++        queue: usize,
++        fd: usize,
++        flags: u32,
++        user_data: usize,
++    ) -> RawResult;
++
++    // An event queue is currently simply a file descriptor. It would need some new flag to be
++    // allowed not to be one, but keep it opaque anyway, as this will be called from a library.
++    pub fn redox_event_queue_destroy_v1(queue: usize) -> RawResult;
++}
++bitflags::bitflags! {
++    #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
++    pub struct EventFlags: u32 {
++        const READ = 1;
++        const WRITE = 2;
++    }
++}
+--- /dev/null
++++ b/helox-event/src/wrappers.rs
+@@ -0,0 +1,188 @@
++use core::marker::PhantomData;
++use core::mem::MaybeUninit;
++
++use libredox::error::{Error, Result};
++
++use crate::raw;
++pub use crate::raw::EventFlags;
++
++#[derive(Debug)]
++pub struct RawEventQueue {
++    inner: usize,
++}
++pub type RawEvent = raw::RawEventV1;
++impl RawEventQueue {
++    pub fn new() -> Result<Self> {
++        Ok(Self {
++            inner: Error::demux(unsafe { raw::redox_event_queue_create_v1(0) })?,
++        })
++    }
++    /// Subscribe to events produced by `fd`
++    pub fn subscribe(&self, fd: usize, user_data: usize, flags: EventFlags) -> Result<()> {
++        let _ = Error::demux(unsafe {
++            raw::redox_event_queue_ctl_v1(self.inner, fd, flags.bits(), user_data)
++        })?;
++        Ok(())
++    }
++    /// Unsubscribe from events produced by `fd`
++    pub fn unsubscribe(&self, fd: usize) -> Result<()> {
++        // TODO: Will user_data be needed?
++        self.subscribe(fd, 0, EventFlags::empty())
++    }
++    // TODO: next_events
++    pub fn next_event(&self) -> Result<RawEvent> {
++        let mut event = MaybeUninit::uninit();
++
++        loop {
++            let res = Error::demux(unsafe {
++                raw::redox_event_queue_get_events_v1(
++                    self.inner,
++                    event.as_mut_ptr(),
++                    1,
++                    0,
++                    core::ptr::null(),
++                    core::ptr::null(),
++                )
++            });
++            match res {
++                Ok(res) => {
++                    assert_eq!(res, 1, "EOF is not yet well defined for event queues");
++                    return Ok(unsafe { event.assume_init() });
++                }
++                // Helox: a wait that was interrupted is no failure: it goes on. Every driver and daemon takes an
++                // error here for the end of it, and a network card was gone until the next start.
++                Err(error) if error.errno() == libredox::errno::EINTR => continue,
++                Err(error) => return Err(error),
++            }
++        }
++    }
++    pub fn iter(&self) -> impl Iterator<Item = Result<RawEvent>> + '_ {
++        core::iter::from_fn(|| Some(self.next_event()))
++    }
++    // TODO: "next_event_nonblock"?
++}
++impl Drop for RawEventQueue {
++    fn drop(&mut self) {
++        unsafe {
++            let _ = Error::demux(raw::redox_event_queue_destroy_v1(self.inner));
++        }
++    }
++}
++impl Iterator for RawEventQueue {
++    type Item = Result<RawEvent>;
++
++    // TODO: next_chunk
++    fn next(&mut self) -> Option<Self::Item> {
++        Some(self.next_event())
++    }
++}
++
++#[macro_export]
++macro_rules! user_data {
++    {
++        $vis:vis enum $name:ident {
++            $($variant:ident),*$(,)?
++        }
++    } => {
++        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
++        #[repr(usize)]
++        $vis enum $name {
++            $($variant),*
++        }
++
++        impl $crate::UserData for $name {
++            fn into_user_data(self) -> usize {
++                self as usize
++            }
++            fn from_user_data(raw: usize) -> Self {
++                assert!(raw < [$(Self::$variant),*].len());
++                //assert!(raw < core::mem::variant_count::<$name>());
++
++                unsafe { ::core::mem::transmute(raw) }
++            }
++        }
++    };
++}
++
++pub trait UserData: Clone + Copy {
++    fn into_user_data(self) -> usize;
++    fn from_user_data(user_data: usize) -> Self;
++}
++impl UserData for usize {
++    fn into_user_data(self) -> usize {
++        self
++    }
++    // TODO: make unsafe fn
++    fn from_user_data(user_data: usize) -> Self {
++        user_data
++    }
++}
++/*
++unsafe impl<'a, T> UserData for &'a T {
++    fn into_user_data(self) -> usize {
++        self as *const T as usize
++    }
++    unsafe fn from_user_data(user_data: usize) -> Self {
++        &*(user_data as *const T)
++    }
++}
++*/
++
++#[non_exhaustive]
++pub struct Event<U: UserData> {
++    pub user_data: U,
++    pub flags: EventFlags,
++    pub fd: usize,
++}
++
++#[derive(Debug)]
++pub struct EventQueue<U: UserData> {
++    inner: RawEventQueue,
++
++    // We'll be casting user_data to and from U, so ensure it's invariant.
++    _marker: PhantomData<*mut U>,
++}
++
++impl<U: UserData> EventQueue<U> {
++    /// Create a new event queue
++    #[inline]
++    pub fn new() -> Result<Self> {
++        Ok(EventQueue {
++            inner: RawEventQueue::new()?,
++            _marker: PhantomData,
++        })
++    }
++    #[inline]
++    pub fn subscribe(&self, fd: usize, data: U, flags: EventFlags) -> Result<()> {
++        self.inner.subscribe(fd, data.into_user_data(), flags)
++    }
++    #[inline]
++    pub fn unsubscribe(&self, fd: usize) -> Result<()> {
++        self.inner.unsubscribe(fd)
++    }
++    #[inline]
++    pub fn raw(&self) -> &RawEventQueue {
++        &self.inner
++    }
++    pub fn next_event(&self) -> Result<Event<U>> {
++        self.inner.next_event().map(|raw| Event {
++            user_data: U::from_user_data(raw.user_data),
++            fd: raw.fd,
++            flags: EventFlags::from_bits_retain(raw.flags),
++        })
++    }
++    pub fn iter(&self) -> impl Iterator<Item = Result<Event<U>>> + '_ {
++        core::iter::from_fn(|| Some(self.next_event()))
++    }
++}
++impl<U: UserData> Iterator for EventQueue<U> {
++    type Item = Result<Event<U>>;
++
++    // TODO: next_chunk
++    fn next(&mut self) -> Option<Self::Item> {
++        Some(self.next_event())
++    }
++}
++
++unsafe impl<U: UserData> Send for EventQueue<U> {}
++unsafe impl<U: UserData> Sync for EventQueue<U> {}

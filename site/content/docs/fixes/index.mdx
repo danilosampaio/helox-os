@@ -5,7 +5,7 @@ description: Each defect of Redox that Helox mends, with what was seen, its caus
 
 Redox does not take contributions written with the help of language models, so every change Helox makes
 to Redox's own code is kept as a patch in [`recipe/`](https://github.com/danilosampaio/helox-os/tree/main/recipe),
-applied on the revision of Redox each package is built from. These 63 pages are the defects: each says
+applied on the revision of Redox each package is built from. These 64 pages are the defects: each says
 what was seen, where in Redox's code it came from, what the change does, and the test that keeps it mended.
 What Helox adds to Redox rather than mends is under [Improvements to Redox](/docs/improvements).
 
@@ -63,6 +63,7 @@ What Helox adds to Redox rather than mends is under [Improvements to Redox](/doc
 | Drivers and daemons (base) | [A sound output that exists](/docs/fixes/base/ihdad-output-pin) | No sound on the Beelink: the driver took an unconnected pin |
 | Drivers and daemons (base) | [An ACPI string that is not UTF-8](/docs/fixes/base/acpid-aml-of-ours) | acpid panicked at start on the Beelink |
 | Drivers and daemons (base) | [Shutting down a real machine](/docs/fixes/base/acpid-shutdown-sleep-type) | Told to shut down, the real PC stayed on the boot picture for ever |
+| Drivers and daemons (base) | [A wait that was interrupted](/docs/fixes/base/interrupted-wait) | A signal that meant nothing ended the network card's driver, and the network was gone until the next start |
 | Orbital | [The mouse wheel turns what the pointer is over](/docs/fixes/orbital/wheel-under-pointer) | The mouse wheel scrolled no window, because it went to a hidden GTK window kept in front |
 | Orbital | [A key pressed with Ctrl keeps its letter](/docs/fixes/orbital/key-letter-with-ctrl) | Ctrl+X, Ctrl+C and Ctrl+U did nothing in the terminal or the other COSMIC apps |
 | Orbital | [No blink of black before the desktop](/docs/fixes/orbital/screen-when-drawn) | The screen went black for a moment between the boot picture and the desktop |

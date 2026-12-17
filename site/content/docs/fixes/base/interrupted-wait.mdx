@@ -1,0 +1,65 @@
+---
+title: A wait that was interrupted
+description: A signal that meant nothing ended the network card's driver, and the network was gone until the next start. The library every driver waits with gave an interrupted wait as a failure.
+---
+
+<Facts
+  part={<>redox_event, the library Redox's drivers and daemons wait for their events with (<a href="https://gitlab.redox-os.org/redox-os/event"><code>src/wrappers.rs</code></a>)</>}
+  patch="base/zzzz-interrupted-wait.patch"
+  test="signals, in vmtest/suite.py"
+/>
+
+## What was seen
+
+While an update was being tried in a VM, the network stopped. The log had the last words of the network card's
+driver:
+
+```text
+thread 'main' panicked at drivers/net/e1000d/src/main.rs:79:40:
+e1000d: failed to get event: Error `Interrupted system call`
+```
+
+Redox does not start a driver again. From then on every program found the network gone, until the next start of the
+system. Sending the driver a signal that means nothing to it (`kill -s CONT`) does the same at will.
+
+## Where it came from
+
+A driver spends its life waiting: for its card to interrupt, or for a program to ask for something. A signal that
+arrives during the wait ends it with `EINTR`, "interrupted", which only means that nothing came yet.
+
+The library passed that on as an error, and the drivers' loops take any error for the end:
+
+```rust title="drivers/net/e1000d/src/main.rs (Redox)"
+for event in event_queue.map(|e| e.expect("e1000d: failed to get event")) {
+```
+
+The same line, with another name in it, is in nearly every driver: the other network cards, the disks, sound,
+graphics.
+
+<Sequence
+  title="Before the change"
+  lanes={['Driver', 'Kernel', 'Programs']}
+  steps={[
+    { lane: 0, text: 'waits for an event' },
+    { lane: 1, text: 'a signal for the driver', send: { to: 0, icon: 'bell', label: 'interrupted' } },
+    { lane: 0, text: 'an error: panics', kind: 'stuck' },
+    { lane: 2, text: 'no network any more', kind: 'stuck', note: 'Until the next start.' },
+  ]}
+/>
+
+## The change
+
+The library goes on waiting. Any other error is passed on as before.
+
+```rust title="helox-event/src/wrappers.rs (after the change)"
+Err(error) if error.errno() == libredox::errno::EINTR => continue,
+Err(error) => return Err(error),
+```
+
+Every driver and daemon of the base package is built with this copy of the library, so the one change is for all
+of them. The process manager, which waits in its own way, had the same defect mended before.
+
+## The test that stands guard
+
+The check `signals` sends the network card's driver four signals that mean nothing to it, and then fetches a file
+over the network.

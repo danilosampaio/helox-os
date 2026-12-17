@@ -23,6 +23,7 @@
     "wired-link-state",
     "ihdad-output-pin",
     "acpid-aml-of-ours",
-    "acpid-shutdown-sleep-type"
+    "acpid-shutdown-sleep-type",
+    "interrupted-wait"
   ]
 }
