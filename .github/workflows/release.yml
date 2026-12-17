@@ -8,7 +8,9 @@
 # server keeps only its newest packages. When either is missing the build stops and says which, and
 # `./release-inputs.py status` on the build machine says the same.
 #
-# The tests in a virtual machine (./test.sh --vm) are not run here: run them before tagging.
+# The tests in a virtual machine are started at the end, by themselves and on the release as it was published
+# (suite.yml). They hold nothing back: look at them before promoting. ./test.sh --vm runs them, and the power cuts,
+# on the build machine.
 name: Release
 
 on:
@@ -19,6 +21,7 @@ on:
 permissions:
   contents: write
   statuses: write
+  actions: write
 
 concurrency:
   group: release
@@ -168,6 +171,13 @@ jobs:
             helox-live.iso.zst helox-live.iso.zst.sha256
           gh release upload "$tag" "$RUNNER_TEMP"/pkg/*
           gh release edit "$tag" --draft=false --prerelease
+
+      # GitHub starts nothing for what is made with a workflow's own token, but for what it is told to start.
+      - name: Tests in a VM, started
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run suite.yml --ref main -f tag="$HELOX_VERSION"
 
       - name: No release, no tag
         if: (failure() || cancelled()) && github.ref_type != 'tag'

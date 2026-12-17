@@ -12,10 +12,13 @@ pre-releases, so that none of them is ever "the latest"):
     ./release-inputs.py firefox        packs the Firefox built here and puts it on GitHub, if not there yet
     ./release-inputs.py packages       puts the kept copy of the pinned packages on GitHub, if not there yet
     ./release-inputs.py fetch DIR      downloads both into DIR (the release workflow does this)
+    ./release-inputs.py tests DIR      unpacks into DIR what the tests in a virtual machine need of them
+                                       (vmtest/suite.py): the C compiler (gcc/) and the browser's large
+                                       files (firefox/)
 
 The token comes from GITHUB_TOKEN, else from git's credential helper for github.com.
 """
-import hashlib, json, os, pathlib, re, subprocess, sys, tempfile, urllib.error, urllib.request
+import hashlib, json, os, pathlib, re, subprocess, sys, tarfile, tempfile, urllib.error, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 LOCK = HERE / "config/prebuilt-packages.lock"
@@ -194,10 +197,38 @@ def fetch(folder):
                     target.write(chunk)
 
 
+def tests(folder):
+    folder = pathlib.Path(folder)
+    for name in ("gcc", "firefox"):
+        (folder / name).mkdir(parents=True, exist_ok=True)
+    published = releases()
+    found = packages_release(published), firefox_release(published)
+    if not all(found):
+        sys.exit("not on GitHub: ./release-inputs.py status says which")
+    # Both are read as they come, and only what is wanted of them is kept: they are 1.1 GB.
+    asset = next(asset for asset in found[0]["assets"] if asset["name"].endswith(".tar"))
+    with call("GET", asset["url"], accept="application/octet-stream") as source, tarfile.open(fileobj=source, mode="r|") as packed:
+        for member in packed:
+            if member.name.endswith("/gcc-install.tar.gz"):
+                subprocess.run(["tar", "-xz", "-C", str(folder / "gcc")], input=packed.extractfile(member).read(), check=True)
+                break
+        else:
+            sys.exit(f"no compiler in {asset['name']}")
+    asset = next(asset for asset in found[1]["assets"] if asset["name"].endswith(".tar.zst"))
+    with call("GET", asset["url"], accept="application/octet-stream") as source:
+        unpack = subprocess.Popen(["tar", "--zstd", "-x", "-C", str(folder / "firefox"), "--strip-components=4", "./usr/lib/firefox/libxul.so", "./usr/lib/firefox/omni.ja"], stdin=subprocess.PIPE)
+        while chunk := source.read(1 << 20):
+            unpack.stdin.write(chunk)
+        unpack.stdin.close()
+        if unpack.wait():
+            sys.exit(f"{asset['name']} could not be unpacked")
+
+
 if __name__ == "__main__":
     match sys.argv[1:]:
         case ["status"]: status()
         case ["firefox"]: firefox()
         case ["packages"]: packages()
         case ["fetch", folder]: fetch(folder)
+        case ["tests", folder]: tests(folder)
         case _: sys.exit(__doc__)

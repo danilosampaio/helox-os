@@ -1,0 +1,87 @@
+# The tests that need Helox itself running (vmtest/suite.py), on the live image of a release: started by release.yml
+# once the release is in the testing channel, or by hand from the Actions tab with a release's tag. What they find
+# holds nothing back; it shows among the checks of the commit the release was made of, for whoever promotes it.
+#
+# Not here: the power cuts, which need the image of an installed system's disk (./test.sh --vm on the build machine).
+name: Tests in a VM
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release to test (v...)"
+        required: true
+
+permissions:
+  contents: read
+  statuses: write
+
+concurrency:
+  group: suite-${{ inputs.tag }}
+
+jobs:
+  suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Among the commit's checks
+        run: |
+          case "$TAG" in v*) ;; *) echo "not a release of Helox: $TAG"; exit 1 ;; esac
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$commit" -f context="Tests in a VM" -f state=pending \
+            -f description="Under way" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+      - name: Tools
+        run: |
+          # The processor's virtualization, which these machines have, for whoever runs the job.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf socat dosfstools fdisk python3-pil zstd libmpc3 libmpfr6 libzstd1 > /dev/null
+          test -w /dev/kvm
+          nproc; free -h; df -h .
+
+      - name: The release's image, the compiler and the browser
+        run: |
+          gh release download "$TAG" --pattern 'helox-live.iso.zst*' --dir image
+          (cd image && sha256sum -c helox-live.iso.zst.sha256 && zstd -q -d --rm helox-live.iso.zst)
+          GITHUB_TOKEN="$GH_TOKEN" ./release-inputs.py tests "$RUNNER_TEMP/inputs"
+          df -h .
+
+      - name: Tests
+        env:
+          REDOX_GCC: ${{ runner.temp }}/inputs/gcc
+          FIREFOX_LIB: ${{ runner.temp }}/inputs/firefox
+          TMPDIR: ${{ runner.temp }}
+          SMP: "4"
+        run: |
+          set -o pipefail
+          /usr/bin/python3 vmtest/suite.py image/helox-live.iso --logs logs | tee suite.log
+
+      - name: What the system said
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vm-logs
+          path: |
+            logs
+            suite.log
+          if-no-files-found: ignore
+
+      - name: How it ended, among the commit's checks
+        if: always() && env.COMMIT != ''
+        env:
+          ENDED: ${{ job.status }}
+        run: |
+          case "$ENDED" in success) state=success ;; cancelled) state=error ;; *) state=failure ;; esac
+          said="$(tail -n 1 suite.log 2> /dev/null || true)"
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$COMMIT" -f context="Tests in a VM" -f state="$state" \
+            -f description="${said:-It did not get to the tests}" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

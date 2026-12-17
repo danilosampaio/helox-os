@@ -325,7 +325,7 @@ if [ "${PINNED:-}" = 1 ]; then
     # (a dependency named host:..., such as host:zlib and host:python312), for which the server has none.
     # The offline mode does not download their sources either.
     by_git="$(python3 - "$here" <<'PY'
-import pathlib, sys, tomllib, urllib.request
+import pathlib, sys, time, tomllib, urllib.request
 
 here = pathlib.Path(sys.argv[1])
 locked = {line.split("\t")[0] for line in (here / "config/prebuilt-packages.lock").read_text().splitlines() if line and not line.startswith("#")}
@@ -365,7 +365,17 @@ for name in sorted(from_source):
         by_git.add(name)
     elif "tar" in source and not (folder / "source.tar").is_file():
         print(f"{name}: built from source, fetched from {source['tar']}", file=sys.stderr)
-        urllib.request.urlretrieve(source["tar"], folder / "source.tar")
+        # Tried again when the server cannot be reached for a moment: a release once failed for that alone.
+        for wait in (10, 30, 60, 120, None):
+            try:
+                urllib.request.urlretrieve(source["tar"], folder / "source.tar.part")
+                break
+            except OSError as error:
+                if wait is None:
+                    raise
+                print(f"{name}: {error}; again in {wait} s", file=sys.stderr)
+                time.sleep(wait)
+        (folder / "source.tar.part").rename(folder / "source.tar")
 print(",".join(sorted(by_git)))
 PY
 )"

@@ -145,8 +145,11 @@ pre-release: the testing channel. The workflow Promote (`.github/workflows/promo
 Actions tab with the tag) makes it the latest, for the stable channel, and the image of `live`. The site (`site/next.config.mjs`) sends `/pkg/...` to the latest release's files, which
 are all in one place, since pkg asks for them under a folder.
 
-What the workflow leaves out is the suite in a virtual machine (`./test.sh --vm`): run it on the build
-machine before tagging.
+Once the release is out, as a pre-release, the workflow starts another one, `.github/workflows/suite.yml`, which
+runs the suite of the virtual machine on the image as it was published (`release-inputs.py tests` gets it the
+compiler for its programs). It holds nothing back: its result stands among the checks of the release's commit ("Tests
+in a VM"), to be looked at before promoting. It can be started by hand for any release. The power cuts are left out,
+which need the image of an installed disk: `./test.sh --vm IMAGE --disk harddrive.img` on the build machine.
 
 ### A release from a newer Redox
 

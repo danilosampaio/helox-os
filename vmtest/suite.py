@@ -3,7 +3,9 @@
 live image, the programs in vmtest/*.c built with Redox's compiler and fetched into it over the network,
 and each check said as a line, "ok" or "FAILED" with what was seen. Ends with 0 when all passed.
 
-    vmtest/suite.py IMAGE.iso [--disk harddrive.img [--cuts N]]
+    vmtest/suite.py IMAGE.iso [--disk harddrive.img [--cuts N]] [--logs FOLDER]
+
+With --logs, what the system said and the last picture taken of its screen are kept there.
 
 What it covers, and the change each check stands guard over (docs/redox-pitfalls/ tells the stories):
   network      the host is reached and files are fetched from it (the e1000 driver, the network stack)
@@ -45,7 +47,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-CC = ROOT / "redox/prefix/x86_64-unknown-redox/sysroot/bin/x86_64-unknown-redox-gcc"
+# Elsewhere than on the machine the image was built on (.github/workflows/suite.yml), the folders of Redox's compiler
+# and of the browser that is in the image are told.
+CC = Path(os.environ.get("REDOX_GCC", ROOT / "redox/prefix/x86_64-unknown-redox/sysroot")) / "bin/x86_64-unknown-redox-gcc"
+FIREFOX = [Path(os.environ["FIREFOX_LIB"])] if "FIREFOX_LIB" in os.environ else sorted((ROOT / "redox/recipes/wip/web/firefox-helox/target").glob("*/stage/usr/lib/firefox"))
 FSTOOL = ROOT / "redox/build/fstools/bin/redoxfs"
 PROGRAMS = ["fslocks", "portleak", "udp-ports", "futex-after-fork", "thread-join-storm", "timedwait", "keptpages",
             "tls-after-dlopen", "condvar-clock", "small-thread-stack", "fork-held-locks", "mapped-stale", "name-lookups"]
@@ -256,7 +261,7 @@ def live(image, rig, port):
         said("on the disk", status == 0 and "all as they should be" in out and "BAD" not in out, out)
         # The browser's large files, as they were copied to the disk, against those that were built. They
         # are compared there: the serial line now and then says a letter twice.
-        built = [p for p in sorted((ROOT / "redox/recipes/wip/web/firefox-helox/target").glob("*/stage/usr/lib/firefox/*")) if p.name in ("libxul.so", "omni.ja")]
+        built = [folder / name for folder in FIREFOX for name in ("libxul.so", "omni.ja") if (folder / name).exists()]
         ok, said_there = len(built) == 2, ""
         for path in built:
             status, out = serial.run(f'echo "{hashlib.sha256(path.read_bytes()).hexdigest()}  /usr/lib/firefox/{path.name}" | sha256sum -c --status', 120)
@@ -338,6 +343,11 @@ def main():
         if (work / "disk/mnt").is_dir() and os.path.ismount(work / "disk/mnt"):
             subprocess.run(["fusermount3", "-u", str(work / "disk/mnt")])
         time.sleep(1)
+        if "--logs" in sys.argv:
+            logs = Path(sys.argv[sys.argv.index("--logs") + 1])
+            logs.mkdir(parents=True, exist_ok=True)
+            for kept in [*work.glob("*/serial.log"), *work.glob("*/*.png")]:
+                shutil.copy(kept, logs / f"{kept.parent.name}-{kept.name}")
         shutil.rmtree(work, ignore_errors=True)
     print(f"{results.count(True)} of {len(results)} checks passed", flush=True)
     sys.exit(0 if results and all(results) else 1)

@@ -13,15 +13,17 @@ mkdir -p "$S"
 python3 -c 'import time; time.sleep(1)'
 rm -f "$S/serial.log" "$S/qmp.sock" "$S/serial.sock"
 if [ -n "$img" ] && [ "${KEEP:-}" != 1 ]; then rm -f "$S/stick.qcow2"; qemu-img create -q -f qcow2 -b "$img" -F raw "$S/stick.qcow2"; fi
-ovmf=/usr/share/edk2/ovmf
+# The firmware's files, as Fedora keeps them or as Ubuntu does.
+ovmf=/usr/share/edk2/ovmf; bios=$ovmf/OVMF_CODE.fd; size=""
+[ -d "$ovmf" ] || { ovmf=/usr/share/OVMF; bios=/usr/share/ovmf/OVMF.fd; size=_4M; }
 case "${FIRMWARE:-}" in
-    flash) machine=q35; code=$ovmf/OVMF_CODE.fd ;;
-    smm) machine=q35,smm=on; code=$ovmf/OVMF_CODE.secboot.fd ;;
+    flash) machine=q35; code=$ovmf/OVMF_CODE$size.fd ;;
+    smm) machine=q35,smm=on; code=$ovmf/OVMF_CODE$size.secboot.fd ;;
     *) machine=q35; code="" ;;
 esac
-firmware=(-bios "$ovmf/OVMF_CODE.fd")
+firmware=(-bios "$bios")
 if [ -n "$code" ]; then
-    [ -f "$S/vars.fd" ] || cp "$ovmf/OVMF_VARS.fd" "$S/vars.fd"
+    [ -f "$S/vars.fd" ] || cp "$ovmf/OVMF_VARS$size.fd" "$S/vars.fd"
     firmware=(-global driver=cfi.pflash01,property=secure,value="$([ "$FIRMWARE" = smm ] && echo on || echo off)"
         -drive if=pflash,format=raw,unit=0,readonly=on,file="$code" -drive if=pflash,format=raw,unit=1,file="$S/vars.fd")
 fi

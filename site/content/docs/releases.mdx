@@ -64,8 +64,9 @@ The workflow is
 [`.github/workflows/release.yml`](https://github.com/danilosampaio/helox-os/blob/main/.github/workflows/release.yml).
 What it cannot make, it downloads: Firefox as Helox builds it and the pinned prebuilt packages, which
 [`release-inputs.py`](https://github.com/danilosampaio/helox-os/blob/main/release-inputs.py) puts on GitHub
-(`status`, `firefox`, `packages`). The tests in a virtual machine (`./test.sh --vm`) are run on the
-developer's machine before tagging.
+(`status`, `firefox`, `packages`). Once a release is in the testing channel,
+another workflow starts Helox from its image in a virtual machine and runs the suite there. The result stands among
+the checks of the release's commit, for whoever promotes it.
 
 ## 4. Installed systems
 
