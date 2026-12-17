@@ -19,7 +19,7 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
 | Notices | Short messages at the top right, from the desktop or from an app (`shell.notify`), gone after a few seconds |
 | Screenshot and recording | Print Screen, Ctrl+Alt+S or the camera in the strip: a picture of the whole screen, the windows of every program included, in the Pictures folder. Ctrl+Alt+R or the button beside the camera: a recording of the screen, started and ended, in the Videos folder ("The record of a session") |
 | Volume | A button in the strip, on machines whose sound the system can play: a slider from 0 to 100 and a mute button; a short note is played at the loudness chosen. The bridge reads and writes Redox's mixer (`/scheme/audio/volume`; `sound.status`, `sound.volume`) |
-| App list | Alt+Space or the mark at the left of the top strip: type part of a name, Enter opens it |
+| App list | Alt+Space or the mark at the left of the top strip: type part of a name (the program's own too: "firefox" finds the browser), Enter opens it |
 | Shortcuts | Alt+Tab goes round the windows, Alt+F4 closes the one in front, Ctrl+Alt+T opens a terminal, Ctrl+Alt+L locks the screen, Ctrl+Alt+S takes a screenshot |
 | Locked screen | Everything stays open behind it; the password of the person signed in opens it |
 

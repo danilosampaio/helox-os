@@ -8,6 +8,8 @@ export type Permission = "settings" | "system" | "install";
 export type App = {
   id: string;
   title: string;
+  /** The program's own name, where the title is not it: the app list finds the app by it too. */
+  program?: string;
   /** The page of the app, for one of the desktop's own; none for a program of the system. */
   url: string;
   /** An app that is a program of the system, in a window of its own over the desktop, and not a page:
@@ -36,10 +38,10 @@ export type App = {
 const page = (id: string) => `apps/${id}/index.html?lang=${language}${timeZone ? `&tz=${encodeURIComponent(timeZone)}` : ""}`;
 
 export const APPS: App[] = [
-  { id: "files", title: t.apps.files, url: "", native: "files", width: 0, height: 0, Icon: Folder, icon: "fluent-linux/file-manager", permissions: [] },
-  { id: "terminal", title: t.apps.terminal, url: "", native: "terminal", width: 0, height: 0, Icon: SquareTerminal, icon: "fluent-linux/terminal", permissions: [] },
-  { id: "editor", title: t.apps.editor, url: "", native: "editor", width: 0, height: 0, Icon: FilePen, icon: "fluent-linux/text-editor", permissions: [] },
-  { id: "browser", title: t.apps.browser, url: "", native: "browser", width: 0, height: 0, Icon: Globe, icon: "fluent-linux/web-browser", own: "/usr/lib/firefox/browser/chrome/icons/default/default128.png", permissions: [] },
+  { id: "files", title: t.apps.files, url: "", program: "COSMIC Files", native: "files", width: 0, height: 0, Icon: Folder, icon: "fluent-linux/file-manager", permissions: [] },
+  { id: "terminal", title: t.apps.terminal, url: "", program: "COSMIC Terminal", native: "terminal", width: 0, height: 0, Icon: SquareTerminal, icon: "fluent-linux/terminal", permissions: [] },
+  { id: "editor", title: t.apps.editor, url: "", program: "COSMIC Edit", native: "editor", width: 0, height: 0, Icon: FilePen, icon: "fluent-linux/text-editor", permissions: [] },
+  { id: "browser", title: t.apps.browser, url: "", program: "Firefox", native: "browser", width: 0, height: 0, Icon: Globe, icon: "fluent-linux/web-browser", own: "/usr/lib/firefox/browser/chrome/icons/default/default128.png", permissions: [] },
   { id: "settings", title: t.apps.settings, url: page("settings"), width: 600, height: 540, Icon: Settings, icon: "fluent-linux/preferences-system", permissions: ["settings"] },
   { id: "monitor", title: t.apps.monitor, url: page("monitor"), width: 620, height: 460, Icon: Activity, icon: "fluent-linux/utilities-system-monitor", permissions: ["system"] },
   { id: "installer", title: t.apps.installer, url: page("installer"), width: 640, height: 560, Icon: HardDriveDownload, icon: "fluent-linux/gnome-software", permissions: ["install"], live: true },

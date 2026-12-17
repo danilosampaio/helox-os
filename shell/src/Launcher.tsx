@@ -2,19 +2,17 @@ import { cn } from "cn";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { App } from "./apps";
+import { searchApps } from "./appsearch";
 import { t } from "./messages";
 
 type Props = { apps: readonly App[]; onClose: () => void; onLaunch: (app: App) => void };
-
-/** Without accents and in small letters, so that "editor" finds "Editor" and "configuracoes" finds "Configurações". */
-const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 /** The list of every app, to pick one by typing part of its name: opened from the mark in the top strip or Alt+Space. */
 export function Launcher({ apps, onClose, onLaunch }: Props) {
   const [typed, setTyped] = useState("");
   const [at, setAt] = useState(0);
   const field = useRef<HTMLInputElement>(null);
-  const found = useMemo(() => apps.filter((app) => plain(app.title).includes(plain(typed.trim()))), [apps, typed]);
+  const found = useMemo(() => searchApps(apps, typed), [apps, typed]);
   const chosen = found[Math.min(at, found.length - 1)];
 
   // An app's page may have had the keyboard: it is taken for the field, whatever opened the list.
