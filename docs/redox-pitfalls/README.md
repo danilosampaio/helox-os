@@ -28,6 +28,8 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
   (`/scheme/sys/syscall`). Seven stops with the same two threads on the same address are not a lost wake-up.
   The value a thread waits on at a mutex is its holder's number (its thread descriptor plus one), and
   `LD_DEBUG=load` tells which library an address is in.
+- **`flock` gives the lock to everyone**: it does nothing in relibc, and says it did. `fcntl` with `F_SETLK` works,
+  and the lock goes with the process (test: `vmtest/fslocks.c`).
 - **`poll` on sockets with a time-out** can still hang a program (Python did): see "Known problems".
 
 ### Network

@@ -1,13 +1,18 @@
-//! What the server keeps: the Orbital window, the program's windows in it, and the Wayland protocols served.
+//! What the server keeps: the Orbital windows, the program's windows in them, and the Wayland protocols served.
 
-use std::{collections::HashSet, process::Child, time::Instant};
+use std::{
+    collections::HashSet,
+    os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd},
+    process::Child,
+    time::Instant,
+};
 
 use orbclient::Renderer;
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     delegate_compositor, delegate_data_device, delegate_kde_decoration, delegate_output, delegate_seat,
     delegate_shm,
-    desktop::{PopupManager, Window},
+    desktop::{find_popup_root_surface, PopupManager, Window},
     input::{
         dnd::{DnDGrab, DndGrabHandler, GrabType, Source},
         keyboard::XkbConfig,
@@ -16,7 +21,7 @@ use smithay::{
     },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
-        calloop::LoopSignal,
+        calloop::{self, generic::Generic, Interest, LoopHandle, LoopSignal, PostAction, RegistrationToken},
         wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as Decorations,
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
@@ -42,7 +47,17 @@ use smithay::{
     },
 };
 
-use crate::clipboard::Clipboard;
+use crate::{asks::Asks, clipboard::Clipboard};
+
+/// An Orbital window's file, for the event loop to wait on. The window itself stays with its `Pane`.
+struct WindowFile(RawFd);
+
+impl AsFd for WindowFile {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        // Taken out of the event loop before its window is closed (`Host::frame`).
+        unsafe { BorrowedFd::borrow_raw(self.0) }
+    }
+}
 
 /// One window of the program, and where its frame's top left corner is in the Orbital window.
 pub struct Mapped {
@@ -50,23 +65,75 @@ pub struct Mapped {
     pub at: Point<i32, Logical>,
 }
 
+/// A window of Orbital: there is one for each main window of the program, with the dialogs that belong to it.
+pub struct Pane {
+    pub id: u32,
+    pub window: orbclient::Window,
+    pub size: Size<i32, Logical>,
+    /// Whether it is the window the person is typing into.
+    pub focused: bool,
+    /// The program's windows in it, the one in front last.
+    pub windows: Vec<Mapped>,
+    /// Something was drawn since the last frame.
+    pub dirty: bool,
+    /// The person asked to close it once already.
+    pub closing: bool,
+    /// Its program's window is gone: it goes with the next frame.
+    pub gone: bool,
+    /// What the event loop knows it by.
+    token: Option<RegistrationToken>,
+}
+
+impl Pane {
+    /// Opened at a fair part of the screen and then, for a browser, made as large as Orbital lets a window be;
+    /// Orbital says the size it settled on in an event.
+    fn open(id: u32, large: bool) -> Result<Pane, Box<dyn std::error::Error>> {
+        let (screen_width, screen_height) = orbclient::get_display_size()?;
+        let mut window = orbclient::Window::new_flags(
+            -1,
+            -1,
+            (screen_width * 3 / 4).max(320),
+            (screen_height * 3 / 4).max(240),
+            "",
+            &[orbclient::WindowFlag::Async, orbclient::WindowFlag::Resizable],
+        )
+        .ok_or("no window from Orbital")?;
+        if large {
+            window.set_flag(orbclient::WindowFlag::Maximized, true);
+        }
+        Ok(Pane {
+            id,
+            size: Size::from((window.width() as i32, window.height() as i32)),
+            window,
+            focused: true,
+            windows: Vec::new(),
+            dirty: true,
+            closing: false,
+            gone: false,
+            token: None,
+        })
+    }
+
+    pub fn holds(&self, surface: &WlSurface) -> bool {
+        self.windows
+            .iter()
+            .any(|mapped| mapped.window.toplevel().is_some_and(|toplevel| toplevel.wl_surface() == surface))
+    }
+}
+
 pub struct Host {
     pub start: Instant,
     pub display: DisplayHandle,
     pub stop: LoopSignal,
+    pub events: LoopHandle<'static, Host>,
 
-    /// The Orbital window: the program's whole screen.
-    pub window: orbclient::Window,
-    pub size: Size<i32, Logical>,
+    /// The Orbital windows, and the number the next one gets.
+    pub panes: Vec<Pane>,
+    next: u32,
+    /// The program's windows that have no place yet: which they go in is known when they first ask for a size.
+    pub unplaced: Vec<Window>,
     pub output: Output,
-    /// Whether the Orbital window is the one the person is typing into.
-    pub focused: bool,
-
-    /// The program's windows, the one in front last.
-    pub windows: Vec<Mapped>,
     pub popups: PopupManager,
-    /// Something was drawn since the last frame.
-    pub dirty: bool,
 
     pub seat: Seat<Host>,
     /// Keys held down, by Orbital's numbers, and the mouse buttons likewise.
@@ -77,10 +144,10 @@ pub struct Host {
     /// The program, once started, and how many frames ago it was last asked whether it still runs.
     pub program: Option<Child>,
     pub asked: u32,
-    /// The person asked to close the window once already.
-    pub closing: bool,
-    /// The Orbital window was taken off the screen because the program has no window left.
+    /// The last Orbital window was taken off the screen because the program has no window left.
     pub put_away: bool,
+    /// What others ask of the program while it runs.
+    pub asks: Asks,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -93,23 +160,16 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(display: &Display<Host>, stop: LoopSignal) -> Result<Host, Box<dyn std::error::Error>> {
+    /// `large`: whether the first window is as large as the screen, as a browser is wanted.
+    pub fn new(
+        display: &Display<Host>,
+        stop: LoopSignal,
+        events: LoopHandle<'static, Host>,
+        asks: Asks,
+        large: bool,
+    ) -> Result<Host, Box<dyn std::error::Error>> {
         let handle = display.handle();
-
-        // The window opens at a fair part of the screen and is then made as large as Orbital lets a
-        // window be, which is how a browser is wanted; Orbital says the size it settled on in an event.
         let (screen_width, screen_height) = orbclient::get_display_size()?;
-        let mut window = orbclient::Window::new_flags(
-            -1,
-            -1,
-            (screen_width * 3 / 4).max(320),
-            (screen_height * 3 / 4).max(240),
-            "",
-            &[orbclient::WindowFlag::Async, orbclient::WindowFlag::Resizable],
-        )
-        .ok_or("no window from Orbital")?;
-        window.set_flag(orbclient::WindowFlag::Maximized, true);
-        let size = Size::from((window.width() as i32, window.height() as i32));
 
         let output = Output::new(
             "orbital".into(),
@@ -143,24 +203,23 @@ impl Host {
         seat.add_keyboard(XkbConfig::default(), 400, 30)?;
         seat.add_pointer();
 
-        Ok(Host {
+        let mut host = Host {
             start: Instant::now(),
             stop,
-            window,
-            size,
+            events,
+            panes: Vec::new(),
+            next: 0,
+            unplaced: Vec::new(),
             output,
-            focused: true,
-            windows: Vec::new(),
             popups: PopupManager::default(),
-            dirty: true,
             seat,
             keys: HashSet::new(),
             buttons: [false; 3],
             pointer: (0.0, 0.0).into(),
             program: None,
             asked: 0,
-            closing: false,
             put_away: false,
+            asks,
             compositor_state: CompositorState::new::<Host>(&handle),
             xdg_shell_state: XdgShellState::new::<Host>(&handle),
             shm_state: ShmState::new::<Host>(&handle, vec![]),
@@ -171,34 +230,70 @@ impl Host {
             decoration_state: KdeDecorationState::new::<Host>(&handle, Decorations::Server),
             _output_state: OutputManagerState::new_with_xdg_output::<Host>(&handle),
             display: handle,
-        })
+        };
+        // Up before the program has anything to show, so that the person sees that it is starting.
+        host.open_pane(large)?;
+        Ok(host)
+    }
+
+    /// One more window of Orbital, which has the keyboard from now on. Gives its place among `panes`.
+    pub fn open_pane(&mut self, large: bool) -> Result<usize, Box<dyn std::error::Error>> {
+        let id = self.next;
+        self.next += 1;
+        let mut pane = Pane::open(id, large)?;
+        // Keys, the mouse and what the person does to the window.
+        pane.token = Some(self.events.insert_source(
+            Generic::new(WindowFile(pane.window.as_raw_fd()), Interest::READ, calloop::Mode::Level),
+            move |_, _, host| {
+                host.window_events(id);
+                Ok(PostAction::Continue)
+            },
+        )?);
+        for other in &mut self.panes {
+            other.focused = false;
+        }
+        self.panes.push(pane);
+        Ok(self.panes.len() - 1)
+    }
+
+    /// The Orbital window a surface shows in: a window's, one attached to it, or a menu's.
+    pub fn pane_of(&self, surface: &WlSurface) -> Option<usize> {
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        if let Some(popup) = self.popups.find_popup(&root) {
+            root = find_popup_root_surface(&popup).ok()?;
+        }
+        self.panes.iter().position(|pane| pane.holds(&root))
     }
 
     pub fn time(&self) -> u32 {
         self.start.elapsed().as_millis() as u32
     }
 
-    /// The window of the program a surface is the main surface of.
-    pub fn mapped(&self, surface: &WlSurface) -> Option<&Mapped> {
-        self.windows
-            .iter()
-            .find(|mapped| mapped.window.toplevel().is_some_and(|toplevel| toplevel.wl_surface() == surface))
-    }
-
     /// Once a frame: put on the screen what was drawn, let the program draw again, and see that it lives.
     pub fn frame(&mut self) {
-        if self.dirty {
-            self.dirty = false;
-            self.draw();
+        for pane in self.panes.iter_mut().filter(|pane| pane.gone) {
+            if let Some(token) = pane.token.take() {
+                self.events.remove(token);
+            }
         }
+        self.panes.retain(|pane| !pane.gone);
         let elapsed = self.start.elapsed();
-        for mapped in &self.windows {
-            let output = &self.output;
-            mapped
-                .window
-                .send_frame(output, elapsed, Some(std::time::Duration::ZERO), |_, _| {
-                    Some(output.clone())
-                });
+        for pane in &mut self.panes {
+            if pane.dirty {
+                pane.dirty = false;
+                pane.draw();
+            }
+            for mapped in &pane.windows {
+                let output = &self.output;
+                mapped
+                    .window
+                    .send_frame(output, elapsed, Some(std::time::Duration::ZERO), |_, _| {
+                        Some(output.clone())
+                    });
+            }
         }
         self.popups.cleanup();
         self.give_copied();
@@ -207,6 +302,7 @@ impl Host {
         self.asked += 1;
         if self.asked >= 30 {
             self.asked = 0;
+            self.asks.pass_on();
             if let Some(program) = &mut self.program {
                 if matches!(program.try_wait(), Ok(Some(_)) | Err(_)) {
                     self.stop.stop();
@@ -243,12 +339,21 @@ impl CompositorHandler for Host {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
-            if let Some(mapped) = self.mapped(&root) {
-                mapped.window.on_commit();
+            let window = self
+                .panes
+                .iter()
+                .flat_map(|pane| pane.windows.iter().map(|mapped| &mapped.window))
+                .find(|window| window.toplevel().is_some_and(|toplevel| toplevel.wl_surface() == &root));
+            if let Some(window) = window {
+                window.on_commit();
             }
         }
         self.committed(surface);
-        self.dirty = true;
+        match self.pane_of(surface) {
+            Some(at) => self.panes[at].dirty = true,
+            // A menu on its way out is tied to no window any more: where it was is drawn again.
+            None => self.panes.iter_mut().for_each(|pane| pane.dirty = true),
+        }
     }
 }
 

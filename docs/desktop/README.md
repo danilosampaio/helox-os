@@ -114,7 +114,8 @@ list, without a new sign-in. Each gets the set's icon for that program, found by
 among the 5118 names the theme knows programs by (`shell/static/icons/fluent-linux-names.js`), else one for
 what its name says of it, until a person chooses one. It is started through the session's script, by the name of its entry: the script reads the
 entry itself for the program. Not shown: the three COSMIC apps the dock has already, and Netsurf, Viewer,
-ffplay and Redox's installer, which the image brings. Before 2026-12-10 the
+ffplay and Redox's installer, which the image brings. After them come the sites installed as apps in Firefox, with
+their own icons (see "Sites as apps" in [Firefox](../firefox/README.md)). Before 2026-12-10 the
 icons were line drawings in the desktop's light, on a disc; they come back with a file, read at sign-in:
 
 ```bash

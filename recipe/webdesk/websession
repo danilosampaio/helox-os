@@ -129,6 +129,27 @@ helox-update settle >> "$log" 2>&1 &
 # The picture behind everything, for the moments with no page on screen.
 webdesk-splash >> "$log" 2>&1 &
 
+# Firefox for a person: firefox_for NAME UID [--web-app ID]. It draws through Wayland, which Orbital does not
+# speak: webdesk-wayland opens windows of Orbital for it. It wants a folder of the person's own for its sockets, and
+# takes the keyboard layout by the name the keyboard tables of X have for it (Orbital hands over keys, not
+# letters). With Firefox running, webdesk-wayland asks it for the window and ends.
+firefox_for() {
+    local user="$1" uid="$2" runtime="/tmp/run/user/$2" layout=us variant="" locale=en_US.UTF-8
+    shift 2
+    mkdir -p "$runtime" && chown "$uid" "$runtime" && chmod 700 "$runtime"
+    [ -r /etc/webdesk/language ] && [ "$(< /etc/webdesk/language)" = pt ] && locale=pt_BR.UTF-8
+    case "$(cat /etc/webdesk/keymap 2> /dev/null)" in
+        br) layout=br ;;
+        gb) layout=gb ;;
+        it) layout=it ;;
+        azerty) layout=fr ;;
+        bepo) layout=fr variant=bepo ;;
+        dvorak) variant=dvorak ;;
+    esac
+    XDG_RUNTIME_DIR="$runtime" XKB_DEFAULT_LAYOUT="$layout" XKB_DEFAULT_VARIANT="$variant" GDK_BACKEND=wayland MOZ_DISABLE_WAYLAND_PROXY=1 LANG="$locale" TZ="$(zone_now)" \
+        told_how webdesk-as "$user" /usr/bin/webdesk-wayland "$@" /usr/bin/firefox >> "$log" 2>&1 &
+}
+
 # What the browser needs is read while the person signs in, once the sign-in screen is up (see helox-warm.c).
 (
     sleep 15
@@ -204,23 +225,7 @@ while true; do
                 locale=en_US.UTF-8
                 [ -r /etc/webdesk/language ] && [ "$(< /etc/webdesk/language)" = pt ] && locale=pt_BR.UTF-8
                 if [ "$program" = firefox ] && [ -z "$value" ]; then
-                    # Firefox draws through Wayland, which Orbital does not speak: webdesk-wayland opens a
-                    # window of Orbital and is Firefox's whole screen in it. It wants a folder of the
-                    # person's own for its socket, and takes the keyboard layout by the name the keyboard
-                    # tables of X have for it (Orbital hands over keys, not letters).
-                    runtime="/tmp/run/user/$user_uid"
-                    mkdir -p "$runtime" && chown "$user_uid" "$runtime" && chmod 700 "$runtime"
-                    layout=us variant=""
-                    case "$(cat /etc/webdesk/keymap 2> /dev/null)" in
-                        br) layout=br ;;
-                        gb) layout=gb ;;
-                        it) layout=it ;;
-                        azerty) layout=fr ;;
-                        bepo) layout=fr variant=bepo ;;
-                        dvorak) variant=dvorak ;;
-                    esac
-                    XDG_RUNTIME_DIR="$runtime" XKB_DEFAULT_LAYOUT="$layout" XKB_DEFAULT_VARIANT="$variant" GDK_BACKEND=wayland MOZ_DISABLE_WAYLAND_PROXY=1 LANG="$locale" TZ="$(zone_now)" \
-                        told_how webdesk-as "$user" /usr/bin/webdesk-wayland /usr/bin/firefox >> "$log" 2>&1 &
+                    firefox_for "$user" "$user_uid"
                     answer=ok
                 elif [ -n "$program" ] && [ -z "$value" ]; then
                     # For the terminal with bash as its shell, through webdesk-shell, which starts it the
@@ -234,7 +239,12 @@ while true; do
             # it taken from the desktop but the entry's name.
             open)
                 answer=no
-                if [[ "$what" =~ ^[A-Za-z0-9._-]+$ ]] && [ -z "$value" ] && [ -f "/usr/share/ui/apps/$what" ]; then
+                if [[ "$what" =~ ^webapp-[0-9a-f-]{36}$ ]] && [ -z "$value" ]; then
+                    # A site the person installed as an app in Firefox. What Firefox wrote down of it is the
+                    # person's own file, read as that person, by webdesk-wayland.
+                    firefox_for "$user" "$user_uid" --web-app "${what#webapp-}"
+                    answer=ok
+                elif [[ "$what" =~ ^[A-Za-z0-9._-]+$ ]] && [ -z "$value" ] && [ -f "/usr/share/ui/apps/$what" ]; then
                     program=""
                     while IFS='=' read -r key said; do
                         [ "$key" = binary ] && program="$said"

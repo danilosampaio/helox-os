@@ -24,7 +24,7 @@ export type App = {
   entry?: string;
   /** The icon the app's own package installs, where the dock should show that and not one of its set:
    *  Firefox's, which is the one this build of Firefox carries (the fox is Mozilla's mark, for its own
-   *  builds only). */
+   *  builds only), and that of a site installed as an app. */
   own?: string;
   permissions: Permission[];
   /** Only offered while the system runs from a live image, as from a USB stick. */

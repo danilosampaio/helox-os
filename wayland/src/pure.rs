@@ -67,9 +67,71 @@ pub fn copied_text(held: &[u8]) -> Option<String> {
     (!text.is_empty()).then(|| String::from_utf8_lossy(text).into_owned())
 }
 
+/// A site installed as an app in Firefox.
+#[derive(Debug, PartialEq)]
+pub struct WebApp {
+    pub id: String,
+    pub address: String,
+    /// Which of Firefox's containers its cookies are kept in; 0 for none.
+    pub container: u32,
+}
+
+impl WebApp {
+    /// What Firefox is started with to open it.
+    pub fn arguments(&self) -> [String; 6] {
+        ["-taskbar-tab", &self.id, "-new-window", &self.address, "-container", &self.container.to_string()].map(str::to_string)
+    }
+
+    /// The same, as it is asked of a Firefox that runs.
+    pub fn request(&self) -> String {
+        format!("app {} {} {}", self.id, self.container, self.address)
+    }
+}
+
+/// Firefox names each app by a UUID.
+pub fn is_web_app(id: &str) -> bool {
+    id.len() == 36 && id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+}
+
+/// The app that Firefox's entry for it tells of. Its line `Exec=` has Firefox's own arguments, each in quotes, with
+/// a backslash before a character that means something there.
+pub fn desktop_entry(id: &str, entry: &str) -> Option<WebApp> {
+    let line = entry.lines().find_map(|line| line.strip_prefix("Exec="))?;
+    let (mut words, mut word, mut quoted) = (Vec::new(), String::new(), false);
+    // The file itself writes a backslash as two.
+    let line = line.replace("\\\\", "\\");
+    let mut letters = line.chars();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '"' if quoted => words.push(std::mem::take(&mut word)),
+            '\\' if quoted => word.extend(letters.next()),
+            _ if quoted => word.push(letter),
+            _ => {}
+        }
+        quoted ^= letter == '"';
+    }
+    let after = |name: &str| words.iter().position(|word| word == name).and_then(|at| words.get(at + 1));
+    let address = after("-new-window")?.replace("%%", "%");
+    let plain = ["https://", "http://"].iter().any(|start| address.starts_with(start)) && !address.contains(|letter: char| letter.is_whitespace() || letter.is_control());
+    plain.then(|| WebApp { id: id.to_string(), address, container: after("-container").and_then(|number| number.parse().ok()).unwrap_or(0) })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{blend, copied_text, key_number, text_type};
+    use super::{blend, copied_text, desktop_entry, is_web_app, key_number, text_type, WebApp};
+
+    #[test]
+    fn a_web_app_is_read_from_firefoxs_entry() {
+        let id = "d6e95bfd-b2a3-44f8-87b3-52e48a029485";
+        assert!(is_web_app(id) && !is_web_app("../../etc/passwd") && !is_web_app(""));
+        let entry = |address: &str| format!("[Desktop Entry]\nType=Application\nName=Squoosh\nExec=\"/usr/lib/firefox/dummy\" \"-taskbar-tab\" \"{id}\" \"-new-window\" \"{address}\" \"-profile\" \"/home/user/a b\" \"-container\" \"2\"\n");
+        let app = |address: &str| WebApp { id: id.into(), address: address.into(), container: 2 };
+        assert_eq!(desktop_entry(id, &entry("https://squoosh.app/?a=1&b=2")), Some(app("https://squoosh.app/?a=1&b=2")));
+        assert_eq!(desktop_entry(id, &entry("https://a.b/%%20\\\\$x")), Some(app("https://a.b/%20$x")));
+        assert_eq!(desktop_entry(id, &entry("file:///etc/passwd")), None);
+        assert_eq!(desktop_entry(id, "[Desktop Entry]\nName=x\n"), None);
+        assert_eq!(app("https://a.b/").request(), format!("app {id} 2 https://a.b/"));
+    }
 
     #[test]
     fn the_text_is_asked_for_in_the_best_type() {

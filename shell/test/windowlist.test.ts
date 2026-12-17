@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { isCovered, parseWindowList } from "../src/windowlist";
+import { isCovered, isWebAppWindow, parseWindowList } from "../src/windowlist";
 
 // As Orbital writes it: number, keyboard, how it stands, title, tabs between.
 const LIST = ["9\t1\t2\tYouTube — Nightly", "8\t0\t5\tNovo terminal — Terminal", "7\t0\t1\tPasta pessoal — Gestor de Arquivos", "6\t0\t3\tDocuments — Gestor", "5\t0\t0\t", "4\t0\t4\tConfigurações"].join("\n");
@@ -44,4 +44,11 @@ test("it goes on under a see-through one, a hidden one, a small one, or when it 
   assert.equal(isCovered(parseWindowList("6\t1\t0\tSmall"), false), false);
   assert.equal(isCovered(parseWindowList("9\t1\t2\tFirefox"), true), false);
   assert.equal(isCovered([], false), false);
+});
+
+test("the window of a site installed as an app is told from the browser's", () => {
+  assert.ok(isWebAppWindow("Squoosh — Squoosh in Nightly", "Squoosh"));
+  assert.ok(isWebAppWindow("Squoosh in Nightly", "Squoosh"));
+  assert.ok(!isWebAppWindow("Squoosh — Nightly", "Squoosh"));
+  assert.ok(!isWebAppWindow("Maps — Other Squoosh in Nightly", "Squoosh"));
 });

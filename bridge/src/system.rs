@@ -118,8 +118,31 @@ fn processes() -> Vec<Value> {
 /// `/usr/share/ui/apps`, a file each ("name=", "binary=", "icon=" lines, as Redox's own launcher reads
 /// them), so that `pkg install` of a program with a window brings it to the dock. Not those the
 /// desktop shows by itself already, nor what the image brings that is no use on Helox's desktop.
+///
+/// After them, the sites the person installed as apps in Firefox, from the entries it writes.
 pub fn installed_apps() -> Value {
-    installed_apps_in("/usr/share/ui/apps")
+    let mut apps = installed_apps_in("/usr/share/ui/apps");
+    if let (Value::Array(all), Ok(home)) = (&mut apps, std::env::var("HOME")) {
+        all.extend(web_apps_in(&format!("{home}/.local/share/applications")));
+    }
+    apps
+}
+
+fn web_apps_in(folder: &str) -> Vec<Value> {
+    let mut apps = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let file = entry.file_name();
+        let Some(id) = file.to_str().and_then(|file| file.strip_prefix("org.mozilla.firefox.webapp-")?.strip_suffix(".desktop")) else { continue };
+        if id.len() != 36 || !id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'-')) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(entry.path()) else { continue };
+        let of = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)).map(str::trim).filter(|value| !value.is_empty());
+        let Some(name) = of("Name=") else { continue };
+        apps.push(json!({ "id": format!("webapp-{id}"), "name": name, "binary": "firefox", "picture": of("Icon=").filter(|icon| icon.starts_with('/')) }));
+    }
+    apps.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    apps
 }
 
 fn installed_apps_in(folder: &str) -> Value {
@@ -312,6 +335,19 @@ mod tests {
         assert_eq!(from_routes(routes), (Some("10.0.2.15".into()), None, false));
         assert_eq!(from_routes("127.0.0.0/8  dev loopback src 127.0.0.1\n"), (None, None, false));
         assert_eq!(from_routes(""), (None, None, false));
+    }
+
+    #[test]
+    fn sites_installed_in_firefox_are_apps() {
+        let at = std::env::temp_dir().join(format!("webdesk-web-apps-{}", std::process::id()));
+        fs::create_dir_all(&at).unwrap();
+        let id = "d6e95bfd-b2a3-44f8-87b3-52e48a029485";
+        fs::write(at.join(format!("org.mozilla.firefox.webapp-{id}.desktop")), "[Desktop Entry]\nType=Application\nName=Squoosh\nIcon=/home/user/a/icons/x.png\nExec=\"/usr/lib/firefox/dummy\"\n").unwrap();
+        fs::write(at.join("org.mozilla.firefox.webapp-nonsense.desktop"), "Name=No\n").unwrap();
+        fs::write(at.join("other.desktop"), "Name=No\n").unwrap();
+        let apps = web_apps_in(at.to_str().unwrap());
+        fs::remove_dir_all(&at).unwrap();
+        assert_eq!(apps, [json!({ "id": format!("webapp-{id}"), "name": "Squoosh", "binary": "firefox", "picture": "/home/user/a/icons/x.png" })]);
     }
 
     #[test]

@@ -82,7 +82,7 @@ flowchart TB
 | Reaching the system | `webdesk-bridge`, in Rust: lines of JSON on the loopback address, behind a token made at each start |
 | The session | `websession`, a bash script, the only part that runs as root: sign-in loop, starts the apps as the person signed in |
 | Native apps | COSMIC Files, Term and Edit (Rust, Redox's ports); Firefox 150, built by Helox from Redox's port |
-| Wayland programs | `webdesk-wayland`, in Rust: runs one Wayland program in a window of Orbital |
+| Wayland programs | `webdesk-wayland`, in Rust: runs one Wayland program, with a window of Orbital for each of its windows |
 | Sound | Redox's mixer `audiod` and its Intel HDA driver; a `libpulse.so.0` of our own, in C, for Firefox |
 | Installer | `helox-install`, in Rust |
 | Build and tests | Redox's cookbook in podman, driven by `build-image.sh`; QEMU with KVM, driven from scripts in `vmtest/` |

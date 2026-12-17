@@ -15,7 +15,7 @@ import { shortcutOf, type Shortcut } from "./shortcuts";
 import { Toasts } from "./Toasts";
 import { notify } from "./notices";
 import { openApp, useOpenedApps, useOutsideWindows } from "./outside";
-import { isCovered } from "./windowlist";
+import { isCovered, isWebAppWindow } from "./windowlist";
 import { hasProgram, program } from "./program";
 import { useVeiled } from "./veil";
 import { bridge, broker } from "./system";
@@ -164,6 +164,13 @@ export function App() {
   const launch = useCallback((app: AppInfo) => {
     if (app.entry) {
       setBehind(true);
+      // A site installed as an app has one window, named after the page and then "NAME in Firefox": there already,
+      // it is brought up.
+      const open = app.entry.startsWith("webapp-") && outsideNow.current.find((win) => isWebAppWindow(win.title, app.title));
+      if (open) {
+        program.window(open.id, "focus");
+        return;
+      }
       void bridge.call("app.open", { entry: app.entry }).catch(() => notify(t.appFailed(app.title)));
       return;
     }

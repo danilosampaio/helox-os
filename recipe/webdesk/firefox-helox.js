@@ -61,3 +61,8 @@ pref("browser.topsites.contile.enabled", false);
 pref("browser.ml.enable", false);
 pref("network.captive-portal-service.enabled", false);
 pref("network.connectivity-service.enabled", false);
+
+// Sites can be installed as apps (the button at the right of the address). Firefox has this for Linux since
+// version 150 and keeps it off there for now. The dock shows what is installed, and each has a window of its own
+// (wayland/).
+pref("browser.taskbarTabs.enabled", true);

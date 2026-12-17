@@ -23,9 +23,13 @@ const NOTCH: f64 = 15.0;
 
 
 impl Host {
-    /// Everything Orbital has to say since the last time.
-    pub fn window_events(&mut self) {
-        let events: Vec<EventOption> = self.window.events().map(|event| event.to_option()).collect();
+    /// Everything Orbital has to say of one of its windows since the last time.
+    pub fn window_events(&mut self, id: u32) {
+        // The windows keep their places for as long as this takes: they go between frames only.
+        let Some(at) = self.panes.iter().position(|pane| pane.id == id) else {
+            return;
+        };
+        let events: Vec<EventOption> = self.panes[at].window.events().map(|event| event.to_option()).collect();
         for event in events {
             if std::env::var_os("WEBDESK_WAYLAND_LOG").is_some() && !matches!(event, EventOption::Mouse(_)) {
                 eprintln!("webdesk-wayland: {event:?}");
@@ -34,13 +38,13 @@ impl Host {
                 EventOption::Key(key) => self.key(key.scancode, key.pressed),
                 EventOption::Mouse(mouse) => {
                     self.pointer = (mouse.x as f64, mouse.y as f64).into();
-                    self.moved();
+                    self.moved(at);
                 }
                 EventOption::Hover(hover) if !hover.entered => self.left(),
-                EventOption::Button(button) => self.pressed([button.left, button.middle, button.right]),
+                EventOption::Button(button) => self.pressed(at, [button.left, button.middle, button.right]),
                 EventOption::Scroll(scroll) => self.scrolled(scroll.x, scroll.y),
                 EventOption::Focus(focus) => {
-                    self.focused = focus.focused;
+                    self.panes[at].focused = focus.focused;
                     if focus.focused {
                         self.take_copied();
                     } else {
@@ -52,8 +56,8 @@ impl Host {
                     }
                     self.focus_front();
                 }
-                EventOption::Resize(resize) => self.resized(resize.width as i32, resize.height as i32),
-                EventOption::Quit(_) => self.close(),
+                EventOption::Resize(resize) => self.resized(at, resize.width as i32, resize.height as i32),
+                EventOption::Quit(_) => self.close(at),
                 _ => {}
             }
         }
@@ -86,8 +90,8 @@ impl Host {
     }
 
     /// The surface under the pointer, and where that surface's corner is: the window in front first.
-    fn under(&self) -> Option<(WlSurface, Point<f64, Logical>)> {
-        self.windows.iter().rev().find_map(|mapped| {
+    fn under(&self, at: usize) -> Option<(WlSurface, Point<f64, Logical>)> {
+        self.panes[at].windows.iter().rev().find_map(|mapped| {
             let origin = mapped.at - mapped.window.geometry().loc;
             mapped
                 .window
@@ -96,11 +100,11 @@ impl Host {
         })
     }
 
-    fn moved(&mut self) {
+    fn moved(&mut self, at: usize) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let under = self.under();
+        let under = self.under(at);
         let event = MotionEvent {
             location: self.pointer,
             serial: SERIAL_COUNTER.next_serial(),
@@ -124,7 +128,7 @@ impl Host {
         pointer.frame(self);
     }
 
-    fn pressed(&mut self, buttons: [bool; 3]) {
+    fn pressed(&mut self, at: usize, buttons: [bool; 3]) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -135,7 +139,7 @@ impl Host {
             self.buttons[index] = down;
             let serial = SERIAL_COUNTER.next_serial();
             if down && !pointer.is_grabbed() {
-                self.click_to_type(serial);
+                self.click_to_type(at, serial);
             }
             let event = ButtonEvent {
                 button: BUTTONS[index],
@@ -149,14 +153,14 @@ impl Host {
     }
 
     /// A click in one of the program's windows gives that window the keys.
-    fn click_to_type(&mut self, serial: smithay::utils::Serial) {
+    fn click_to_type(&mut self, at: usize, serial: smithay::utils::Serial) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
         if keyboard.is_grabbed() {
             return;
         }
-        let clicked = self.windows.iter().rev().find_map(|mapped| {
+        let clicked = self.panes[at].windows.iter().rev().find_map(|mapped| {
             let origin = mapped.at - mapped.window.geometry().loc;
             mapped
                 .window
@@ -189,15 +193,18 @@ impl Host {
         pointer.frame(self);
     }
 
-    /// The close button of the Orbital window: the program's windows are asked to close, which lets
-    /// the program ask about what is unsaved. A second click does not wait for it.
-    fn close(&mut self) {
-        if self.closing || self.windows.is_empty() {
+    /// The close button of an Orbital window: the program's windows in it are asked to close, which lets
+    /// the program ask about what is unsaved. A second click on the only one does not wait for it.
+    fn close(&mut self, at: usize) {
+        let only = self.panes.iter().filter(|pane| !pane.windows.is_empty()).count() <= 1;
+        let pane = &mut self.panes[at];
+        if only && (pane.closing || pane.windows.is_empty()) {
             self.stop.stop();
             return;
         }
-        self.closing = true;
-        for mapped in &self.windows {
+        pane.closing = true;
+        pane.gone |= pane.windows.is_empty();
+        for mapped in &pane.windows {
             if let Some(toplevel) = mapped.window.toplevel() {
                 toplevel.send_close();
             }

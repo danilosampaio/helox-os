@@ -12,8 +12,8 @@ use smithay::{
     },
 };
 
-use crate::state::Host;
 use crate::pure::blend;
+use crate::state::Pane;
 
 /// What shows where the program has drawn nothing: the darkest of Helox's colours.
 const EMPTY: u32 = 0xFF03_0B12;
@@ -25,8 +25,8 @@ struct Canvas<'a> {
     height: i32,
 }
 
-impl Host {
-    /// Draws every window of the program, the oldest first, each with its menus over it.
+impl Pane {
+    /// Draws every window of the program that is in this one, the oldest first, each with its menus over it.
     pub fn draw(&mut self) {
         let (width, height) = (self.window.width() as i32, self.window.height() as i32);
         let data = self.window.data_mut();

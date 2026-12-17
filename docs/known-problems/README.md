@@ -127,6 +127,9 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
   machine that starts by BIOS, and making another system's NTFS partition smaller (btrfs and ext4 are, tried in a VM only).
 - The screen's resolution cannot be chosen: it is the one the boot loader takes from the screen itself.
 - Time zone, language and (for the pages) keyboard layout set in Settings hold from the next sign-in.
+- A site installed as an app in Firefox now and then opens an empty window that never loads (2 openings in some 70,
+  in a VM). Closed and opened again, it loads. Not found yet: both times it was the app's first opening after it was
+  installed, but 16 more such openings went well, and it was never seen in the browser's own windows.
 - A window closed with unsaved text in the editor closes without asking.
 - Programs that wait on sockets with `poll` can hang: Python did, with a time-out set on a socket (seen
   before the network stack's clock was mended, not tried since). A Python program that starts a thread

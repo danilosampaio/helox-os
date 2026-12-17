@@ -116,9 +116,21 @@ first line, tried 2026-12-04 with every package up to date). What it took to mak
   helper of Firefox's that closes every descriptor up to the limit never got to its work.
 
 The session starts it (`start browser` in `recipe/webdesk/websession`) as
-`webdesk-wayland /usr/bin/firefox`. A second press on the dock's icon brings its window up instead of
-starting it again. `firefox` and `nspr` are held back from `pkg`'s updates, with the C library they were
+`webdesk-wayland /usr/bin/firefox`. Each main window of Firefox has a window of Orbital to itself, with its dialogs
+in it. A second press on the dock's icon brings its window up instead of starting it again. `firefox` and `nspr` are held back from `pkg`'s updates, with the C library they were
 tried with.
+
+**Sites as apps.** Firefox 150 can install a site as an app on Linux and keeps that off; Helox turns it on
+(`browser.taskbarTabs.enabled`, in `recipe/webdesk/firefox-helox.js`). The button at the right of the address
+installs the site. Firefox writes an entry for it in `~/.local/share/applications`, with the site's own icon; the
+bridge reads those (`web_apps_in` in `bridge/src/system.rs`) and the dock and the app list show them. The same
+button in the app's window takes the app away and gives the site back to the browser.
+
+An app is started as `webdesk-wayland --web-app ID /usr/bin/firefox`. With Firefox running, a second one could not
+use the same profile, and the two do not find each other (they do through D-Bus elsewhere). So there is one
+`webdesk-wayland` for a person at a time, which holds a lock. Another one that finds it taken leaves its request in a
+file and ends, and the first passes it to its Firefox over a socket that `firefox-helox.cfg` connects to
+(`wayland/src/asks.rs`). The lock is one of `fcntl`: Redox's `flock` says yes to everyone.
 
 What is not right yet: the menus and words of Firefox are in English whatever the desktop's language
 (the package has no other); the pointer keeps Orbital's arrow over links and text (Orbital has one

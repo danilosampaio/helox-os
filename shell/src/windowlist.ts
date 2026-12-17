@@ -34,3 +34,8 @@ export function parseWindowList(lines: string): OutsideWindow[] {
 export function isCovered(windows: readonly OutsideWindow[], veiled: boolean): boolean {
   return !veiled && windows.some((win) => win.maximized && !win.seeThrough && !win.hidden);
 }
+
+/** Whether a window is that of a site installed as an app in Firefox, which names it "PAGE — NAME in Nightly". */
+export function isWebAppWindow(title: string, name: string): boolean {
+  return ["Nightly", "Firefox", "Mozilla Firefox"].some((browser) => title === `${name} in ${browser}` || title.endsWith(`— ${name} in ${browser}`));
+}
