@@ -57,7 +57,10 @@ PROGRAMS = ["fslocks", "portleak", "udp-ports", "futex-after-fork", "thread-join
 # Two libraries with thread-local storage, opened by tls-after-dlopen, built from one source twice.
 LIBRARIES = {"libtlsa.so": ("a", "0x1111"), "libtlsb.so": ("b", "0x2222")}
 CXX_PROGRAMS = ["callonce"]
-NOISE = re.compile(r"^(redoxfs: in the last|.*removing handle|inputd|.*[gs]etsockopt)")
+# The file system's tally, which may also come in the middle of a line a program is writing (it split "lost: 0"
+# in two): taken out with its end of line, so that the two halves are one line again.
+TALLY = re.compile(r"redoxfs: in the last [^\n]*(\n|$)")
+NOISE = re.compile(r"^(.*removing handle|inputd|.*[gs]etsockopt)")
 
 results = []
 
@@ -100,6 +103,7 @@ class Serial:
             found = mark.search(after)
             if found:
                 text = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07", "", after[: found.start()])
+                text = TALLY.sub("", text)
                 lines = [l.rstrip("\r") for l in text.splitlines()[1:] if not NOISE.match(l)]
                 return int(found.group(1)), "\n".join(lines)
             time.sleep(0.5)
