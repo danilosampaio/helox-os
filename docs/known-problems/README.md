@@ -26,6 +26,9 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
   gave by DHCP, once, and waited seven seconds; from that network 9.9.9.9 leaves half the questions
   unanswered, also when asked from Linux. See `relibc/8-name-lookup.patch` and
   `base/dhcpd-name-server-file.patch` in the table: the first alone mended it for root only.
+- No WebAssembly in Firefox: it counts on reads of memory mapped without access being refused, and
+  Redox's kernel lets them through (`page_flags` in its `context/memory.rs` leaves reading out). Sites
+  that need it say so or fall back to JavaScript. See "Its JavaScript compilers".
 - A keyboard or pointer plugged into a USB hub does not work: Redox's hub driver ends at its start
   (`usbhubd`: "Failed to open XhciClientHandle"). Plug them into the machine itself.
 - No Bluetooth: Redox has neither a stack nor a driver for it, so a Bluetooth keyboard or mouse does

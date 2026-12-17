@@ -79,7 +79,8 @@ def lock_body(text):
 
 def firefox_key():
     recipe = HERE / "recipe/firefox-helox"
-    return hashlib.sha256((recipe / "recipe.toml").read_bytes() + (recipe / "mozconfig").read_bytes()).hexdigest()[:12]
+    files = [recipe / "recipe.toml", recipe / "mozconfig", *sorted(recipe.glob("*.patch"))]
+    return hashlib.sha256(b"".join(file.read_bytes() for file in files)).hexdigest()[:12]
 
 
 def asset_text(asset):
@@ -149,7 +150,7 @@ def firefox():
         print(f"{name} is on GitHub already")
         return
     built = FIREFOX / "target/x86_64-unknown-redox"
-    for file in ("recipe.toml", "mozconfig"):
+    for file in [path.name for path in (HERE / "recipe/firefox-helox").iterdir()]:
         if (FIREFOX / file).read_bytes() != (HERE / "recipe/firefox-helox" / file).read_bytes():
             sys.exit(f"the Firefox built here is not from this recipe/firefox-helox ({file} differs): run ./build-image.sh first")
     if not (built / "stage.pkgar").is_file() or (built / "stage.pkgar").stat().st_mtime < (FIREFOX / "recipe.toml").stat().st_mtime:
@@ -157,7 +158,7 @@ def firefox():
     with tempfile.TemporaryDirectory() as scratch:
         packed = pathlib.Path(scratch) / f"{name}.tar.zst"
         subprocess.run(f'tar -C "{built / "stage"}" --owner=0 --group=0 --numeric-owner -cf - . | zstd -q -19 -T0 -o "{packed}"', shell=True, check=True)
-        notes = (f"Firefox as `recipe/firefox-helox` builds it (recipe and mozconfig {key}), for the release workflow, which "
+        notes = (f"Firefox as `recipe/firefox-helox` builds it (its files: {key}), for the release workflow, which "
                  "cannot compile it. Not an image: the images are in the releases named for their day.")
         publish(name, f"Firefox for Helox, recipe {key}", notes, [packed])
 

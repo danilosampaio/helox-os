@@ -7,7 +7,8 @@ description: Rebuild Helox's own Firefox (recipe firefox-helox) safely on this m
 
 Helox builds Firefox itself (`recipe/firefox-helox/recipe.toml` and `mozconfig`): Redox's recipe for its
 Firefox 150 port, Wayland only, plus `--enable-audio-backends=pulseaudio` and a stand-in `libpulse.pc`, so
-that Firefox's sound goes to our `libpulse.so.0` (`recipe/webdesk/libpulse-helox.c`). The image
+that Firefox's sound goes to our `libpulse.so.0` (`recipe/webdesk/libpulse-helox.c`), and `--enable-jit`
+with `jit-registers.patch` (the JavaScript compilers: "Its JavaScript compilers" in `docs/firefox`). The image
 configuration has `firefox-helox = "source"`; Redox's `firefox` package is held back.
 
 ## Rules
@@ -17,12 +18,14 @@ configuration has `firefox-helox = "source"`; Redox's `firefox` package is held 
 - Watch `MemAvailable` in `/proc/meminfo` while it runs, and stop the build rather than let the machine
   swap. No VM and no second build beside it.
 - A build from nothing takes hours; one after a small change is incremental (about ten minutes with the
-  rest of the image). `build-image.sh` copies the recipe's two files into `redox/recipes/wip/web/firefox-helox/`
-  only when they differ, so that an unchanged recipe does not start the build over.
+  rest of the image). `build-image.sh` copies the recipe's files into `redox/recipes/wip/web/firefox-helox/`
+  only when they differ, so that an unchanged recipe does not start the build over, and applies its
+  patches (`*.patch`, listed in `recipe.toml`) to a pinned source that lacks them.
 
 ## Steps
 
-1. Change `recipe/firefox-helox/recipe.toml` or `mozconfig`. When Redox's own recipe moved, start from
+1. Change `recipe/firefox-helox/recipe.toml`, `mozconfig` or a patch beside them (a new patch goes in
+   `recipe.toml`'s list too; the build's key in `build-image.sh` and `release-inputs.py` covers them all). When Redox's own recipe moved, start from
    theirs (`redox/recipes/wip/web/firefox/recipe.toml` after an unpinned fetch) and put our lines back.
 2. `PINNED=1 ./build-image.sh live`, in the background, with the log in a file.
 3. An unpinned build may bring newer prebuilt libraries with it (glib, mesa, harfbuzz, fontconfig):
@@ -39,3 +42,6 @@ configuration has `firefox-helox = "source"`; Redox's `firefox` package is held 
   is off in `recipe/webdesk/firefox-helox.js`.
 - Redox's mixer takes 44100 Hz stereo, 16 bits; Firefox gives 48000 Hz floats and the library converts.
 - `enumerateDevices()` does not return in this Firefox.
+- With the compilers on, compiled code uses the main thread's stack, of which Redox gives 1 MB: keep
+  `javascript.options.main_thread_stack_quota_cap` below that, or endless recursion in a page ends the
+  process. WebAssembly stays off until Redox's kernel refuses reads of memory mapped without access.

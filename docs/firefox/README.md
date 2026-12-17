@@ -63,7 +63,7 @@ first line, tried 2026-12-04 with every package up to date). What it took to mak
   told a zone that has numbers for a name, as "-03", which is every zone of Brazil
   (`relibc/9b-zone-without-letters.patch`). Found by making Fedora's Firefox like this one a setting at
   a time until it failed too; shown on the way not to matter: WebAssembly and the JavaScript compilers
-  (missing here), a sound output, WebRTC, the list of media devices, software drawing, few fonts,
+  (missing then), a sound output, WebRTC, the list of media devices, software drawing, few fonts,
   HTTP/3, the cookies, and `Math.pow` (the C library's `pow`, which here rounds the last digit
   otherwise than Linux's).
 - **Its screen.** The Wayland server told Firefox that the screen was as large as its window, 1920x1047
@@ -99,6 +99,21 @@ first line, tried 2026-12-04 with every package up to date). What it took to mak
   without a gap of 20 ms, and the video 100 s on after 100 s. `HELOX_PULSE_LOG=1` (or a path) in
   Firefox's environment makes the library say what it does. The mixer's volume, which the strip's
   control sets, is Firefox's too.
+- **Its JavaScript compilers.** Redox builds Firefox with JavaScript interpreted only (`--disable-jit`).
+  Helox turns its compilers on (`recipe/firefox-helox/mozconfig`), with three things for Redox.
+  `recipe/firefox-helox/jit-registers.patch` tells the engine where Redox keeps the registers of a thread
+  stopped by a fault (compiled code faults on purpose, and the engine's handler reads them). The stack:
+  on a system it does not know, Firefox takes the whole stack of the main thread as its own to use, and
+  counts on 1 MB, which is all Redox gives one; compiled code runs on the stack, so a page that recursed
+  without end took the process down where it now gets "too much recursion"
+  (`javascript.options.main_thread_stack_quota_cap`, 768 KB, in `recipe/webdesk/firefox-helox.js`). And
+  WebAssembly stays off (`javascript.options.wasm`): it counts on reads of memory mapped without access
+  being refused, which Redox's kernel does not do yet. A page of seven small benchmarks in a VM (whole
+  numbers, fractions, objects, lists, text, JSON, a sieve): 5277 ms interpreted, 513 ms compiled, ten
+  times less; JSON and text, mostly the engine's C++, about the same. Recursion now goes some 5850 calls
+  deep before the error (interpreted, about 50000, its calls taking no stack). The key of a Firefox build
+  (`build-image.sh`, `release-inputs.py`) covers the patches too, so a release never takes a Firefox built
+  without them.
 - **Its first start.** It took 18 s to its window and 25 s to a page from an NVMe disk in a VM, and not for
   the new profile it makes: each of its processes read 350 MB again from a disk read at 55 MB/s. See the
   patches for the disk and the file system in `docs/redox/README.md` and `recipe/webdesk/helox-warm.c`;

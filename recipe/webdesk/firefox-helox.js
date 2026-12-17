@@ -31,6 +31,15 @@ pref("media.cubeb.sandbox", false);
 // Pages are drawn by the processor: there is no driver for a graphics card to hand the work to.
 pref("gfx.webrender.software", true);
 
+// The JavaScript of a page may go 768 KB deep. Firefox takes 1 MB where it does not know the system, and that is
+// all the stack Redox gives a program: a function calling itself for ever ended the page's process, where it
+// should only have been told that it went too deep.
+pref("javascript.options.main_thread_stack_quota_cap", 786432);
+
+// No WebAssembly: it counts on the system to stop a program that reads memory it was given no right to, and Redox's
+// kernel only stops one that writes to it or runs it.
+pref("javascript.options.wasm", false);
+
 // No reading aloud: there is no speech service here, and Firefox would say so in a bar on every page
 // that can ask for it.
 pref("media.webspeech.synth.enabled", false);

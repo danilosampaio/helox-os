@@ -1,0 +1,15 @@
+diff --git a/js/src/wasm/WasmSignalHandlers.cpp b/js/src/wasm/WasmSignalHandlers.cpp
+index 91c620a93c..2d19e78b47 100644
+--- a/js/src/wasm/WasmSignalHandlers.cpp
++++ b/js/src/wasm/WasmSignalHandlers.cpp
+@@ -77,6 +77,10 @@ using namespace js::wasm;
+ #    define RFP_sig(p) ((p)->Fp)
+ #    define R31_sig(p) ((p)->Sp)
+ #    define RLR_sig(p) ((p)->Lr)
++#  elif defined(__redox__)
++#    define RIP_sig(p) ((p)->uc_mcontext.rip)
++#    define RSP_sig(p) ((p)->uc_mcontext.rsp)
++#    define RBP_sig(p) ((p)->uc_mcontext.rbp)
+ #  elif defined(__OpenBSD__)
+ #    define EIP_sig(p) ((p)->sc_eip)
+ #    define EBP_sig(p) ((p)->sc_ebp)

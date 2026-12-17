@@ -42,10 +42,11 @@ mkdir -p "$recipes/webdesk-wayland/source"
 cp "$here/recipe/webdesk-wayland/recipe.toml" "$recipes/webdesk-wayland/"
 cp -r "$here/wayland/Cargo.toml" "$here/wayland/Cargo.lock" "$here/wayland/src" "$recipes/webdesk-wayland/source/"
 
-# Firefox, built here for its sound: Redox's recipe with one option changed (recipe/firefox-helox). It takes
-# an hour to build, so its two files are copied only when they differ, and what was built from them stays.
+# Firefox, built here for its sound and its JIT: Redox's recipe with two options changed and a patch
+# (recipe/firefox-helox). It takes an hour to build, so its files are copied only when they differ, and what was
+# built from them stays.
 mkdir -p "$recipes/firefox-helox"
-firefox_key="$(cat "$here/recipe/firefox-helox/recipe.toml" "$here/recipe/firefox-helox/mozconfig" | sha256sum | cut -c1-12)"
+firefox_key="$(cat "$here/recipe/firefox-helox/recipe.toml" "$here/recipe/firefox-helox/mozconfig" "$here"/recipe/firefox-helox/*.patch | sha256sum | cut -c1-12)"
 if [ -n "${FIREFOX_STAGE:-}" ]; then
     # FIREFOX_STAGE=firefox-helox-KEY.tar.zst: what a build of that recipe put in its package, packed by
     # `./release-inputs.py firefox` (how releases are made on GitHub, where an hour of Firefox and its 29 GB
@@ -61,10 +62,16 @@ if [ -n "${FIREFOX_STAGE:-}" ]; then
         > "$recipes/firefox-helox/recipe.toml"
 else
     rm -f "$recipes/firefox-helox/staged.tar"
-    for file in recipe.toml mozconfig; do
-        cmp -s "$here/recipe/firefox-helox/$file" "$recipes/firefox-helox/$file" \
-            || cp "$here/recipe/firefox-helox/$file" "$recipes/firefox-helox/$file"
+    for file in "$here"/recipe/firefox-helox/*; do
+        cmp -s "$file" "$recipes/firefox-helox/$(basename "$file")" || cp "$file" "$recipes/firefox-helox/"
     done
+    # The cookbook puts patches in a source it fetches, and in a pinned build it fetches none.
+    if [ "${PINNED:-}" = 1 ]; then
+        for patch in "$here"/recipe/firefox-helox/*.patch; do
+            git -C "$recipes/firefox-helox/source" apply --reverse --check "$patch" 2> /dev/null \
+                || git -C "$recipes/firefox-helox/source" apply "$patch"
+        done
+    fi
 fi
 
 # The installer, likewise.

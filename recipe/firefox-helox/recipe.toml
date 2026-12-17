@@ -1,5 +1,6 @@
 # Firefox for Helox: Redox's recipe for it (recipes/wip/web/firefox of Redox's tree, as of 2026-12-09), with
-# one thing changed: an output for sound. Redox builds it with none (--disable-audio-backends). Here its
+# two things changed. JavaScript is compiled as it runs (the JIT), which Redox's build leaves out: the engine only
+# had to be told the names of the processor's registers on Redox (jit-registers.patch). And an output for sound. Redox builds it with none (--disable-audio-backends). Here its
 # PulseAudio backend is built in, which looks up libpulse.so.0 when Firefox runs: Helox's own, that plays
 # through Redox's mixer (recipe/webdesk/libpulse-helox.c). The build takes about an hour at three jobs.
 #TODO compiled, need testing
@@ -10,6 +11,7 @@
 git = "https://github.com/willnode/firefox"
 branch = "redox-150"
 shallow_clone = true
+patches = ["jit-registers.patch"]
 [build]
 template = "custom"
 compiler = "no-lto"
