@@ -4,7 +4,7 @@ description = "ext4's own tools that the installer makes room with: resize2fs an
 # Only the two programs, linked whole, in a folder of their own: helox-install starts them on a partition
 # inside a disk, and says where it begins (?offset=) and how long it is (E2FS_PARTITION_BYTES, the patch's).
 [source]
-tar = "https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.3/e2fsprogs-1.47.3.tar.xz"
+tar = "https://cdn.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.3/e2fsprogs-1.47.3.tar.xz"
 blake3 = "bf3c64fb23a57d6c4c07bae0c9771cb0cf59ce30a879051ebb3bcbce04e3f1bc"
 patches = ["partition-in-a-disk.patch"]
 
