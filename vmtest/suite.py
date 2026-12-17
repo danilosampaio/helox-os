@@ -25,6 +25,7 @@ What it covers, and the change each check stands guard over (docs/redox-pitfalls
   kept pages   whatever is done to a file, who maps or reads it gets what it holds now, with the pages of
                files used lately kept in memory (redoxfs); on the live system and, after `install`, on the
                NVMe disk, where every byte also goes through the driver's large transfers (nvmed)
+  clipboard    a text longer than one read comes back from Orbital's clipboard whole, and ends (Orbital)
   files        2000 files written and read back, and the file system's queue tally is logged (redoxfs)
   sign-in      the sign-in page is up, signing in brings the desktop and its dock, with the installer's
                icon (the whole session)
@@ -158,6 +159,10 @@ def live(image, rig, port):
     said("portleak", status is not None and "BAD" not in out and out.count("ok") >= 3, out)
     status, out = serial.run("/tmp/t/udp-ports 17000", 120)
     said("udp ports", status == 0 and "BAD" not in out and out.count("ok") >= 2, out)
+    status, out = serial.run("C=/scheme/orbital/clipboard; head -c 60000 /dev/urandom | base64 > /tmp/t/c; cat /tmp/t/c > $C; "
+                             "od -v -c $C > /tmp/t/c1; od -v -c /tmp/t/c > /tmp/t/c2; cmp /tmp/t/c1 /tmp/t/c2 && printf t > $C "
+                             "&& [ $(od -An -c $C) = t ]", 60)
+    said("clipboard", status == 0, out)
     status, out = serial.run("/tmp/t/futex-after-fork 200", 120)
     said("forktest", status == 0 and "wake-ups lost: 0" in out, out)
     status, out = serial.run("/tmp/t/thread-join-storm 4 300", 120)

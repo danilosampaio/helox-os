@@ -5,6 +5,7 @@
     "key-letter-with-ctrl",
     "screen-when-drawn",
     "cosmic-minimize",
-    "typed-not-pasted"
+    "typed-not-pasted",
+    "shared-clipboard"
   ]
 }

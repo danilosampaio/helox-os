@@ -143,6 +143,8 @@ while true; do
     echo "websession: sign-in screen" >> "$log"
     greeter_uid="$(uid_of "$greeter")"
     end_user "$greeter_uid"
+    # What the last person copied is not for the next: Orbital keeps it as long as it runs.
+    printf t > /scheme/orbital/clipboard
     token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     (umask 077 && printf '%s' "$token" > /tmp/webdesk-greeter-token)
     webdesk-as "$greeter" /usr/bin/websession-window "file:///usr/share/webdesk/login.html#token=$token&bridge=ws://127.0.0.1:7879${zone:+&tz=$zone}${lang:+&lang=$lang}" >> "$log" 2>&1 &

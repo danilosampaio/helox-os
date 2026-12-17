@@ -1,0 +1,153 @@
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -57,6 +57,9 @@
+     DisplaySize(usize),
+     Window(WindowId),
+     Clipboard(WindowId),
++    /// The same clipboard, opened by its path (`/scheme/orbital/clipboard`) by a program or a part of one that
++    /// has no window of its own at hand.
++    SharedClipboard,
+     /// The list of the windows, read and acted on by a desktop (see `OrbitalScheme::window_list`).
+     Windows,
+     /// The counts of what was asked to be captured (see `OrbitalScheme::capture_status`).
+@@ -240,13 +243,12 @@
+                             };
+                             if let Op::Read(mut read_op) = op {
+                                 let should_delay = self.should_delay(read_op.fd);
++                                let (offset, flags) = (read_op.offset, read_op.flags);
+                                 let res = self.read(
+                                     read_op.fd,
+                                     read_op.buf(),
+-                                    // dont-care
+-                                    0,
+-                                    // dont-care
+-                                    0,
++                                    offset,
++                                    flags,
+                                     &caller_ctx,
+                                 );
+                                 if should_delay && res == Ok(0) {
+@@ -278,13 +280,12 @@
+                                     let should_delay = self.should_delay(read_op.fd);
+ 
+                                     // TODO: deduplicate with the same code above
++                                    let (offset, flags) = (read_op.offset, read_op.flags);
+                                     let res = self.read(
+                                         read_op.fd,
+                                         read_op.buf(),
+-                                        // dont-care
+-                                        0,
+-                                        // dont-care
+-                                        0,
++                                        offset,
++                                        flags,
+                                         &ctx,
+                                     );
+                                     if should_delay && res == Ok(0) {
+@@ -392,9 +393,14 @@
+             });
+         }
+ 
+-        if path == "windows" {
++        if path == "windows" || path == "clipboard" {
++            let handle = if path == "windows" {
++                Handle::Windows
++            } else {
++                Handle::SharedClipboard
++            };
+             let new_id = self.next_id;
+-            self.handles.insert(new_id, Handle::Windows);
++            self.handles.insert(new_id, handle);
+             self.next_id += 1;
+             return Ok(OpenResult::ThisScheme {
+                 number: new_id,
+@@ -464,7 +470,9 @@
+         };
+         //TODO: implement better clipboard mechanism
+         let id = match *handle {
+-            Handle::Clipboard(id) => return self.handler.handle_clipboard_read(id, offset, buf),
++            Handle::Clipboard(_) | Handle::SharedClipboard => {
++                return self.handler.handle_clipboard_read(offset, buf);
++            }
+             Handle::Window(id) => id,
+             Handle::Windows | Handle::Capture => {
+                 let list = if matches!(handle, Handle::Windows) {
+@@ -508,7 +516,9 @@
+         };
+         //TODO: implement better clipboard mechanism
+         let id = match *handle {
+-            Handle::Clipboard(id) => return self.handler.handle_clipboard_write(id, offset, buf),
++            Handle::Clipboard(_) | Handle::SharedClipboard => {
++                return self.handler.handle_clipboard_write(offset, buf);
++            }
+             Handle::Window(id) => id,
+             Handle::Windows => {
+                 let command = str::from_utf8(buf).map_err(|_| syscall::Error::new(EINVAL))?;
+@@ -749,6 +759,7 @@
+                 Handle::Clipboard(id) | Handle::Window(id) => self.handler.should_delay(id),
+                 Handle::SchemeRoot
+                 | Handle::DisplaySize(_)
++                | Handle::SharedClipboard
+                 | Handle::Windows
+                 | Handle::Capture
+                 | Handle::Screen(_) => false,
+@@ -768,6 +779,7 @@
+             Handle::Window(id) => self.handler.handle_window_close(id),
+             Handle::SchemeRoot
+             | Handle::DisplaySize(_)
++            | Handle::SharedClipboard
+             | Handle::Windows
+             | Handle::Capture
+             | Handle::Screen(_) => {}
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -768,39 +768,19 @@
+         self.mouse_event(event);
+     }
+ 
+-    /// Read window clipboard
+-    pub fn handle_clipboard_read(
+-        &mut self,
+-        _id: WindowId,
+-        offset: u64,
+-        buf: &mut [u8],
+-    ) -> Result<usize> {
+-        //TODO: implement better clipboard mechanism
+-        let mut i = 0;
+-        let mut offset = offset as usize;
+-        while i < buf.len() && offset < self.clipboard.len() {
+-            buf[i] = self.clipboard[i];
+-            i += 1;
+-            offset += 1;
+-        }
+-        Ok(i)
++    /// Read the clipboard, the same for every window: what is after `offset`, and nothing at its end.
++    pub fn handle_clipboard_read(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize> {
++        let from = (offset as usize).min(self.clipboard.len());
++        let count = buf.len().min(self.clipboard.len() - from);
++        buf[..count].copy_from_slice(&self.clipboard[from..from + count]);
++        Ok(count)
+     }
+ 
+-    /// Write window clipboard
+-    pub fn handle_clipboard_write(
+-        &mut self,
+-        _id: WindowId,
+-        offset: u64,
+-        buf: &[u8],
+-    ) -> Result<usize> {
+-        //TODO: implement better clipboard mechanism
+-        let mut i = 0;
++    /// Write the clipboard: what was there from `offset` on is replaced.
++    pub fn handle_clipboard_write(&mut self, offset: u64, buf: &[u8]) -> Result<usize> {
+         self.clipboard.truncate(offset as usize);
+-        while i < buf.len() {
+-            self.clipboard.push(buf[i]);
+-            i += 1;
+-        }
+-        Ok(i)
++        self.clipboard.extend_from_slice(buf);
++        Ok(buf.len())
+     }
+ 
+     pub(crate) fn redraw(&mut self) {

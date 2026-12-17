@@ -8,6 +8,7 @@
 //!
 //! usage: webdesk-wayland COMMAND [ARGUMENT]...
 
+mod clipboard;
 mod draw;
 mod input;
 mod pure;
@@ -102,6 +103,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .spawn()
             .map_err(|error| format!("{}: {error}", command.to_string_lossy()))?,
     );
+
+    host.take_copied();
 
     event_loop.run(None, &mut host, |_| {})?;
 

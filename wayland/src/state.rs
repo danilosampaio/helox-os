@@ -31,11 +31,8 @@ use smithay::{
             get_parent, is_sync_subsurface, CompositorClientState, CompositorHandler, CompositorState,
         },
         output::{OutputHandler, OutputManagerState},
-        selection::{
-            data_device::{
-                set_data_device_focus, DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler,
-            },
-            SelectionHandler,
+        selection::data_device::{
+            set_data_device_focus, DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler,
         },
         shell::{
             kde::decoration::{KdeDecorationHandler, KdeDecorationState},
@@ -44,6 +41,8 @@ use smithay::{
         shm::{ShmHandler, ShmState},
     },
 };
+
+use crate::clipboard::Clipboard;
 
 /// One window of the program, and where its frame's top left corner is in the Orbital window.
 pub struct Mapped {
@@ -88,6 +87,7 @@ pub struct Host {
     pub shm_state: ShmState,
     pub seat_state: SeatState<Host>,
     pub data_device_state: DataDeviceState,
+    pub clipboard: Clipboard,
     pub decoration_state: KdeDecorationState,
     pub _output_state: OutputManagerState,
 }
@@ -166,6 +166,7 @@ impl Host {
             shm_state: ShmState::new::<Host>(&handle, vec![]),
             seat_state,
             data_device_state: DataDeviceState::new::<Host>(&handle),
+            clipboard: Clipboard::default(),
             // Orbital draws the title bar: the program is told to draw none.
             decoration_state: KdeDecorationState::new::<Host>(&handle, Decorations::Server),
             _output_state: OutputManagerState::new_with_xdg_output::<Host>(&handle),
@@ -200,6 +201,7 @@ impl Host {
                 });
         }
         self.popups.cleanup();
+        self.give_copied();
         let _ = self.display.flush_clients();
 
         self.asked += 1;
@@ -276,13 +278,6 @@ impl SeatHandler for Host {
         let client = focused.and_then(|surface| self.display.get_client(surface.id()).ok());
         set_data_device_focus(&self.display, seat, client);
     }
-}
-
-// Copying and pasting, and dragging, inside the program. Nothing goes to or comes from the other
-// programs: Orbital has a clipboard, but neither the COSMIC apps nor GTK use it on Redox, and reading it
-// while it holds something never ends.
-impl SelectionHandler for Host {
-    type SelectionUserData = ();
 }
 
 impl DataDeviceHandler for Host {

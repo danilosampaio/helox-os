@@ -124,7 +124,6 @@ What is not right yet: the menus and words of Firefox are in English whatever th
 (the package has no other); the pointer keeps Orbital's arrow over links and text (Orbital has one
 pointer for every window); there is no sound; once a page is open Firefox says, in a bar under its address field, that its
 bookmarks and history will not work because one of its files is in use (why is not found yet; the
-pages themselves work); what is copied in Firefox cannot be pasted in another program, nor the other
-way round; and with Firefox open a session uses about 3 GB of memory, so 4 GB is the least a machine
+pages themselves work); and with Firefox open a session uses about 3 GB of memory, so 4 GB is the least a machine
 should have.
 None of this has been tried on a real machine yet.

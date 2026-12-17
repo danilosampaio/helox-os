@@ -41,7 +41,9 @@ impl Host {
                 EventOption::Scroll(scroll) => self.scrolled(scroll.x, scroll.y),
                 EventOption::Focus(focus) => {
                     self.focused = focus.focused;
-                    if !focus.focused {
+                    if focus.focused {
+                        self.take_copied();
+                    } else {
                         // Orbital tells the next window, not this one, when these keys are let go.
                         let held: Vec<u8> = self.keys.iter().copied().collect();
                         for scancode in held {

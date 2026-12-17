@@ -53,9 +53,38 @@ pub fn blend(over: u32, under: u32, alpha: u32) -> u32 {
     0xFF00_0000 | ((over & 0x00FF_FFFF).wrapping_add(red_blue | (green << 8)) & 0x00FF_FFFF)
 }
 
+/// The names text goes by among the programs of Wayland, the one to ask for first.
+pub const TEXT_TYPES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
+
+/// The type to ask for the text of what was copied in, from those it comes in. None: it has no text.
+pub fn text_type(offered: &[String]) -> Option<String> {
+    TEXT_TYPES.iter().find(|name| offered.iter().any(|one| one == *name)).map(|name| name.to_string())
+}
+
+/// The text in what Orbital's clipboard holds, if it holds text.
+pub fn copied_text(held: &[u8]) -> Option<String> {
+    let text = held.strip_prefix(b"t")?;
+    (!text.is_empty()).then(|| String::from_utf8_lossy(text).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{blend, key_number};
+    use super::{blend, copied_text, key_number, text_type};
+
+    #[test]
+    fn the_text_is_asked_for_in_the_best_type() {
+        let offered = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!(text_type(&offered(&["text/html", "text/plain", "UTF8_STRING"])).as_deref(), Some("UTF8_STRING"));
+        assert_eq!(text_type(&offered(&["image/png"])), None);
+    }
+
+    #[test]
+    fn only_text_is_taken_from_the_clipboard() {
+        assert_eq!(copied_text("tação".as_bytes()).as_deref(), Some("ação"));
+        assert_eq!(copied_text(b"t"), None);
+        assert_eq!(copied_text(b""), None);
+        assert_eq!(copied_text(b"ddata:x-special/gnome-copied-files,copy"), None);
+    }
 
     #[test]
     fn opaque_covers_and_clear_shows_what_is_under() {

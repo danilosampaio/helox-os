@@ -207,8 +207,7 @@ static void on_window_picture(WebKitURISchemeRequest *request, gpointer data) {
     char *name = g_strdup_printf("/scheme/orbital/picture/%d", atoi(webkit_uri_scheme_request_get_path(request)));
     int file = open(name, O_RDONLY);
     g_free(name);
-    /* In one read, into room for the largest picture Orbital gives (720 by 450 points): asked for in
-       pieces, it gave the first piece again each time, whatever place the read named. */
+    /* In one read, into room for the largest picture Orbital gives (720 by 450 points). */
     GByteArray *read_in = g_byte_array_sized_new(8 + 720 * 450 * 4);
     g_byte_array_set_size(read_in, 8 + 720 * 450 * 4);
     ssize_t got = file >= 0 ? read(file, read_in->data, read_in->len) : 0;

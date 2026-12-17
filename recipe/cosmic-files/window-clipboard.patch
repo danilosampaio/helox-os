@@ -1,0 +1,67 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -186,3 +186,9 @@
+ # button in its own bar (recipe/cosmic/winit-orbital; build-image.sh puts it here).
+ [patch."https://github.com/pop-os/winit.git"]
+ winit-orbital = { path = "helox-winit-orbital" }
++
++# Helox: the library of the clipboard, with a part for Orbital (recipe/cosmic/window-clipboard).
++[patch."https://github.com/pop-os/window_clipboard.git"]
++window_clipboard = { path = "helox-window-clipboard" }
++dnd = { path = "helox-window-clipboard/dnd" }
++mime = { path = "helox-window-clipboard/mime" }
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -3870,7 +3870,14 @@
+                     let to = path.clone();
+ 
+                     // Use cached clipboard data if available (needed for Wayland popups)
+-                    match &self.clipboard_cache {
++                    // Helox: Orbital gives the clipboard to any window at any time, so it is read now. What was
++                    // kept may be wrong: looked at while the window opened, copied files came as a text.
++                    let cache = if cfg!(target_os = "redox") {
++                        &ClipboardCache::Empty
++                    } else {
++                        &self.clipboard_cache
++                    };
++                    match cache {
+                         ClipboardCache::Files(contents) => {
+                             if contents.paths.is_empty() {
+                                 return iced::Task::future(tokio::time::sleep(
+--- a/src/clipboard.rs
++++ b/src/clipboard.rs
+@@ -8,6 +8,16 @@
+ use std::str;
+ use url::Url;
+ 
++/// Helox: on Redox the `url` crate gives the path of `file:///home` as `file:/home`, as paths were written there
++/// once. No file is found by that name now.
++fn path_of(url: &Url) -> Result<PathBuf, ()> {
++    let path = url.to_file_path()?;
++    match path.to_str().and_then(|path| path.strip_prefix("file:")) {
++        Some(path) => Ok(PathBuf::from(path)),
++        None => Ok(path),
++    }
++}
++
+ #[derive(Clone, Copy, Debug)]
+ pub enum ClipboardKind {
+     Copy,
+@@ -134,7 +144,7 @@
+ 
+                 for line in text.lines() {
+                     let url = Url::parse(line)?;
+-                    match url.to_file_path() {
++                    match path_of(&url) {
+                         Ok(path) => paths.push(path),
+                         Err(()) => Err(format!("invalid file URL {url:?}"))?,
+                     }
+@@ -152,7 +162,7 @@
+                         };
+                     } else {
+                         let url = Url::parse(line)?;
+-                        match url.to_file_path() {
++                        match path_of(&url) {
+                             Ok(path) => paths.push(path),
+                             Err(()) => Err(format!("invalid file URL {url:?}"))?,
+                         }

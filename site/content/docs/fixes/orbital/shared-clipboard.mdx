@@ -1,0 +1,94 @@
+---
+title: Copy and paste between programs
+description: What was copied in one program could not be pasted in another. Orbital has a clipboard, but reading it never came to an end, and no program used it.
+---
+
+<Facts
+  part={<>Orbital (<a href="https://gitlab.redox-os.org/redox-os/orbital/-/blob/5dd55e2b97cf0992768b5710250141d8d9d1e0c6/src/core.rs"><code>src/core.rs</code></a>), the clipboard library of the COSMIC apps (<a href="https://github.com/pop-os/window_clipboard/blob/f68595ee0e62fbd6589f4709b5aaa5c3c7ea5f6c/src/platform/dummy.rs"><code>window_clipboard</code></a>) and GTK</>}
+  patch="orbital/9g-clipboard.patch"
+  test="clipboard, in vmtest/suite.py"
+/>
+
+## What was seen
+
+Text copied in Firefox could not be pasted in the terminal, nor the other way round. In the terminal, the text
+editor and the file manager copying did nothing at all, not even inside the same window: the terminal's log said
+"error writing to clipboard: unimplemented".
+
+## Where it came from
+
+Orbital keeps a clipboard, one for all windows, which a program reads and writes as a file. A file is read in
+pieces, and with each the kernel says where to go on from. Orbital answered every read as if it were the first:
+
+```rust title="src/core.rs (Redox)"
+let res = self.read(
+    read_op.fd,
+    read_op.buf(),
+    // dont-care
+    0,
+```
+
+For the events of a window, which are read the same way, the place means nothing. For the clipboard it does: its
+first bytes came again and again, and the reading never ended.
+
+And nobody read it, for each library had its own reason:
+
+- **The COSMIC apps** use a library with a part for each system. For Redox it took the part for systems without a
+  clipboard, where every function answers "unimplemented".
+- **GTK**, which draws the desktop's pages, kept what was copied inside the program. Asked for what another had
+  copied, it answered that there was nothing.
+- **Firefox** speaks Wayland, to a small server of ours with Firefox as its only program
+  ([how it runs](/docs/architecture)). What it copied went no further than that server.
+
+<Sequence
+  title="Before the change"
+  lanes={['Firefox', 'Orbital', 'Terminal']}
+  steps={[
+    { lane: 0, text: 'Ctrl+C: kept to itself' },
+    { lane: 1, text: 'its clipboard stays empty' },
+    { lane: 2, text: 'Ctrl+Shift+V: "unimplemented"', kind: 'stuck', note: 'Nothing is pasted.' },
+  ]}
+/>
+
+## The change
+
+**In Orbital**, the place that the kernel names is passed on, and the clipboard goes on from there and ends. It can
+also be opened by its path, `/scheme/orbital/clipboard`, by a part of a program that has no window at hand.
+
+```rust title="src/scheme.rs (after the change)"
+let from = (offset as usize).min(self.clipboard.len());
+let count = buf.len().min(self.clipboard.len() - from);
+buf[..count].copy_from_slice(&self.clipboard[from..from + count]);
+```
+
+**Every program** now writes there what is copied and reads from there what is pasted, in the form Redox's own
+window library gives it: a letter for the kind, then the text.
+
+| Programs | Where the change is |
+|---|---|
+| File manager, terminal, text editor | [`recipe/cosmic/window-clipboard`](https://github.com/danilosampaio/helox-os/tree/main/recipe/cosmic/window-clipboard) |
+| The desktop's pages (GTK) | `gtk3/z-shared-clipboard.patch` |
+| Firefox | [`wayland/src/clipboard.rs`](https://github.com/danilosampaio/helox-os/blob/main/wayland/src/clipboard.rs) |
+
+Files copied or cut in the file manager can be pasted in another of its windows; pasted in a text, they are their
+paths.
+
+<Sequence
+  title="After the change"
+  lanes={['Firefox', 'Orbital', 'Terminal']}
+  steps={[
+    { lane: 0, text: 'Ctrl+C', send: { to: 1, icon: 'file', label: 'the text' } },
+    { lane: 1, text: 'keeps it for every program', kind: 'fix' },
+    { lane: 2, text: 'Ctrl+Shift+V: asks for it' },
+    { lane: 1, text: 'reads it out, to its end', send: { to: 2, icon: 'file', label: 'the text' } },
+    { lane: 2, text: 'the text is pasted' },
+  ]}
+/>
+
+What the last person copied is wiped when the session ends. Pictures, and the formatting of a text, still stay
+inside the program they were copied in.
+
+## The test that stands guard
+
+The check `clipboard` writes a text much longer than one read to the clipboard and compares what comes back. The
+programs themselves were tried in pairs, by hand, in a VM.

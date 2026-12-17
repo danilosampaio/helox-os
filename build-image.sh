@@ -134,27 +134,35 @@ if [ -d "$base/source" ] && ! diff -rq "$base/helox-acpi" "$base/source/helox-ac
     rm -rf "$base/source/helox-acpi"
     cp -r "$base/helox-acpi" "$base/source/helox-acpi"
 fi
-# The COSMIC apps (file manager, terminal, text editor) are built here for our changes to the window library
-# they share, winit: its part for Orbital, taken at the commit their Cargo.lock names, with our changes and a
-# Cargo.toml of its own (recipe/cosmic/winit-orbital). Each app's patch tells cargo to build with this copy.
-winit_rev=9567503d34130113e36b0167a2b8829c3756e429
+# The COSMIC apps (file manager, terminal, text editor) are built here for our changes to two libraries they
+# share, each taken at the commit their Cargo.lock names: winit's part for Orbital, with a Cargo.toml of its own
+# (recipe/cosmic/winit-orbital), and the clipboard (recipe/cosmic/window-clipboard). Each app's patches tell cargo
+# to build with these copies.
+at_commit() { # FOLDER REPOSITORY COMMIT
+    [ "$(git -C "$1" rev-parse HEAD 2> /dev/null || true)" != "$3" ] || return 0
+    rm -rf "$1"
+    git init -q "$1"
+    git -C "$1" fetch -q --depth 1 "$2" "$3"
+    git -C "$1" checkout -q FETCH_HEAD
+}
 winit="$here/redox/build/helox-winit-source"
-if [ "$(git -C "$winit" rev-parse HEAD 2> /dev/null || true)" != "$winit_rev" ]; then
-    rm -rf "$winit"
-    git init -q "$winit"
-    git -C "$winit" fetch -q --depth 1 https://github.com/pop-os/winit.git "$winit_rev"
-    git -C "$winit" checkout -q FETCH_HEAD
-fi
+at_commit "$winit" https://github.com/pop-os/winit.git 9567503d34130113e36b0167a2b8829c3756e429
+clipboard="$here/redox/build/helox-window-clipboard-source"
+at_commit "$clipboard" https://github.com/pop-os/window_clipboard.git f68595ee0e62fbd6589f4709b5aaa5c3c7ea5f6c
 for app in cosmic-edit cosmic-files cosmic-term; do
     theirs="$here/redox/recipes/cosmic/$app"
-    rm -rf "$theirs/helox-winit-orbital"
-    mkdir -p "$theirs/helox-winit-orbital"
+    rm -rf "$theirs/helox-winit-orbital" "$theirs/helox-window-clipboard"
+    mkdir -p "$theirs/helox-winit-orbital" "$theirs/helox-window-clipboard"
     cp -r "$winit/winit-orbital/src" "$winit/LICENSE" "$here/recipe/cosmic/winit-orbital/Cargo.toml" "$theirs/helox-winit-orbital/"
+    cp -r "$clipboard"/* "$theirs/helox-window-clipboard/"
     git -C "$here/redox" apply --directory="recipes/cosmic/$app/helox-winit-orbital" "$here/recipe/cosmic/winit-orbital"/*.patch
-    if [ -d "$theirs/source" ] && ! diff -rq "$theirs/helox-winit-orbital" "$theirs/source/helox-winit-orbital" > /dev/null 2>&1; then
-        rm -rf "$theirs/source/helox-winit-orbital"
-        cp -r "$theirs/helox-winit-orbital" "$theirs/source/helox-winit-orbital"
-    fi
+    git -C "$here/redox" apply --directory="recipes/cosmic/$app/helox-window-clipboard" "$here/recipe/cosmic/window-clipboard"/*.patch
+    for copy in helox-winit-orbital helox-window-clipboard; do
+        if [ -d "$theirs/source" ] && ! diff -rq "$theirs/$copy" "$theirs/source/$copy" > /dev/null 2>&1; then
+            rm -rf "${theirs:?}/source/$copy"
+            cp -r "$theirs/$copy" "$theirs/source/$copy"
+        fi
+    done
 done
 # The image configuration, with the list of what our recipes depend on, each marked as prebuilt.
 python3 - "$here/redox/recipes" "$here/config/my-webdesk.toml" "$here/redox/config/x86_64/my-webdesk.toml" "$here/recipe" "$recipes/webdesk/system" <<'PY'
@@ -188,8 +196,12 @@ for folder in changed:
         text, found = re.subn(r'(?m)^(cd "\$\{COOKBOOK_SOURCE\}" && make install-base)', lambda line: copy + line.group(1), text, count=1)
         assert found == 1, "the base recipe's script changed upstream: look at it again"
     if folder.name.startswith("cosmic-"):
-        copy = 'rm -rf "${COOKBOOK_SOURCE}/helox-winit-orbital" && cp -r "${COOKBOOK_RECIPE}/helox-winit-orbital" "${COOKBOOK_SOURCE}/helox-winit-orbital"\n'
-        text, found = re.subn(r'(?m)^(cookbook_cargo )', lambda line: copy + line.group(1), text.replace(copy, ""), count=1)
+        copies = [f'rm -rf "${{COOKBOOK_SOURCE}}/{name}" && cp -r "${{COOKBOOK_RECIPE}}/{name}" "${{COOKBOOK_SOURCE}}/{name}"\n'
+                  for name in ("helox-winit-orbital", "helox-window-clipboard")]
+        for line in copies:
+            text = text.replace(line, "")
+        copy = "".join(copies)
+        text, found = re.subn(r'(?m)^(cookbook_cargo )', lambda line: copy + line.group(1), text, count=1)
         assert found == 1, f"the {folder.name} recipe's script changed upstream: look at it again"
     recipe.write_text(text)
 
@@ -304,9 +316,9 @@ if [ "${PINNED:-}" = 1 ]; then
             cp -r "$theirs/helox-wifi/." "$theirs/source/drivers/net/"
             cp -r "$theirs/helox-acpi" "$theirs/source/helox-acpi"
         fi
-        if [ -d "$theirs/helox-winit-orbital" ]; then
-            cp -r "$theirs/helox-winit-orbital" "$theirs/source/helox-winit-orbital"
-        fi
+        for copy in helox-winit-orbital helox-window-clipboard; do
+            [ ! -d "$theirs/$copy" ] || cp -r "$theirs/$copy" "$theirs/source/$copy"
+        done
     done
     # What is built from source although the image takes Redox's packages: what the server has no
     # package of (gperf, of which only the recipe is there), and every tool the build runs on this machine

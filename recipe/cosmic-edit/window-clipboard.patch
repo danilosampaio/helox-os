@@ -1,0 +1,12 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -78,3 +78,9 @@
+ # button in its own bar (recipe/cosmic/winit-orbital; build-image.sh puts it here).
+ [patch."https://github.com/pop-os/winit.git"]
+ winit-orbital = { path = "helox-winit-orbital" }
++
++# Helox: the library of the clipboard, with a part for Orbital (recipe/cosmic/window-clipboard).
++[patch."https://github.com/pop-os/window_clipboard.git"]
++window_clipboard = { path = "helox-window-clipboard" }
++dnd = { path = "helox-window-clipboard/dnd" }
++mime = { path = "helox-window-clipboard/mime" }

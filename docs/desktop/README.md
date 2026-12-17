@@ -23,9 +23,10 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
 | Shortcuts | Alt+Tab goes round the windows, Alt+F4 closes the one in front, Ctrl+Alt+T opens a terminal, Ctrl+Alt+L locks the screen, Ctrl+Alt+S takes a screenshot |
 | Locked screen | Everything stays open behind it; the password of the person signed in opens it |
 
-What is copied can be pasted inside the same program, and among the desktop's own pages; not yet from
-one program into another (Orbital has a clipboard, but neither GTK nor the COSMIC apps use it on Redox:
-the terminal says "error writing to clipboard: unimplemented").
+Text copied in one program can be pasted in any other: the desktop's pages, the COSMIC apps and Firefox all use
+Orbital's clipboard (`/scheme/orbital/clipboard`: a letter for the kind, `t` for text, and then the text). Files
+copied or cut in the file manager can be pasted in another of its windows. Pictures and formatted text stay inside
+the program they were copied in. What was copied is wiped when the session ends (`websession`).
 
 ## Apps that are programs of their own
 
