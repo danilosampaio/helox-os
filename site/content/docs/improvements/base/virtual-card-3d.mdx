@@ -1,0 +1,53 @@
+---
+title: Drawing with the graphics card, in a virtual machine
+description: An OpenGL program in a virtual machine can draw with the graphics card of the machine outside. The driver of QEMU's card, the C library and Mesa each lacked a part of it. Nothing of the desktop uses it yet.
+---
+
+<Facts
+  part={<>The driver of QEMU's graphics card, <code>virtio-gpud</code>, and the drivers' common part, <code>driver-graphics</code></>}
+  patch="base/zzzzz-virtual-card-3d.patch"
+  test="vmtest/draw.c, by hand: it draws with the card or with the processor and checks the picture. Not in the automatic suite, whose VM has a plain card."
+/>
+
+## What was missing
+
+Everything on a Helox screen is drawn by the processor. Redox has drivers that put a finished picture on
+the screen, QEMU's card among them, but none that has a card do the drawing, and its Mesa, the OpenGL
+library, was built with the processor as the only thing to draw with.
+
+A virtual machine is the place to begin. QEMU's `virtio-vga-gl` takes drawing commands in a form made for
+the purpose (`virgl`) and has the real card outside obey them, so no real card's driver is needed inside.
+
+## What Helox adds
+
+**The driver** passes on the same requests as Linux's driver for this card: what the card can do, a
+context for each program, pictures and their memory, their going to and fro, and the commands themselves,
+which it hands over as they are. A program's context goes when the program does, however it ends.
+
+**The C library** knows those requests ([`relibc/9z-virtual-card.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/relibc/9z-virtual-card.patch)).
+
+**Mesa** is built with `virgl`. It also asked where on the machine the card is, which nothing tells on
+Redox, and gave up without an answer; it now goes on
+([`mesa/virtual-card.patch`](https://github.com/danilosampaio/helox-os/blob/main/recipe/mesa/virtual-card.patch)).
+
+## How it was checked
+
+The same program, in the same virtual machine (24 processors, an AMD Radeon 890M outside), pictures a second:
+
+| Picture | Steps for each point | With the processor | With the card |
+|---|---|---|---|
+| 512x512 | 64 | 118.1 | 1352.3 |
+| 1024x1024 | 64 | 64.1 | 1288.4 |
+| 1920x1920 | 64 | 26.9 | 664.5 |
+| 1920x1920 | 512 | 3.8 | 121.6 |
+
+One point in 49 of each last picture was compared with what it had to be, and none was wrong. Four
+programs drew at once, five times over; twenty were killed while they drew, and the next one drew as before;
+sixty ran one after the other.
+
+## What it does not do
+
+- Nothing of the desktop draws this way yet: Orbital, GTK's windows and Firefox still use the processor.
+- It was tried as root only.
+- The driver waits for each command to be done before it takes the next.
+- A real card needs a driver of its own. This one is for virtual machines.

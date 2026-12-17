@@ -14,7 +14,7 @@ Inside the code the desktop is still called by its working name, "webdesk" (`web
 | `shell/` | The web desktop: a strip at the top with a tab for each window, a dock at the bottom whose icons float over a digital fabric, windows, and a few sample apps, all in a head-up-display look (cyan light in the dark). React, Tailwind, shadcn/ui components and Lucide icons, the same base as the Andarilho app, bundled into one script and one stylesheet (no server, no Next.js). `npm run build` writes `shell/dist/` |
 | `bridge/` | The service bridge, in Rust: a small program beside the desktop that reaches the system for it (settings, the machine's figures, the session) over connections on the loopback address, behind a token made at each start |
 | `wayland/` | `webdesk-wayland`, in Rust: runs one Wayland program, with a window of Orbital for each of its windows: Orbital does not speak Wayland. Firefox runs in it (see "Firefox") |
-| `recipe/`, `config/` | The Redox cookbook recipes (the desktop's window in C, the bridge, the Wayland window), our patches to Redox's own packages (`recipe/base/`, `bootloader/`, `gtk3/`, `kernel/`, `orbital/`, `pkgutils/`, `redoxfs/`, `relibc/`) and the image configuration; `build-image.sh` copies them into `redox/` and builds the image |
+| `recipe/`, `config/` | The Redox cookbook recipes (the desktop's window in C, the bridge, the Wayland window), our patches to Redox's own packages (`recipe/base/`, `bootloader/`, `gtk3/`, `kernel/`, `mesa/`, `orbital/`, `pkgutils/`, `redoxfs/`, `relibc/`) and the image configuration; `build-image.sh` copies them into `redox/` and builds the image |
 | `installer/` | `helox-install`, in Rust: puts the running system on a disk beside what is already there (a partition of its own and its boot loader in the EFI partition). Runs on Redox for real and on Linux against an image file for checking |
 | `vmtest/` | For trying an image without a window: `boot.sh` starts a headless VM on a throwaway copy of the built image and signs in on its serial console, `ser.sh 'command'` runs a line there, `qmp.py shot NAME` / `click X Y` / `text '...'` / `key ret` take a screenshot and drive the mouse and keyboard (the default PS/2 keyboard and the "vmmouse" pointer; add `-device usb-kbd -device usb-tablet` to `start.sh` for USB ones), `killview.sh` kills the desktop's window again and again to see whether the system survives |
 | `images/` | Built images kept by hand under a dated name (`helox-live-DATE-HHMM.iso`), several gigabytes each; not kept in this repository |
@@ -108,6 +108,18 @@ runs as and the icons of its dock. `vmtest/suite.py IMAGE --disk harddrive.img` 
 system's power three times while it writes files, and opens its disk on the host after each cut with
 RedoxFS's own tool to check every file: only the one being written at the instant of the cut may be cut
 short. It takes about ten minutes.
+
+`vmtest/draw.c` draws with the graphics card or, for comparison, with the processor, and checks the picture. The
+VM needs a card that draws, and the machine outside QEMU's OpenGL parts (`RIG` as in `vmtest/live/start.sh`):
+
+```
+GPU="-device virtio-vga-gl,xres=1920,yres=1080,edid=on" \
+DISPLAY_KIND="-display egl-headless,rendernode=/dev/dri/renderD128" vmtest/live/start.sh IMAGE
+S=redox/recipes/libs/mesa/target/x86_64-unknown-redox/stage/usr
+redox/prefix/x86_64-unknown-redox/sysroot/bin/x86_64-unknown-redox-gcc -O1 -I$S/include -L$S/lib \
+    -Wl,--unresolved-symbols=ignore-in-shared-libs -o draw vmtest/draw.c -lEGL -lGLESv2 -lgbm
+draw /scheme/display.virtio-gpu/9 60 1920 64    # in the VM: the card; "-" in the file's place: the processor
+```
 
 ## Releases
 

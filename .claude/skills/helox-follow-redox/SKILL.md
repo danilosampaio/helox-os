@@ -5,7 +5,7 @@ description: See what Redox has changed upstream in the packages Helox patches, 
 
 # Following Redox
 
-Helox changes eight of Redox's packages (base, bootloader, GTK's Orbital back end in gtk3, kernel, Orbital,
+Helox changes nine of Redox's packages (base, bootloader, GTK's Orbital back end in gtk3, kernel, Mesa, Orbital,
 pkgutils, redoxfs, relibc) with patches in `recipe/<package>/`, each on the revision of its prebuilt package
 (`recipe/<package>/rev`). Redox goes on in the meantime. See skill `helox-patch-redox` for the patches
 themselves.

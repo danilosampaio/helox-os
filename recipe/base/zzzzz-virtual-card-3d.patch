@@ -1,0 +1,709 @@
+--- a/drivers/graphics/driver-graphics/src/handle.rs
++++ b/drivers/graphics/driver-graphics/src/handle.rs
+@@ -2,6 +2,7 @@
+ use std::fmt::Debug;
+ use std::slice;
+ use std::sync::Arc;
++use std::sync::atomic::{AtomicU32, Ordering};
+ 
+ use drm_sys::DRM_CLIENT_NAME_MAX_LEN;
+ use graphics_ipc::redox_uapi_exts::RedoxDrmEventConnectorHotplug;
+@@ -26,6 +27,8 @@
+ #[derive(Debug)]
+ pub(crate) struct DrmHandle<T: GraphicsAdapter> {
+     pub(crate) vt: usize,
++    /// Tells one program that has the card open from another, for the card's driver.
++    pub(crate) client: u32,
+     pub(crate) client_name: [u8; DRM_CLIENT_NAME_MAX_LEN as usize],
+     pub(crate) unique: Option<String>,
+     pub(crate) supports_universal_planes: bool,
+@@ -41,8 +44,10 @@
+ 
+ impl<T: GraphicsAdapter> DrmHandle<T> {
+     pub(crate) fn new(vt: usize) -> Self {
++        static CLIENTS: AtomicU32 = AtomicU32::new(1);
+         DrmHandle {
+             vt,
++            client: CLIENTS.fetch_add(1, Ordering::Relaxed),
+             client_name: [0; _],
+             unique: None,
+             supports_universal_planes: false,
+@@ -124,6 +129,8 @@
+         stat: &mut syscall::Stat,
+     ) -> Result<()> {
+         stat.st_dev = 226 /*DRM_MAJOR*/ << 8;
++        // A device, as Mesa's libgbm makes sure of before it uses the file.
++        stat.st_mode = syscall::flag::MODE_CHR | 0o600;
+         Ok(())
+     }
+ 
+@@ -207,6 +214,7 @@
+             );
+         }
+         scheme_data.objects.remove_all_deferred();
++        scheme_data.adapter.client_gone(self.client);
+     }
+ 
+     fn dup(
+--- a/drivers/graphics/driver-graphics/src/ioctl/driver_info.rs
++++ b/drivers/graphics/driver-graphics/src/ioctl/driver_info.rs
+@@ -16,9 +16,10 @@
+     adapter: &mut T,
+     mut data: redox_ioctl::drm::DrmVersion<'_>,
+ ) -> Result<usize, Error> {
+-    data.set_version_major(1);
+-    data.set_version_minor(4);
+-    data.set_version_patchlevel(0);
++    let (major, minor, patchlevel) = adapter.version();
++    data.set_version_major(major);
++    data.set_version_minor(minor);
++    data.set_version_patchlevel(patchlevel);
+ 
+     data.set_name(unsafe { mem::transmute(adapter.name()) });
+     data.set_date(unsafe { mem::transmute(&b"0"[..]) });
+--- a/drivers/graphics/driver-graphics/src/ioctl/mod.rs
++++ b/drivers/graphics/driver-graphics/src/ioctl/mod.rs
+@@ -6,7 +6,7 @@
+ 
+ use crate::kms::objects::{KmsObjectId, KmsObjects};
+ use crate::{
+-    Buffer, DrmHandle, GraphicsAdapter, GraphicsResource, MAP_FAKE_OFFSET_MULTIPLIER, VtState,
++    Buffer, Client, DrmHandle, GraphicsAdapter, GraphicsResource, MAP_FAKE_OFFSET_MULTIPLIER, VtState,
+ };
+ 
+ mod crtc;
+@@ -16,6 +16,9 @@
+ mod plane;
+ mod property;
+ 
++/// Lets go of a buffer, of whatever kind (the C library's side: redox-ioctl in relibc).
++const GEM_CLOSE: u64 = 0x09;
++
+ pub(crate) fn call_ioctl<T: GraphicsAdapter>(
+     adapter: &mut T,
+     objects: &mut KmsObjects<T>,
+@@ -34,6 +37,20 @@
+         ipc::SET_VERSION => ipc::DrmSetVersion::with(payload, |data| {
+             driver_info::set_version(adapter, handle, data)
+         }),
++        GEM_CLOSE => {
++            let closed = payload.first_chunk().map(|id| u32::from_ne_bytes(*id));
++            let closed = closed.ok_or(Error::new(EINVAL))?;
++            handle.buffers.remove(&closed).ok_or(Error::new(EINVAL))?;
++            Ok(0)
++        }
++        0x40..=0x9F => {
++            let mut client = Client {
++                id: handle.client,
++                buffers: &mut handle.buffers,
++                next_buffer_id: &mut handle.next_buffer_id,
++            };
++            adapter.own_ioctl(&mut client, cmd, payload)
++        }
+         ipc::GET_CAP => ipc::DrmGetCap::with(payload, |data| driver_info::get_cap(adapter, data)),
+         ipc::SET_CLIENT_CAP => ipc::DrmSetClientCap::with(payload, |data| {
+             driver_info::set_client_cap(adapter, handle, data)
+--- a/drivers/graphics/driver-graphics/src/lib.rs
++++ b/drivers/graphics/driver-graphics/src/lib.rs
+@@ -7,6 +7,7 @@
+ use std::io::{self, Write};
+ use std::marker::PhantomData;
+ use std::ops::ControlFlow;
++use std::sync::Arc;
+ 
+ use graphics_ipc::redox_uapi_exts::{
+     REDOX_DRM_EVENT_CONNECTOR_HOTPLUG, RedoxDrmEventConnectorHotplug,
+@@ -99,6 +100,25 @@
+     fn init(&mut self, objects: &mut KmsObjects<Self>);
+ 
+     fn get_unique(&self) -> String;
++
++    /// The version of the driver's own requests, if it has any.
++    fn version(&self) -> (i32, i32, i32) {
++        (1, 4, 0)
++    }
++
++    /// A request of this card's own (from 0x40 to 0x9F), with what the program has of it.
++    fn own_ioctl(
++        &mut self,
++        _client: &mut Client<'_, Self::Buffer>,
++        _cmd: u64,
++        _payload: &mut [u8],
++    ) -> syscall::Result<usize> {
++        Err(Error::new(EINVAL))
++    }
++
++    /// A program that may have made such requests is gone.
++    fn client_gone(&mut self, _client: u32) {}
++
+     /// min_w, max_w, min_h, max_h
+     fn min_max_fb_size(&self) -> (u32, u32, u32, u32);
+     fn dumb_buffer_config(&self) -> Option<DumbBufferConfig>;
+@@ -136,6 +156,31 @@
+     ) -> syscall::Result<()>;
+ }
+ 
++/// A program that has the card open, and the buffers it knows by number.
++pub struct Client<'a, B> {
++    pub id: u32,
++    buffers: &'a mut HashMap<u32, Arc<B>>,
++    next_buffer_id: &'a mut u32,
++}
++
++impl<B> Client<'_, B> {
++    pub fn buffer(&self, handle: u32) -> syscall::Result<&Arc<B>> {
++        self.buffers.get(&handle).ok_or(Error::new(syscall::ENOENT))
++    }
++
++    pub fn add_buffer(&mut self, buffer: B) -> u32 {
++        *self.next_buffer_id += 1;
++        self.buffers.insert(*self.next_buffer_id, Arc::new(buffer));
++        *self.next_buffer_id
++    }
++
++    /// Where in the card's file the program maps a buffer from.
++    pub fn map_offset(&self, handle: u32) -> syscall::Result<u64> {
++        self.buffer(handle)?;
++        Ok((handle as usize * MAP_FAKE_OFFSET_MULTIPLIER) as u64)
++    }
++}
++
+ pub trait Buffer: Debug {
+     fn size(&self) -> usize;
+ }
+--- a/drivers/graphics/virtio-gpud/src/main.rs
++++ b/drivers/graphics/virtio-gpud/src/main.rs
+@@ -29,8 +29,9 @@
+ use virtio_core::utils::VolatileCell;
+ 
+ mod scheme;
++mod virgl;
+ 
+-//const VIRTIO_GPU_F_VIRGL: u32 = 0;
++const VIRTIO_GPU_F_VIRGL: u32 = 0;
+ const VIRTIO_GPU_F_EDID: u32 = 1;
+ //const VIRTIO_GPU_F_RESOURCE_UUID: u32 = 2;
+ //const VIRTIO_GPU_F_RESOURCE_BLOB: u32 = 3;
+@@ -520,6 +521,10 @@
+     if has_edid {
+         device.transport.ack_driver_feature(VIRTIO_GPU_F_EDID);
+     }
++    let has_virgl = device.transport.check_device_feature(VIRTIO_GPU_F_VIRGL);
++    if has_virgl {
++        device.transport.ack_driver_feature(VIRTIO_GPU_F_VIRGL);
++    }
+     device.transport.finalize_features();
+ 
+     // Queue for sending control commands.
+@@ -546,6 +551,7 @@
+         cursor_queue.clone(),
+         device.transport.clone(),
+         has_edid,
++        has_virgl,
+     )?;
+     daemon.ready();
+ 
+--- a/drivers/graphics/virtio-gpud/src/scheme.rs
++++ b/drivers/graphics/virtio-gpud/src/scheme.rs
+@@ -48,10 +48,17 @@
+ 
+ pub struct VirtGpuFramebuffer {
+     unref_tx: Sender<ResourceId>,
+-    id: ResourceId,
++    pub(crate) id: ResourceId,
+     sgl: sgl::Sgl,
+     width: u32,
+     height: u32,
++    size: usize,
++}
++
++impl VirtGpuFramebuffer {
++    pub(crate) fn memory(&self) -> &sgl::Sgl {
++        &self.sgl
++    }
+ }
+ 
+ impl fmt::Debug for VirtGpuFramebuffer {
+@@ -67,7 +74,7 @@
+ 
+ impl DrmBuffer for VirtGpuFramebuffer {
+     fn size(&self) -> usize {
+-        (self.width * self.height * 4) as usize
++        self.size
+     }
+ }
+ 
+@@ -88,10 +95,12 @@
+ pub struct VirtGpuAdapter<'a> {
+     unique: String,
+     pub config: &'a mut GpuConfig,
+-    control_queue: Arc<Queue>,
++    pub(crate) control_queue: Arc<Queue>,
+     cursor_queue: Arc<Queue>,
+     transport: Arc<dyn Transport>,
+     has_edid: bool,
++    has_virgl: bool,
++    pub(crate) virgl: crate::virgl::Virgl,
+     unref_tx: Sender<ResourceId>,
+     unref_rx: Receiver<ResourceId>,
+     displays: Vec<Display>,
+@@ -154,7 +163,23 @@
+         Ok(())
+     }
+ 
+-    async fn send_request<T: Send + 'static>(
++    pub(crate) fn has_virgl(&self) -> bool {
++        self.has_virgl
++    }
++
++    /// The buffer of a picture that the machine outside knows by `id`: the picture goes when the buffer does.
++    pub(crate) fn buffer_of(&self, id: ResourceId, sgl: sgl::Sgl, width: u32, height: u32, size: u32) -> VirtGpuFramebuffer {
++        VirtGpuFramebuffer {
++            unref_tx: self.unref_tx.clone(),
++            id,
++            sgl,
++            width,
++            height,
++            size: size as usize,
++        }
++    }
++
++    pub(crate) async fn send_request<T: Send + 'static>(
+         &self,
+         request: Dma<T>,
+     ) -> Result<Dma<ControlHeader>, Error> {
+@@ -234,7 +259,7 @@
+         Ok(res_id)
+     }
+ 
+-    async fn resource_attach_backing(
++    pub(crate) async fn resource_attach_backing(
+         &mut self,
+         res_id: ResourceId,
+         sgl: &sgl::Sgl,
+@@ -289,6 +314,7 @@
+                 sgl,
+                 width,
+                 height,
++                size: fb_size,
+             },
+             width * 4,
+         ))
+@@ -365,7 +391,25 @@
+     type Framebuffer = ();
+ 
+     fn name(&self) -> &'static [u8] {
+-        b"virtio-gpud"
++        // As Linux's driver is called, by which Mesa knows what to draw with.
++        b"virtio_gpu"
++    }
++
++    fn version(&self) -> (i32, i32, i32) {
++        (0, 0, 0)
++    }
++
++    fn own_ioctl(
++        &mut self,
++        client: &mut driver_graphics::Client<'_, Self::Buffer>,
++        cmd: u64,
++        payload: &mut [u8],
++    ) -> syscall::Result<usize> {
++        futures::executor::block_on(self.virgl_ioctl(client, cmd, payload))
++    }
++
++    fn client_gone(&mut self, client: u32) {
++        futures::executor::block_on(self.forget_client(client));
+     }
+ 
+     fn desc(&self) -> &'static [u8] {
+@@ -375,6 +419,9 @@
+     fn init(&mut self, objects: &mut KmsObjects<Self>) {
+         futures::executor::block_on(async {
+             self.update_displays().await.unwrap();
++            if self.has_virgl {
++                self.look_at_virgl().await.unwrap();
++            }
+         });
+ 
+         for scanout_id in 0..self.config.num_scanouts.get() {
+@@ -587,6 +634,7 @@
+         cursor_queue: Arc<Queue>,
+         transport: Arc<dyn Transport>,
+         has_edid: bool,
++        has_virgl: bool,
+     ) -> Result<GraphicsScheme<VirtGpuAdapter<'a>>, Error> {
+         let (unref_tx, unref_rx) = mpsc::channel();
+         let adapter = VirtGpuAdapter {
+@@ -596,6 +644,8 @@
+             cursor_queue,
+             transport,
+             has_edid,
++            has_virgl,
++            virgl: Default::default(),
+             unref_tx,
+             unref_rx,
+             displays: vec![],
+--- /dev/null
++++ b/drivers/graphics/virtio-gpud/src/virgl.rs
+@@ -0,0 +1,361 @@
++//! Helox: drawing in three dimensions with the graphics card of the machine outside ("virgl"). A program's library
++//! (Mesa) writes the commands of its drawing in a form of its own; they are passed on as they are, and the machine
++//! outside checks and obeys them. What is here is the rest: what the card can do, a context for each program, the
++//! pictures and their memory, and their going to and fro.
++//!
++//! The requests are those of Linux's driver (`virtgpu_drm.h`), as relibc packs them (`redox-ioctl/src/virtgpu.rs`):
++//! the fields of the structure that are not lists, then the lists.
++//!
++//! Every command is waited for, so there is nothing left to wait for when a program asks.
++
++use std::collections::{HashMap, HashSet};
++
++use common::dma::Dma;
++use common::sgl;
++use driver_graphics::{Buffer as _, Client};
++use syscall::{Error as SysError, EINVAL, EIO, ENOMEM};
++use virtio_core::spec::{Buffer, ChainBuilder, DescriptorFlags};
++use virtio_core::transport::Error;
++
++use crate::scheme::{VirtGpuAdapter, VirtGpuFramebuffer};
++use crate::*;
++
++const MAP: u64 = 0x41;
++const EXECBUFFER: u64 = 0x42;
++const GETPARAM: u64 = 0x43;
++const RESOURCE_CREATE: u64 = 0x44;
++const RESOURCE_INFO: u64 = 0x45;
++const TRANSFER_FROM_HOST: u64 = 0x46;
++const TRANSFER_TO_HOST: u64 = 0x47;
++const WAIT: u64 = 0x48;
++const GET_CAPS: u64 = 0x49;
++
++const PARAM_3D_FEATURES: u64 = 1;
++const PARAM_CAPSET_QUERY_FIX: u64 = 2;
++
++/// No picture's memory is larger than this: what one buffer can take of the file programs map from.
++const LARGEST: u32 = 0x0800_0000;
++
++#[repr(C)]
++struct CtxCreate {
++    header: ControlHeader,
++    name_length: u32,
++    context_init: u32,
++    name: [u8; 64],
++}
++
++#[repr(C)]
++struct CtxResource {
++    header: ControlHeader,
++    resource_id: ResourceId,
++    padding: u32,
++}
++
++#[repr(C)]
++struct ResourceCreate3d {
++    header: ControlHeader,
++    resource_id: ResourceId,
++    target: u32,
++    format: u32,
++    bind: u32,
++    width: u32,
++    height: u32,
++    depth: u32,
++    array_size: u32,
++    last_level: u32,
++    nr_samples: u32,
++    flags: u32,
++    padding: u32,
++}
++
++#[repr(C)]
++struct Transfer3d {
++    header: ControlHeader,
++    /// x, y, z, width, height, depth
++    place: [u32; 6],
++    offset: u64,
++    resource_id: ResourceId,
++    level: u32,
++    stride: u32,
++    layer_stride: u32,
++}
++
++#[repr(C)]
++struct Submit3d {
++    header: ControlHeader,
++    size: u32,
++    padding: u32,
++}
++
++#[repr(C)]
++struct GetCapsetInfo {
++    header: ControlHeader,
++    index: u32,
++    padding: u32,
++}
++
++#[repr(C)]
++#[derive(Default)]
++struct CapsetInfo {
++    header: ControlHeader,
++    id: u32,
++    max_version: u32,
++    max_size: u32,
++    padding: u32,
++}
++
++#[repr(C)]
++struct GetCapset {
++    header: ControlHeader,
++    id: u32,
++    version: u32,
++}
++
++/// The kinds of drawing the machine outside offers, and the programs that draw.
++#[derive(Default)]
++pub struct Virgl {
++    /// Of each kind its number, newest version and the length of its description.
++    kinds: Vec<(u32, u32, u32)>,
++    /// The pictures each program's context knows.
++    contexts: HashMap<u32, HashSet<u32>>,
++}
++
++/// The plain fields of a request, all of 32 bits but where said.
++struct Fields<'a>(&'a mut [u8]);
++
++impl Fields<'_> {
++    fn check(&self, length: usize) -> syscall::Result<()> {
++        (self.0.len() >= length).then_some(()).ok_or(SysError::new(EINVAL))
++    }
++    fn get(&self, index: usize) -> u32 {
++        u32::from_ne_bytes(self.0[index * 4..][..4].try_into().unwrap())
++    }
++    fn set(&mut self, index: usize, value: u32) {
++        self.0[index * 4..][..4].copy_from_slice(&value.to_ne_bytes());
++    }
++    fn set_long(&mut self, index: usize, value: u64) {
++        self.0[index * 4..][..8].copy_from_slice(&value.to_ne_bytes());
++    }
++}
++
++fn failed(what: &str, error: impl std::fmt::Debug) -> SysError {
++    log::warn!("virtio-gpud: {what}: {error:?}");
++    SysError::new(EIO)
++}
++
++impl VirtGpuAdapter<'_> {
++    /// Asks what kinds there are, at the start.
++    pub async fn look_at_virgl(&mut self) -> Result<(), Error> {
++        for index in 0..self.config.num_capsets.get() {
++            let request = Dma::new(GetCapsetInfo {
++                header: ControlHeader::with_ty(CommandTy::GetCapsetInfo),
++                index,
++                padding: 0,
++            })?;
++            let command = ChainBuilder::new()
++                .chain(Buffer::new(request))
++                .chain(Buffer::new(Dma::new(CapsetInfo::default())?).flags(DescriptorFlags::WRITE_ONLY))
++                .build();
++            let (_, [_, answer]) = self.control_queue.send(command).await.into_parts();
++            let answer: Dma<CapsetInfo> = answer.into_inner();
++            if answer.header.ty == CommandTy::RespOkCapsetInfo {
++                self.virgl.kinds.push((answer.id, answer.max_version, answer.max_size));
++            }
++        }
++        log::info!("virtio-gpu: draws in 3D, kinds {:?}", self.virgl.kinds);
++        Ok(())
++    }
++
++    async fn obeyed<T: Send + 'static>(&self, what: &str, request: T) -> syscall::Result<()> {
++        let request = Dma::new(request).map_err(|_| SysError::new(ENOMEM))?;
++        let answer = self.send_request(request).await.map_err(|error| failed(what, error))?;
++        if answer.ty != CommandTy::RespOkNodata {
++            return Err(failed(what, answer.ty));
++        }
++        Ok(())
++    }
++
++    /// The context of a program, made when it first draws.
++    async fn context(&mut self, client: u32) -> syscall::Result<ControlHeader> {
++        if !self.virgl.contexts.contains_key(&client) {
++            let mut name = [0; 64];
++            name[..5].copy_from_slice(b"helox");
++            let header = ControlHeader { ctx_id: client, ..ControlHeader::with_ty(CommandTy::CtxCreate) };
++            self.obeyed("a context", CtxCreate { header, name_length: 5, context_init: 0, name }).await?;
++            self.virgl.contexts.insert(client, HashSet::new());
++        }
++        Ok(ControlHeader { ctx_id: client, ..Default::default() })
++    }
++
++    /// A context may only use what was made known to it.
++    async fn known(&mut self, client: u32, id: ResourceId) -> syscall::Result<()> {
++        let header = ControlHeader { ty: CommandTy::CtxAttachResource, ..self.context(client).await? };
++        if !self.virgl.contexts[&client].contains(&id.0) {
++            self.obeyed("a picture for a context", CtxResource { header, resource_id: id, padding: 0 }).await?;
++            self.virgl.contexts.get_mut(&client).unwrap().insert(id.0);
++        }
++        Ok(())
++    }
++
++    pub async fn forget_client(&mut self, client: u32) {
++        if self.virgl.contexts.remove(&client).is_some() {
++            let header = ControlHeader { ctx_id: client, ..ControlHeader::with_ty(CommandTy::CtxDestroy) };
++            let _ = self.obeyed("the end of a context", header).await;
++        }
++    }
++
++    async fn describe(&mut self, id: u32, version: u32, into: &mut [u8]) -> syscall::Result<()> {
++        let kind = self.virgl.kinds.iter().find(|kind| kind.0 == id && kind.1 >= version);
++        let size = kind.ok_or(SysError::new(EINVAL))?.2 as usize;
++        let request = GetCapset { header: ControlHeader::with_ty(CommandTy::GetCapset), id, version };
++        let request = Dma::new(request).map_err(|_| SysError::new(ENOMEM))?;
++        let before = size_of::<ControlHeader>();
++        let answer = Dma::<[u8]>::zeroed_slice(before + size).map_err(|_| SysError::new(ENOMEM))?;
++        let answer = unsafe { answer.assume_init() };
++        let command = ChainBuilder::new()
++            .chain(Buffer::new(request))
++            .chain(Buffer::new(answer).flags(DescriptorFlags::WRITE_ONLY))
++            .build();
++        let (_, [_, answer]) = self.control_queue.send(command).await.into_parts();
++        let answer: Dma<[u8]> = answer.into_inner();
++        if answer[..4] != (CommandTy::RespOkCapset as u32).to_ne_bytes() {
++            return Err(SysError::new(EINVAL));
++        }
++        let given = size.min(into.len());
++        into[..given].copy_from_slice(&answer[before..][..given]);
++        Ok(())
++    }
++
++    async fn draw(&mut self, client: u32, commands: &[u8]) -> syscall::Result<()> {
++        let header = ControlHeader { ty: CommandTy::Submit3d, ..self.context(client).await? };
++        let request = Submit3d { header, size: commands.len() as u32, padding: 0 };
++        let memory = |_| SysError::new(ENOMEM);
++        let request = Dma::new(request).map_err(memory)?;
++        let mut passed = unsafe { Dma::<[u8]>::zeroed_slice(commands.len()).map_err(memory)?.assume_init() };
++        passed.copy_from_slice(commands);
++        let command = ChainBuilder::new()
++            .chain(Buffer::new(request))
++            .chain(Buffer::new(passed))
++            .chain(Buffer::new(Dma::new(ControlHeader::default()).map_err(memory)?).flags(DescriptorFlags::WRITE_ONLY))
++            .build();
++        let (_, [_, _, answer]) = self.control_queue.send(command).await.into_parts();
++        let answer: Dma<ControlHeader> = answer.into_inner();
++        if answer.ty != CommandTy::RespOkNodata {
++            return Err(failed("a drawing", answer.ty));
++        }
++        Ok(())
++    }
++
++    pub async fn virgl_ioctl(
++        &mut self,
++        client: &mut Client<'_, VirtGpuFramebuffer>,
++        cmd: u64,
++        payload: &mut [u8],
++    ) -> syscall::Result<usize> {
++        let mut fields = Fields(payload);
++        match cmd {
++            GETPARAM => {
++                fields.check(16)?;
++                let yes = self.has_virgl() && matches!(fields.get(0) as u64, PARAM_3D_FEATURES | PARAM_CAPSET_QUERY_FIX);
++                fields.set_long(2, yes as u64);
++            }
++            _ if !self.has_virgl() => return Err(SysError::new(EINVAL)),
++            MAP => {
++                fields.check(16)?;
++                let offset = client.map_offset(fields.get(2))?;
++                fields.set_long(0, offset);
++            }
++            // flags, length, number of pictures, fence, ring, ... and then the commands and the pictures they use.
++            EXECBUFFER => {
++                const PLAIN: usize = 48;
++                fields.check(PLAIN)?;
++                let (flags, size, count) = (fields.get(0), fields.get(1) as usize, fields.get(2) as usize);
++                let lists = &fields.0[PLAIN..];
++                if flags != 0 || lists.len() != size + count * 4 || size % 4 != 0 {
++                    return Err(SysError::new(EINVAL));
++                }
++                let (commands, used) = lists.split_at(size);
++                for handle in used.chunks_exact(4) {
++                    let id = client.buffer(u32::from_ne_bytes(handle.try_into().unwrap()))?.id;
++                    self.known(client.id, id).await?;
++                }
++                if size != 0 {
++                    self.draw(client.id, commands).await?;
++                }
++            }
++            // target, format, bind, width, height, depth, array_size, last_level, nr_samples, flags, bo_handle,
++            // res_handle, size, stride
++            RESOURCE_CREATE => {
++                fields.check(56)?;
++                let size = fields.get(12).next_multiple_of(syscall::PAGE_SIZE as u32).max(syscall::PAGE_SIZE as u32);
++                if size > LARGEST {
++                    return Err(SysError::new(EINVAL));
++                }
++                let id = ResourceId::alloc();
++                let header = ControlHeader { ty: CommandTy::ResourceCreate3d, ..self.context(client.id).await? };
++                let request = ResourceCreate3d {
++                    header,
++                    resource_id: id,
++                    target: fields.get(0),
++                    format: fields.get(1),
++                    bind: fields.get(2),
++                    width: fields.get(3),
++                    height: fields.get(4),
++                    depth: fields.get(5),
++                    array_size: fields.get(6),
++                    last_level: fields.get(7),
++                    nr_samples: fields.get(8),
++                    flags: fields.get(9),
++                    padding: 0,
++                };
++                self.obeyed("a picture", request).await?;
++                // From here on the picture goes with its buffer, whatever comes of the rest.
++                let memory = sgl::Sgl::new(size as usize).map_err(|_| SysError::new(ENOMEM))?;
++                let buffer = self.buffer_of(id, memory, fields.get(3), fields.get(4), size);
++                self.resource_attach_backing(id, buffer.memory()).await.map_err(|error| failed("a picture's memory", error))?;
++                self.known(client.id, id).await?;
++                let handle = client.add_buffer(buffer);
++                fields.set(10, handle);
++                fields.set(11, id.0);
++            }
++            RESOURCE_INFO => {
++                fields.check(16)?;
++                let buffer = client.buffer(fields.get(0))?;
++                let (id, size) = (buffer.id.0, buffer.size() as u32);
++                fields.set(1, id);
++                fields.set(2, size);
++                fields.set(3, 0);
++            }
++            // bo_handle, the place (6), level, offset, stride, layer_stride
++            TRANSFER_FROM_HOST | TRANSFER_TO_HOST => {
++                fields.check(44)?;
++                let id = client.buffer(fields.get(0))?.id;
++                self.known(client.id, id).await?;
++                let ty = if cmd == TRANSFER_TO_HOST { CommandTy::TransferToHost3d } else { CommandTy::TransferFromHost3d };
++                let header = ControlHeader { ty, ..self.context(client.id).await? };
++                let request = Transfer3d {
++                    header,
++                    place: std::array::from_fn(|index| fields.get(1 + index)),
++                    offset: fields.get(8) as u64,
++                    resource_id: id,
++                    level: fields.get(7),
++                    stride: fields.get(9),
++                    layer_stride: fields.get(10),
++                };
++                self.obeyed("a picture's going to or fro", request).await?;
++            }
++            WAIT => {
++                fields.check(8)?;
++                client.buffer(fields.get(0))?;
++            }
++            // cap_set_id, cap_set_ver, size, pad, and then room for the description
++            GET_CAPS => {
++                fields.check(16)?;
++                let (id, version) = (fields.get(0), fields.get(1));
++                self.describe(id, version, &mut fields.0[16..]).await?;
++            }
++            _ => return Err(SysError::new(EINVAL)),
++        }
++        Ok(0)
++    }
++}

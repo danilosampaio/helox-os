@@ -1,0 +1,33 @@
+--- a/src/egl/main/egldevice.c
++++ b/src/egl/main/egldevice.c
+@@ -176,7 +176,11 @@
+    drmDevicePtr device;
+ 
+    if (drmGetDevice2(fd, 0, &device) != 0) {
++#ifndef __redox__
+       dev = NULL;
++#endif
++      /* Helox: the card cannot be told from others here (see loader_is_device_render_capable); the first in the
++       * list stands for it. */
+       goto out;
+    }
+ 
+--- a/src/loader/loader.c
++++ b/src/loader/loader.c
+@@ -198,8 +198,15 @@
+    drmDevicePtr dev_ptr;
+    bool ret;
+ 
+-   if (drmGetDevice2(fd, 0, &dev_ptr) != 0)
++   if (drmGetDevice2(fd, 0, &dev_ptr) != 0) {
++#ifdef __redox__
++      /* Helox: nothing tells here where on the machine a card is, nor has it a file of its own to draw with: the
++       * one there is serves both. Whether it draws is what the driver for it finds out. */
++      return true;
++#else
+       return false;
++#endif
++   }
+ 
+    ret = (dev_ptr->available_nodes & (1 << DRM_NODE_RENDER));
+ 

@@ -195,6 +195,10 @@ for folder in changed:
         copy = "".join(copies)
         text, found = re.subn(r'(?m)^(cd "\$\{COOKBOOK_SOURCE\}" && make install-base)', lambda line: copy + line.group(1), text, count=1)
         assert found == 1, "the base recipe's script changed upstream: look at it again"
+    if folder.name == "mesa":
+        # With the part that draws with a virtual machine's graphics card (recipe/base/, virtio-gpud).
+        text, found = re.subn(r"-Dgallium-drivers=swrast\b(?!,virgl)", "-Dgallium-drivers=swrast,virgl", text)
+        assert "-Dgallium-drivers=swrast,virgl" in text, "the mesa recipe changed upstream: look at it again"
     if folder.name.startswith("cosmic-"):
         copies = [f'rm -rf "${{COOKBOOK_SOURCE}}/{name}" && cp -r "${{COOKBOOK_RECIPE}}/{name}" "${{COOKBOOK_SOURCE}}/{name}"\n'
                   for name in ("helox-winit-orbital", "helox-window-clipboard")]

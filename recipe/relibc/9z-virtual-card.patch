@@ -1,0 +1,281 @@
+--- a/redox-ioctl/src/drm.rs
++++ b/redox-ioctl/src/drm.rs
+@@ -58,6 +58,21 @@
+     }
+ }
+ 
++/// Helox: a program lets go of a buffer it was given, of whatever kind.
++pub const GEM_CLOSE: u64 = 0x09;
++#[repr(C)]
++#[allow(non_camel_case_types)]
++pub struct drm_gem_close {
++    pub handle: u32,
++    pub pad: u32,
++}
++define_ioctl_data! {
++    struct drm_gem_close, DrmGemClose {
++        handle: u32,
++        pad: u32,
++    }
++}
++
+ pub const SET_CLIENT_CAP: u64 = 0x0D;
+ pub use drm_sys::DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT;
+ define_ioctl_data! {
+--- a/redox-ioctl/src/lib.rs
++++ b/redox-ioctl/src/lib.rs
+@@ -9,3 +9,4 @@
+ pub use ioctl_data::IoctlData;
+ 
+ pub mod drm;
++pub mod virtgpu;
+--- /dev/null
++++ b/redox-ioctl/src/virtgpu.rs
+@@ -0,0 +1,194 @@
++//! Helox: the requests a program that draws with a virtual graphics card makes of its driver (Linux's
++//! `virtgpu_drm.h`), from which the number of each is `0x40 + n`. What Mesa's driver for it (virgl) uses: no blobs,
++//! no synchronization objects.
++
++use alloc::vec::Vec;
++use core::{cmp, iter, mem, slice};
++
++pub const MAP: u64 = 0x41;
++#[repr(C)]
++#[allow(non_camel_case_types)]
++pub struct drm_virtgpu_map {
++    pub offset: u64,
++    pub handle: u32,
++    pub pad: u32,
++}
++define_ioctl_data! {
++    struct drm_virtgpu_map, DrmVirtgpuMap {
++        offset: u64,
++        handle: u32,
++        pad: u32,
++    }
++}
++
++pub const EXECBUFFER: u64 = 0x42;
++#[repr(C)]
++#[allow(non_camel_case_types)]
++pub struct drm_virtgpu_execbuffer {
++    pub flags: u32,
++    pub size: u32,
++    pub command: u64,
++    pub bo_handles: u64,
++    pub num_bo_handles: u32,
++    pub fence_fd: i32,
++    pub ring_idx: u32,
++    pub syncobj_stride: u32,
++    pub num_in_syncobjs: u32,
++    pub num_out_syncobjs: u32,
++    pub in_syncobjs: u64,
++    pub out_syncobjs: u64,
++}
++define_ioctl_data! {
++    struct drm_virtgpu_execbuffer, DrmVirtgpuExecbuffer {
++        flags: u32,
++        size: u32,
++        command: u64 [array<u8, size>],
++        bo_handles: u64 [array<u32, num_bo_handles>],
++        num_bo_handles: u32,
++        fence_fd: i32,
++        ring_idx: u32,
++        syncobj_stride: u32,
++        num_in_syncobjs: u32,
++        num_out_syncobjs: u32,
++        in_syncobjs: u64,
++        out_syncobjs: u64,
++    }
++}
++
++/// `value` is where the answer goes, an `int`: it is asked for without it and put there by the caller.
++pub const GETPARAM: u64 = 0x43;
++#[repr(C)]
++#[allow(non_camel_case_types)]
++pub struct drm_virtgpu_getparam {
++    pub param: u64,
++    pub value: u64,
++}
++define_ioctl_data! {
++    struct drm_virtgpu_getparam, DrmVirtgpuGetparam {
++        param: u64,
++        value: u64,
++    }
++}
++
++pub const RESOURCE_CREATE: u64 = 0x44;
++#[repr(C)]
++#[allow(non_camel_case_types)]
++pub struct drm_virtgpu_resource_create {
++    pub target: u32,
++    pub format: u32,
++    pub bind: u32,
++    pub width: u32,
++    pub height: u32,
++    pub depth: u32,
++    pub array_size: u32,
++    pub last_level: u32,
++    pub nr_samples: u32,
++    pub flags: u32,
++    pub bo_handle: u32,
++    pub res_handle: u32,
++    pub size: u32,
++    pub stride: u32,
++}
++define_ioctl_data! {
++    struct drm_virtgpu_resource_create, DrmVirtgpuResourceCreate {
++        target: u32,
++        format: u32,
++        bind: u32,
++        width: u32,
++        height: u32,
++        depth: u32,
++        array_size: u32,
++        last_level: u32,
++        nr_samples: u32,
++        flags: u32,
++        bo_handle: u32,
++        res_handle: u32,
++        size: u32,
++        stride: u32,
++    }
++}
++
++pub const RESOURCE_INFO: u64 = 0x45;
++#[repr(C)]
++#[allow(non_camel_case_types)]
++pub struct drm_virtgpu_resource_info {
++    pub bo_handle: u32,
++    pub res_handle: u32,
++    pub size: u32,
++    pub blob_mem: u32,
++}
++define_ioctl_data! {
++    struct drm_virtgpu_resource_info, DrmVirtgpuResourceInfo {
++        bo_handle: u32,
++        res_handle: u32,
++        size: u32,
++        blob_mem: u32,
++    }
++}
++
++pub const TRANSFER_FROM_HOST: u64 = 0x46;
++pub const TRANSFER_TO_HOST: u64 = 0x47;
++#[repr(C)]
++#[allow(non_camel_case_types)]
++pub struct drm_virtgpu_3d_transfer {
++    pub bo_handle: u32,
++    pub x: u32,
++    pub y: u32,
++    pub z: u32,
++    pub w: u32,
++    pub h: u32,
++    pub d: u32,
++    pub level: u32,
++    pub offset: u32,
++    pub stride: u32,
++    pub layer_stride: u32,
++}
++define_ioctl_data! {
++    struct drm_virtgpu_3d_transfer, DrmVirtgpu3dTransfer {
++        bo_handle: u32,
++        x: u32,
++        y: u32,
++        z: u32,
++        w: u32,
++        h: u32,
++        d: u32,
++        level: u32,
++        offset: u32,
++        stride: u32,
++        layer_stride: u32,
++    }
++}
++
++pub const WAIT: u64 = 0x48;
++#[repr(C)]
++#[allow(non_camel_case_types)]
++pub struct drm_virtgpu_3d_wait {
++    pub handle: u32,
++    pub flags: u32,
++}
++define_ioctl_data! {
++    struct drm_virtgpu_3d_wait, DrmVirtgpu3dWait {
++        handle: u32,
++        flags: u32,
++    }
++}
++
++pub const GET_CAPS: u64 = 0x49;
++#[repr(C)]
++#[allow(non_camel_case_types)]
++pub struct drm_virtgpu_get_caps {
++    pub cap_set_id: u32,
++    pub cap_set_ver: u32,
++    pub addr: u64,
++    pub size: u32,
++    pub pad: u32,
++}
++define_ioctl_data! {
++    struct drm_virtgpu_get_caps, DrmVirtgpuGetCaps {
++        cap_set_id: u32,
++        cap_set_ver: u32,
++        addr: u64 [array<u8, size>],
++        size: u32,
++        pad: u32,
++    }
++}
+--- a/src/header/sys_ioctl/redox/drm.rs
++++ b/src/header/sys_ioctl/redox/drm.rs
+@@ -1,6 +1,6 @@
+ use core::slice;
+ 
+-use redox_ioctl::{IoctlData, drm::*};
++use redox_ioctl::{IoctlData, drm::*, virtgpu};
+ use redox_protocols::protocol::F_SETFD;
+ use syscall::flag::O_RDWR;
+ 
+@@ -88,6 +88,20 @@
+         Ok(res as c_int)
+     }
+ 
++    /// The answer goes where the caller's structure points, as an `int`.
++    unsafe fn virtgpu_getparam(&self, buf: IoctlBuffer) -> Result<c_int> {
++        let asked = unsafe { buf.read::<virtgpu::drm_virtgpu_getparam>() }?;
++        let mut data = virtgpu::drm_virtgpu_getparam { param: asked.param, value: 0 };
++        let mut wire = unsafe { data.write() };
++        redox_rt::sys::sys_call_rw(self.fd as usize, &mut wire, syscall::CallFlags::empty(), &[virtgpu::GETPARAM])?;
++        unsafe { data.read_from(&wire) };
++        if asked.value == 0 {
++            return Err(Errno(EINVAL));
++        }
++        unsafe { (asked.value as *mut c_int).write(data.value as c_int) };
++        Ok(0)
++    }
++
+     unsafe fn prime_handle_to_fd(&self, mut buf: IoctlBuffer) -> Result<c_int> {
+         let mut data = unsafe { buf.read::<drm_prime_handle>() }?;
+         let writable = (data.flags & O_RDWR as u32) != 0;
+@@ -125,10 +139,21 @@
+         0x00 => unsafe { dev.read_write_ioctl::<drm_version>(buf, VERSION) },
+         0x01 => unsafe { dev.read_write_ioctl::<drm_unique>(buf, GET_UNIQUE) },
+         0x07 => unsafe { dev.read_write_ioctl::<drm_set_version>(buf, SET_VERSION) },
++        0x09 => unsafe { dev.write_ioctl::<drm_gem_close>(buf, GEM_CLOSE) },
+         0x0C => unsafe { dev.read_write_ioctl::<drm_get_cap>(buf, GET_CAP) },
+         0x0D => unsafe { dev.write_ioctl::<drm_set_client_cap>(buf, SET_CLIENT_CAP) },
+         0x2D => unsafe { dev.prime_handle_to_fd(buf) },
+         0x2E => unsafe { dev.prime_fd_to_handle(buf) },
++        // From 0x40 to 0x9F they are the card's own. The one card here with any is the virtual one.
++        0x41 => unsafe { dev.read_write_ioctl::<virtgpu::drm_virtgpu_map>(buf, virtgpu::MAP) },
++        0x42 => unsafe { dev.write_ioctl::<virtgpu::drm_virtgpu_execbuffer>(buf, virtgpu::EXECBUFFER) },
++        0x43 => unsafe { dev.virtgpu_getparam(buf) },
++        0x44 => unsafe { dev.read_write_ioctl::<virtgpu::drm_virtgpu_resource_create>(buf, virtgpu::RESOURCE_CREATE) },
++        0x45 => unsafe { dev.read_write_ioctl::<virtgpu::drm_virtgpu_resource_info>(buf, virtgpu::RESOURCE_INFO) },
++        0x46 => unsafe { dev.write_ioctl::<virtgpu::drm_virtgpu_3d_transfer>(buf, virtgpu::TRANSFER_FROM_HOST) },
++        0x47 => unsafe { dev.write_ioctl::<virtgpu::drm_virtgpu_3d_transfer>(buf, virtgpu::TRANSFER_TO_HOST) },
++        0x48 => unsafe { dev.write_ioctl::<virtgpu::drm_virtgpu_3d_wait>(buf, virtgpu::WAIT) },
++        0x49 => unsafe { dev.read_write_ioctl::<virtgpu::drm_virtgpu_get_caps>(buf, virtgpu::GET_CAPS) },
+         0xA0 => unsafe { dev.read_write_ioctl::<drm_mode_card_res>(buf, MODE_CARD_RES) },
+         0xA1 => unsafe { dev.read_write_ioctl::<drm_mode_crtc>(buf, MODE_GET_CRTC) },
+         0xA2 => unsafe { dev.read_write_ioctl::<drm_mode_crtc>(buf, MODE_SET_CRTC) },

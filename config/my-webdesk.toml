@@ -18,7 +18,7 @@ helox-e2fsprogs = "source"
 # The web browser: Redox's port of Firefox, built here so that it has sound (recipe/firefox-helox).
 firefox-helox = "source"
 # Redox's own, built here to carry our changes to them (the patches in recipe/base/, bootloader/, cosmic-edit/,
-# cosmic-files/, cosmic-term/, gtk3/, kernel/, orbital/, pkgutils/, redoxfs/ and relibc/).
+# cosmic-files/, cosmic-term/, gtk3/, kernel/, mesa/, orbital/, pkgutils/, redoxfs/ and relibc/).
 base = "source"
 bootloader = "source"
 cosmic-edit = "source"
@@ -26,6 +26,7 @@ cosmic-files = "source"
 cosmic-term = "source"
 gtk3 = "source"
 kernel = "source"
+mesa = "source"
 orbital = "source"
 pkgutils = "source"
 redoxfs = "source"
@@ -92,7 +93,7 @@ pkey = "08d24557355a37cf6bb6ac0d90d87cd033da7a55142fcd570b32b56753cfd483"
 path = "/etc/pkg/hold"
 data = """
 # Packages that pkg neither updates nor installs over, one name to a line.
-# Helox changes the first eleven; the server's packages of the same names would undo that.
+# Helox changes the first twelve; the server's packages of the same names would undo that.
 base
 bootloader
 cosmic-edit
@@ -100,6 +101,7 @@ cosmic-files
 cosmic-term
 gtk3
 kernel
+mesa
 orbital
 pkgutils
 redoxfs

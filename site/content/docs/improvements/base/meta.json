@@ -7,6 +7,7 @@
     "rtl8125",
     "wifi-crates",
     "fbbootlogd-splash",
-    "pcid-spawner-says-what-has-no-driver"
+    "pcid-spawner-says-what-has-no-driver",
+    "virtual-card-3d"
   ]
 }
