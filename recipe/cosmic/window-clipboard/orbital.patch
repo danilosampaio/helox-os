@@ -25,13 +25,13 @@ index 54d330f..c4fd3f1 100644
  mod platform;
 diff --git a/src/platform/redox.rs b/src/platform/redox.rs
 new file mode 100644
-index 0000000..ea5cda8
+index 0000000..8e3eebe
 --- /dev/null
 +++ b/src/platform/redox.rs
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,186 @@
 +//! Helox: the clipboard that Orbital keeps for every program, in the form Redox's own window library (orbclient)
-+//! gives it: a letter for what it is, then the text. `t` is text; `d` is a data URI, here the list of files a file
-+//! manager copied or cut, which is the one thing besides text the COSMIC apps hand to one another.
++//! gives it: a letter for what it is, then the text. `t` is text; `d` is a data URI: the list of files a file
++//! manager copied or cut, or a picture copied in the browser (wayland/ writes it), which the file manager can paste.
 +
 +use crate::{dnd::DndProvider, ClipboardProvider};
 +
@@ -45,6 +45,8 @@ index 0000000..ea5cda8
 +const PATH: &str = "/scheme/orbital/clipboard";
 +const FILES: &str = "x-special/gnome-copied-files";
 +const FILES_PREFIX: &str = "data:x-special/gnome-copied-files,";
++const PICTURE: &str = "image/png";
++const PICTURE_PREFIX: &str = "data:image/png;base64,";
 +const TEXT: [&str; 5] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"];
 +
 +pub struct Clipboard;
@@ -57,6 +59,7 @@ index 0000000..ea5cda8
 +    Text(String),
 +    /// "copy" or "cut", then the address of a file on each line.
 +    Files(String),
++    Picture(Vec<u8>),
 +}
 +
 +impl Contents {
@@ -65,6 +68,9 @@ index 0000000..ea5cda8
 +        let mut letters = all.chars();
 +        let kind = letters.next();
 +        let said = letters.as_str();
++        if let (Some('d'), Some(picture)) = (kind, said.strip_prefix(PICTURE_PREFIX).and_then(from_base64)) {
++            return Ok(Contents::Picture(picture));
++        }
 +        match (kind, said.strip_prefix(FILES_PREFIX)) {
 +            (Some('d'), Some(files)) => Ok(Contents::Files(files.to_string())),
 +            (Some('t' | 'f' | 'u'), _) if !said.is_empty() => Ok(Contents::Text(said.to_string())),
@@ -76,18 +82,20 @@ index 0000000..ea5cda8
 +        let all = match self {
 +            Contents::Text(text) => format!("t{text}"),
 +            Contents::Files(files) => format!("d{FILES_PREFIX}{files}"),
++            Contents::Picture(_) => return Err(io::Error::other("the COSMIC apps copy no pictures")),
 +        };
 +        std::fs::OpenOptions::new().write(true).open(PATH)?.write_all(all.as_bytes())
 +    }
 +
-+    fn as_type(&self, wanted: &str) -> Option<String> {
++    fn as_type(&self, wanted: &str) -> Option<Vec<u8>> {
 +        let addresses = |files: &str| files.lines().skip(1).map(str::to_string).collect::<Vec<_>>();
 +        match self {
-+            Contents::Text(text) if TEXT.contains(&wanted) => Some(text.clone()),
-+            Contents::Files(files) if wanted == FILES => Some(files.clone()),
-+            Contents::Files(files) if wanted == "text/uri-list" => Some(addresses(files).join("\r\n")),
++            Contents::Text(text) if TEXT.contains(&wanted) => Some(text.clone().into_bytes()),
++            Contents::Picture(picture) if wanted == PICTURE => Some(picture.clone()),
++            Contents::Files(files) if wanted == FILES => Some(files.clone().into_bytes()),
++            Contents::Files(files) if wanted == "text/uri-list" => Some(addresses(files).join("\r\n").into_bytes()),
 +            Contents::Files(files) if TEXT.contains(&wanted) => {
-+                Some(addresses(files).iter().map(|address| path_of(address)).collect::<Vec<_>>().join("\n"))
++                Some(addresses(files).iter().map(|address| path_of(address)).collect::<Vec<_>>().join("\n").into_bytes())
 +            }
 +            _ => None,
 +        }
@@ -115,9 +123,27 @@ index 0000000..ea5cda8
 +    String::from_utf8_lossy(&path).into_owned()
 +}
 +
++fn from_base64(text: &str) -> Option<Vec<u8>> {
++    let value = |digit: u8| match digit {
++        b'A'..=b'Z' => Some(digit - b'A'),
++        b'a'..=b'z' => Some(digit - b'a' + 26),
++        b'0'..=b'9' => Some(digit - b'0' + 52),
++        b'+' => Some(62),
++        b'/' => Some(63),
++        _ => None,
++    };
++    let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
++    for four in text.trim_end_matches('=').as_bytes().chunks(4) {
++        let number = four.iter().try_fold(0u32, |number, digit| Some(number << 6 | value(*digit)? as u32))?;
++        bytes.extend_from_slice(&(number << (6 * (4 - four.len()))).to_be_bytes()[1..four.len()]);
++    }
++    Some(bytes)
++}
++
 +impl ClipboardProvider for Clipboard {
 +    fn read(&self) -> Result<String, Box<dyn Error>> {
-+        Ok(Contents::get()?.as_type(TEXT[0]).unwrap_or_default())
++        let text = Contents::get()?.as_type(TEXT[0]).unwrap_or_default();
++        Ok(String::from_utf8_lossy(&text).into_owned())
 +    }
 +
 +    fn write(&mut self, contents: String) -> Result<(), Box<dyn Error>> {
@@ -131,7 +157,7 @@ index 0000000..ea5cda8
 +        };
 +        allowed
 +            .into_iter()
-+            .find_map(|wanted| contents.as_type(&wanted).map(|said| Ok((said.into_bytes(), wanted))))
++            .find_map(|wanted| contents.as_type(&wanted).map(|said| Ok((said, wanted))))
 +    }
 +
 +    fn read_data<T: 'static>(&self) -> Option<Result<T, Box<dyn Error>>>

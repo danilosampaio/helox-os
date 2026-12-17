@@ -25,8 +25,9 @@ Part of the documentation of [Helox OS](../../README.md); the other pages are li
 
 Text copied in one program can be pasted in any other: the desktop's pages, the COSMIC apps and Firefox all use
 Orbital's clipboard (`/scheme/orbital/clipboard`: a letter for the kind, `t` for text, and then the text). Files
-copied or cut in the file manager can be pasted in another of its windows. Pictures and formatted text stay inside
-the program they were copied in. What was copied is wiped when the session ends (`websession`).
+copied or cut in the file manager can be pasted in another of its windows. A picture copied in Firefox can be pasted
+in the file manager, where it becomes a file, and one is kept as a data URI (`d`, a PNG in base64). Formatted text
+stays inside the program it was copied in. What was copied is wiped when the session ends (`websession`).
 
 ## Apps that are programs of their own
 

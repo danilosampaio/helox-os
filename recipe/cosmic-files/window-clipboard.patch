@@ -28,6 +28,43 @@
                          ClipboardCache::Files(contents) => {
                              if contents.paths.is_empty() {
                                  return iced::Task::future(tokio::time::sleep(
+@@ -3966,6 +3973,12 @@
+                 match fs::write(&final_path, &contents.data) {
+                     Ok(_) => {
+                         log::info!("Pasted image saved to {:?}", final_path);
++                        // Helox: nothing tells of a change in a folder on Redox, and the new file was not to be seen.
++                        let before = self.selected_paths(None).map(|p| p.to_path_buf()).collect();
++                        return self.rescan_operation_selection(OperationSelection {
++                            ignored: before,
++                            selected: vec![final_path],
++                        });
+                     }
+                     Err(err) => {
+                         log::error!("Failed to save pasted image: {}", err);
+@@ -4001,6 +4014,11 @@
+                 match fs::write(&final_path, &contents.data) {
+                     Ok(_) => {
+                         log::info!("Pasted video saved to {:?}", final_path);
++                        let before = self.selected_paths(None).map(|p| p.to_path_buf()).collect();
++                        return self.rescan_operation_selection(OperationSelection {
++                            ignored: before,
++                            selected: vec![final_path],
++                        });
+                     }
+                     Err(err) => {
+                         log::error!("Failed to save pasted video: {}", err);
+@@ -4027,6 +4045,11 @@
+                 match fs::write(&final_path, &contents.data) {
+                     Ok(_) => {
+                         log::info!("Pasted text saved to {:?}", final_path);
++                        let before = self.selected_paths(None).map(|p| p.to_path_buf()).collect();
++                        return self.rescan_operation_selection(OperationSelection {
++                            ignored: before,
++                            selected: vec![final_path],
++                        });
+                     }
+                     Err(err) => {
+                         log::error!("Failed to save pasted text: {}", err);
 --- a/src/clipboard.rs
 +++ b/src/clipboard.rs
 @@ -8,6 +8,16 @@

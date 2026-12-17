@@ -71,7 +71,7 @@ window library gives it: a letter for the kind, then the text.
 | Firefox | [`wayland/src/clipboard.rs`](https://github.com/danilosampaio/helox-os/blob/main/wayland/src/clipboard.rs) |
 
 Files copied or cut in the file manager can be pasted in another of its windows; pasted in a text, they are their
-paths.
+paths. A picture copied in Firefox ("Copy Image") and pasted in the file manager becomes a file there.
 
 <Sequence
   title="After the change"
@@ -85,8 +85,8 @@ paths.
   ]}
 />
 
-What the last person copied is wiped when the session ends. Pictures, and the formatting of a text, still stay
-inside the program they were copied in.
+What the last person copied is wiped when the session ends. The formatting of a text still stays inside the program
+it was copied in.
 
 ## The test that stands guard
 

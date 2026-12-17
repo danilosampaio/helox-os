@@ -56,15 +56,76 @@ pub fn blend(over: u32, under: u32, alpha: u32) -> u32 {
 /// The names text goes by among the programs of Wayland, the one to ask for first.
 pub const TEXT_TYPES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
 
-/// The type to ask for the text of what was copied in, from those it comes in. None: it has no text.
-pub fn text_type(offered: &[String]) -> Option<String> {
-    TEXT_TYPES.iter().find(|name| offered.iter().any(|one| one == *name)).map(|name| name.to_string())
+/// What was copied, as programs hand it to one another.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Copied {
+    Text(String),
+    /// A picture, as a PNG file.
+    Picture(Vec<u8>),
+    /// Something else, which stays inside the program.
+    Nothing,
 }
 
-/// The text in what Orbital's clipboard holds, if it holds text.
-pub fn copied_text(held: &[u8]) -> Option<String> {
-    let text = held.strip_prefix(b"t")?;
-    (!text.is_empty()).then(|| String::from_utf8_lossy(text).into_owned())
+pub const PICTURE_TYPE: &str = "image/png";
+/// How a picture is kept on Orbital's clipboard, which is for text: as a data URI.
+const PICTURE: &str = "ddata:image/png;base64,";
+
+/// The type to ask for what was copied in, from those it comes in. None: there is nothing in it for others. A
+/// picture copied in a browser comes with its address as text too: the picture is what was meant.
+pub fn wanted_type(offered: &[String]) -> Option<String> {
+    [PICTURE_TYPE].iter().chain(&TEXT_TYPES).find(|name| offered.iter().any(|one| one == *name)).map(|name| name.to_string())
+}
+
+impl Copied {
+    /// From what Orbital's clipboard holds.
+    pub fn read(held: &[u8]) -> Copied {
+        if let Some(picture) = held.strip_prefix(PICTURE.as_bytes()).and_then(from_base64) {
+            return Copied::Picture(picture);
+        }
+        match held.strip_prefix(b"t") {
+            Some(text) if !text.is_empty() => Copied::Text(String::from_utf8_lossy(text).into_owned()),
+            _ => Copied::Nothing,
+        }
+    }
+
+    /// As Orbital's clipboard holds it.
+    pub fn held(&self) -> Vec<u8> {
+        match self {
+            Copied::Text(text) => format!("t{text}").into_bytes(),
+            Copied::Picture(picture) => format!("{PICTURE}{}", to_base64(picture)).into_bytes(),
+            Copied::Nothing => b"t".to_vec(),
+        }
+    }
+}
+
+const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn to_base64(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let number = three.iter().fold(0u32, |number, byte| number << 8 | *byte as u32) << (8 * (3 - three.len()));
+        for digit in 0..4 {
+            text.push(if digit <= three.len() { DIGITS[(number >> (18 - 6 * digit)) as usize & 63] as char } else { '=' });
+        }
+    }
+    text
+}
+
+pub fn from_base64(text: &[u8]) -> Option<Vec<u8>> {
+    let value = |digit: u8| match digit {
+        b'A'..=b'Z' => Some(digit - b'A'),
+        b'a'..=b'z' => Some(digit - b'a' + 26),
+        b'0'..=b'9' => Some(digit - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
+    for four in text.split(|byte| *byte == b'=').next()?.chunks(4) {
+        let number = four.iter().try_fold(0u32, |number, digit| Some(number << 6 | value(*digit)? as u32))? << (6 * (4 - four.len()));
+        bytes.extend_from_slice(&number.to_be_bytes()[1..four.len()]);
+    }
+    Some(bytes)
 }
 
 /// A site installed as an app in Firefox.
@@ -118,7 +179,7 @@ pub fn desktop_entry(id: &str, entry: &str) -> Option<WebApp> {
 
 #[cfg(test)]
 mod tests {
-    use super::{blend, copied_text, desktop_entry, is_web_app, key_number, text_type, WebApp};
+    use super::{blend, desktop_entry, from_base64, is_web_app, key_number, to_base64, wanted_type, Copied, WebApp};
 
     #[test]
     fn a_web_app_is_read_from_firefoxs_entry() {
@@ -134,18 +195,22 @@ mod tests {
     }
 
     #[test]
-    fn the_text_is_asked_for_in_the_best_type() {
-        let offered = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
-        assert_eq!(text_type(&offered(&["text/html", "text/plain", "UTF8_STRING"])).as_deref(), Some("UTF8_STRING"));
-        assert_eq!(text_type(&offered(&["image/png"])), None);
+    fn what_was_copied_is_asked_for_in_the_best_type() {
+        let wanted = |names: &[&str]| wanted_type(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+        assert_eq!(wanted(&["text/html", "text/plain", "UTF8_STRING"]).as_deref(), Some("UTF8_STRING"));
+        assert_eq!(wanted(&["text/html", "text/plain", "image/png", "image/bmp"]).as_deref(), Some("image/png"));
+        assert_eq!(wanted(&["text/html"]), None);
     }
 
     #[test]
-    fn only_text_is_taken_from_the_clipboard() {
-        assert_eq!(copied_text("tação".as_bytes()).as_deref(), Some("ação"));
-        assert_eq!(copied_text(b"t"), None);
-        assert_eq!(copied_text(b""), None);
-        assert_eq!(copied_text(b"ddata:x-special/gnome-copied-files,copy"), None);
+    fn what_is_copied_comes_back_from_the_clipboard() {
+        for copied in [Copied::Text("ação".into()), Copied::Picture((0..=255).collect()), Copied::Picture(vec![0, 1]), Copied::Picture(vec![9]), Copied::Nothing] {
+            assert_eq!(Copied::read(&copied.held()), copied);
+        }
+        assert_eq!(Copied::read(b""), Copied::Nothing);
+        assert_eq!(Copied::read(b"ddata:x-special/gnome-copied-files,copy"), Copied::Nothing);
+        assert_eq!((to_base64(b"Helox!!").as_str(), from_base64(b"SGVsb3ghIQ==").as_deref()), ("SGVsb3ghIQ==", Some(&b"Helox!!"[..])));
+        assert_eq!(from_base64(b"a?b="), None);
     }
 
     #[test]
