@@ -98,10 +98,15 @@ jobs:
           HELOX_PKG_KEY: ${{ secrets.HELOX_PKG_KEY }}
         run: |
           test -n "$HELOX_PKG_KEY" || { echo "the secret HELOX_PKG_KEY is missing: releases must be signed with Helox's key"; exit 1; }
-          if ! PINNED=1 FIREFOX_STAGE="$(ls "$RUNNER_TEMP"/inputs/firefox-helox-*.tar.zst)" ./build-image.sh live > build.log 2>&1; then
+          # Sources come from several servers, and now and then one is out of reach for a moment. The build goes on
+          # from where it was, so for that, and only that, it is tried again.
+          for try in 1 2 3 4; do
+            if PINNED=1 FIREFOX_STAGE="$(ls "$RUNNER_TEMP"/inputs/firefox-helox-*.tar.zst)" ./build-image.sh live > build.log 2>&1; then break; fi
             tail -n 200 build.log
-            exit 1
-          fi
+            [ "$try" != 4 ] && tail -n 400 build.log | grep -qiE 'network failure|SSL error|unreachable|could not resolve|timed out|connection (reset|refused)|URLError|RPC failed|early EOF' || exit 1
+            echo "::warning::a server was out of reach; the build goes on (try $((try + 1)))"
+            sleep $((try * 60))
+          done
           tail -n 20 build.log
           df -h /
           # Built from the pinned packages and nothing newer: the list it writes is the one committed.
