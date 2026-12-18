@@ -1,0 +1,105 @@
+--- a/src/egl/drivers/dri2/platform_wayland.c
++++ b/src/egl/drivers/dri2/platform_wayland.c
+@@ -2134,6 +2134,17 @@
+       dmabuf_feedback_format_table_fini(&dri2_dpy->format_table);
+    }
+ 
++#ifdef __redox__
++   /* Helox: Redox has no wl_drm to say where the card is, nor device numbers by which the dma-buf feedback
++    * could name it. The Wayland server says it in the environment instead (webdesk-wayland), when it has a
++    * card that draws and takes the pictures as dma-bufs. */
++   if (dri2_dpy->fd_render_gpu == -1 && dri2_dpy->wl_dmabuf && getenv("HELOX_RENDER_CARD")) {
++      dri2_dpy->device_name = strdup(getenv("HELOX_RENDER_CARD"));
++      dri2_dpy->fd_render_gpu = loader_open_device(dri2_dpy->device_name);
++      dri2_dpy->authenticated = true;
++   }
++#endif
++
+    /* We couldn't retrieve a render node from the dma-buf feedback (or the
+     * feedback was not advertised at all), so we must fallback to wl_drm. */
+    if (dri2_dpy->fd_render_gpu == -1) {
+--- a/src/egl/main/egldevice.c
++++ b/src/egl/main/egldevice.c
+@@ -27,6 +27,8 @@
+ 
+ #ifdef HAVE_LIBDRM
+ #include <xf86drm.h>
++#include <stdlib.h>
++#include <string.h>
+ #endif
+ #include "util/compiler.h"
+ #include "util/macros.h"
+@@ -178,9 +180,41 @@
+    if (drmGetDevice2(fd, 0, &device) != 0) {
+ #ifndef __redox__
+       dev = NULL;
++#else
++      /* Helox: the card cannot be told from others here (see loader_is_device_render_capable). When the
++       * Wayland server named it (see platform_wayland.c), it gets a device of its own by that name, so that
++       * a program sees a card and not software (Firefox draws with the processor otherwise); else the first
++       * in the list stands for it. */
++      const char *path = getenv("HELOX_RENDER_CARD");
++      if (path) {
++         while (dev->Next && strcmp(dev->Next->device->nodes[DRM_NODE_RENDER], path) != 0)
++            dev = dev->Next;
++         if (!dev->Next) {
++            size_t size = sizeof(drmDevice) + DRM_NODE_MAX * sizeof(char *) + strlen(path) + 1;
++            drmDevicePtr card = calloc(1, size);
++            _EGLDevice *added = calloc(1, sizeof(_EGLDevice));
++            if (card && added) {
++               card->nodes = (char **)(card + 1);
++               char *name = (char *)(card->nodes + DRM_NODE_MAX);
++               strcpy(name, path);
++               card->nodes[DRM_NODE_PRIMARY] = card->nodes[DRM_NODE_RENDER] = name;
++               card->available_nodes = (1 << DRM_NODE_PRIMARY) | (1 << DRM_NODE_RENDER);
++               card->bustype = -1;
++               added->extensions = "EGL_EXT_device_drm EGL_EXT_device_drm_render_node";
++               added->EXT_device_drm = EGL_TRUE;
++               added->EXT_device_drm_render_node = EGL_TRUE;
++               added->device = card;
++               dev->Next = added;
++            } else {
++               free(card);
++               free(added);
++               dev = _eglGlobal.DeviceList;
++               goto out;
++            }
++         }
++         dev = dev->Next;
++      }
+ #endif
+-      /* Helox: the card cannot be told from others here (see loader_is_device_render_capable); the first in the
+-       * list stands for it. */
+       goto out;
+    }
+ 
+--- a/src/egl/main/egldisplay.c
++++ b/src/egl/main/egldisplay.c
+@@ -128,12 +128,6 @@
+    if (nativeDisplay == EGL_DEFAULT_DISPLAY)
+       return _EGL_INVALID_PLATFORM;
+ 
+-#ifdef HAVE_REDOX_PLATFORM
+-   const char *orbital_env = getenv("ORBITAL_DISPLAY");
+-   if (orbital_env && orbital_env[0] != '\0')
+-      return _EGL_PLATFORM_REDOX;
+-#endif
+-
+ #ifdef HAVE_WINDOWS_PLATFORM
+    if (GetObjectType(nativeDisplay) == OBJ_DC)
+       return _EGL_PLATFORM_WINDOWS;
+@@ -158,6 +152,14 @@
+    }
+ #endif
+ 
++#ifdef HAVE_REDOX_PLATFORM
++   /* Helox: after the checks above, which know a display by what it is. A Wayland program started from
++    * Orbital's session has ORBITAL_DISPLAY too, and its wl_display was taken for Orbital's. */
++   const char *orbital_env = getenv("ORBITAL_DISPLAY");
++   if (orbital_env && orbital_env[0] != '\0')
++      return _EGL_PLATFORM_REDOX;
++#endif
++
+    return _EGL_INVALID_PLATFORM;
+ }
+ 

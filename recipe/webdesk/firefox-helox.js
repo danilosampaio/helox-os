@@ -28,8 +28,9 @@ pref("media.allow-audio-non-utility", true);
 // (libpulse-helox.c): Firefox would otherwise hand it to its main process through a service of its own.
 pref("media.cubeb.sandbox", false);
 
-// Pages are drawn by the processor: there is no driver for a graphics card to hand the work to.
-pref("gfx.webrender.software", true);
+// No gfx.webrender.software: Firefox draws pages with the graphics card when Mesa gives it one that draws
+// (in a VM with virtio-gpu, through webdesk-wayland, see docs/firefox), and with the processor otherwise,
+// which on a PC is always so far: Helox has no driver for its card yet.
 
 // The JavaScript of a page may go 768 KB deep. Firefox takes 1 MB where it does not know the system, and that is
 // all the stack Redox gives a program: a function calling itself for ever ended the page's process, where it

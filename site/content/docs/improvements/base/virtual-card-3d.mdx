@@ -1,6 +1,6 @@
 ---
 title: Drawing with the graphics card, in a virtual machine
-description: An OpenGL program in a virtual machine can draw with the graphics card of the machine outside. The driver of QEMU's card, the C library and Mesa each lacked a part of it. Nothing of the desktop uses it yet.
+description: An OpenGL program in a virtual machine can draw with the graphics card of the machine outside. The driver of QEMU's card, the C library and Mesa each lacked a part of it. Firefox uses it too.
 ---
 
 <Facts
@@ -47,7 +47,6 @@ sixty ran one after the other.
 
 ## What it does not do
 
-- Nothing of the desktop draws this way yet: Orbital, GTK's windows and Firefox still use the processor.
-- It was tried as root only.
+- Of the desktop only Firefox draws this way ([Firefox drawing with the graphics card](/docs/improvements/mesa/wayland-card)), and [the card puts its pictures on the screen](/docs/improvements/orbital/card-pictures): Orbital's own drawing and GTK's windows still use the processor.
 - The driver waits for each command to be done before it takes the next.
 - A real card needs a driver of its own. This one is for virtual machines.

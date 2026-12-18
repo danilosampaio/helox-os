@@ -3,7 +3,7 @@ title: Improvements to Redox
 description: What Helox adds to Redox's own code, for its desktop and for real hardware, with how Redox did it before and how it was checked.
 ---
 
-These 32 pages are the changes to Redox's own code that add something Redox did not have, for Helox's
+These 34 pages are the changes to Redox's own code that add something Redox did not have, for Helox's
 desktop and for running on a real PC: drivers, the boot picture, what the desktop asks of Orbital, and
 what the file system does to be fast. The defects Helox mends are under [Fixes to Redox](/docs/fixes).
 
@@ -22,7 +22,7 @@ what the file system does to be fast. The defects Helox mends are under [Fixes t
 | Drivers and daemons (base) | [Wireless networking on the Intel AX200](/docs/improvements/base/wifi-crates) | Wi-Fi for an OS that had none: a driver after OpenBSD's iwx(4), WPA2, 802.11 frames |
 | Drivers and daemons (base) | [A boot picture in place of the boot log](/docs/improvements/base/fbbootlogd-splash) | The dark ground, the dock's mesh and the moon coming out of an eclipse instead of log text |
 | Drivers and daemons (base) | [The log names every card and its driver](/docs/improvements/base/pcid-spawner-says-what-has-no-driver) | The log names the card each driver was started for, and every card nothing drives |
-| Drivers and daemons (base) | [Drawing with the graphics card, in a virtual machine](/docs/improvements/base/virtual-card-3d) | An OpenGL program in a VM draws with the card outside: 121.6 pictures a second where the processor made 3.8. Nothing of the desktop uses it yet |
+| Drivers and daemons (base) | [Drawing with the graphics card, in a virtual machine](/docs/improvements/base/virtual-card-3d) | An OpenGL program in a VM draws with the card outside: 121.6 pictures a second where the processor made 3.8. Firefox uses it too |
 | Orbital | [A desktop at the back that takes the keyboard](/docs/improvements/orbital/back-window-keyboard) | The desktop window, kept behind the others, gets the keyboard when it opens and when clicked |
 | Orbital | [Rows kept for the strip and the dock](/docs/improvements/orbital/work-area) | `work_area_top` and `work_area_bottom` replace Orbital's guessed launcher bar height |
 | Orbital | [A list of the windows that takes orders](/docs/improvements/orbital/window-list) | `/scheme/orbital/windows` lists the windows and takes focus, hide and close |
@@ -34,7 +34,9 @@ what the file system does to be fast. The defects Helox mends are under [Fixes t
 | Orbital | [See-through windows in the list](/docs/improvements/orbital/see-through-in-window-list) | The desktop stops drawing under an opaque maximized window (133% to 23% of a processor in the VM) |
 | Orbital | [A small picture of each window](/docs/improvements/orbital/window-pictures) | The window pictures that Alt+Tab shows |
 | Orbital | [Screenshots and screen recordings](/docs/improvements/orbital/screen-capture) | Screenshots and recordings for the record a session keeps on the stick |
+| Orbital | [The card puts Firefox's pictures on the screen](/docs/improvements/orbital/card-pictures) | In a VM whose card draws, Firefox's frames no longer come back into memory: ordinary pages faster, WebGL as before |
 | GTK | [A desktop window, and a window kept in front](/docs/improvements/gtk3/desktop-window) | GTK's desktop window type and keep-above now do something on Orbital |
+| Mesa | [Firefox drawing with the graphics card, in a virtual machine](/docs/improvements/mesa/wayland-card) | In a VM whose card draws, Firefox draws with it: WebGL five times as fast |
 | Boot loader | [The boot picture](/docs/improvements/bootloader/quiet-boot) | The screen's own resolution, and a boot picture while the live image is copied |
 | Boot loader | [Copy only the blocks in use](/docs/improvements/bootloader/used-blocks-only) | The live copy skips free room: 67 s instead of 146 s on the real PC |
 | Boot loader | [Helox in the boot list](/docs/improvements/bootloader/boot-entry) | At each start the boot loader adds a "Helox" boot entry for an installed Helox that has none |

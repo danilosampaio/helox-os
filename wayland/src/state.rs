@@ -9,9 +9,10 @@ use std::{
 
 use orbclient::Renderer;
 use smithay::{
-    backend::renderer::utils::on_commit_buffer_handler,
-    delegate_compositor, delegate_data_device, delegate_kde_decoration, delegate_output, delegate_seat,
-    delegate_shm,
+    backend::renderer::utils::{on_commit_buffer_handler, CommitCounter},
+    backend::allocator::dmabuf::Dmabuf,
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_kde_decoration, delegate_output,
+    delegate_seat, delegate_shm,
     desktop::{find_popup_root_surface, PopupManager, Window},
     input::{
         dnd::{DnDGrab, DndGrabHandler, GrabType, Source},
@@ -26,7 +27,7 @@ use smithay::{
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
-            Client, Display, DisplayHandle, Resource,
+            backend::ObjectId, Client, Display, DisplayHandle, Resource,
         },
     },
     utils::{Logical, Point, Serial, Size, Transform},
@@ -35,6 +36,7 @@ use smithay::{
         compositor::{
             get_parent, is_sync_subsurface, CompositorClientState, CompositorHandler, CompositorState,
         },
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         output::{OutputHandler, OutputManagerState},
         selection::data_device::{
             set_data_device_focus, DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler,
@@ -47,7 +49,7 @@ use smithay::{
     },
 };
 
-use crate::{asks::Asks, clipboard::Clipboard};
+use crate::{asks::Asks, card::Card, clipboard::Clipboard};
 
 /// An Orbital window's file, for the event loop to wait on. The window itself stays with its `Pane`.
 struct WindowFile(RawFd);
@@ -76,6 +78,11 @@ pub struct Pane {
     pub windows: Vec<Mapped>,
     /// Something was drawn since the last frame.
     pub dirty: bool,
+    /// What Orbital was last given to show (see draw.rs): the card's picture by its number, where in it the
+    /// window starts, the commit of the surface it was at, and that surface.
+    pub by_card: Option<(u32, i32, i32, CommitCounter, ObjectId)>,
+    /// The card's pictures Orbital was given and keeps, by their numbers; None once it refused one.
+    pub given: Option<Vec<u32>>,
     /// The person asked to close it once already.
     pub closing: bool,
     /// Its program's window is gone: it goes with the next frame.
@@ -108,6 +115,8 @@ impl Pane {
             focused: true,
             windows: Vec::new(),
             dirty: true,
+            by_card: None,
+            given: Some(Vec::new()),
             closing: false,
             gone: false,
             token: None,
@@ -152,6 +161,9 @@ pub struct Host {
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub shm_state: ShmState,
+    /// The graphics card, when there is one that draws, and what programs hand over of it.
+    pub card: Option<Card>,
+    pub dmabuf_state: DmabufState,
     pub seat_state: SeatState<Host>,
     pub data_device_state: DataDeviceState,
     pub clipboard: Clipboard,
@@ -223,6 +235,8 @@ impl Host {
             compositor_state: CompositorState::new::<Host>(&handle),
             xdg_shell_state: XdgShellState::new::<Host>(&handle),
             shm_state: ShmState::new::<Host>(&handle, vec![]),
+            card: None,
+            dmabuf_state: DmabufState::new(),
             seat_state,
             data_device_state: DataDeviceState::new::<Host>(&handle),
             clipboard: Clipboard::default(),
@@ -231,6 +245,10 @@ impl Host {
             _output_state: OutputManagerState::new_with_xdg_output::<Host>(&handle),
             display: handle,
         };
+        host.card = Card::open();
+        if host.card.is_some() {
+            host.dmabuf_state.create_global::<Host>(&host.display, Card::formats());
+        }
         // Up before the program has anything to show, so that the person sees that it is starting.
         host.open_pane(large)?;
         Ok(host)
@@ -284,7 +302,7 @@ impl Host {
         for pane in &mut self.panes {
             if pane.dirty {
                 pane.dirty = false;
-                pane.draw();
+                pane.draw(self.card.as_mut());
             }
             for mapped in &pane.windows {
                 let output = &self.output;
@@ -358,12 +376,29 @@ impl CompositorHandler for Host {
 }
 
 impl BufferHandler for Host {
-    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
+    fn buffer_destroyed(&mut self, buffer: &WlBuffer) {
+        if let Some(number) = self.card.as_mut().and_then(|card| card.forget(buffer)) {
+            for pane in &mut self.panes {
+                pane.forget(number);
+            }
+        }
+    }
 }
 
 impl ShmHandler for Host {
     fn shm_state(&self) -> &ShmState {
         &self.shm_state
+    }
+}
+
+impl DmabufHandler for Host {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    /// Taken as it comes: what the card cannot give is found when the picture is fetched.
+    fn dmabuf_imported(&mut self, _global: &DmabufGlobal, _dmabuf: Dmabuf, notifier: ImportNotifier) {
+        let _ = notifier.successful::<Host>();
     }
 }
 
@@ -423,6 +458,7 @@ impl KdeDecorationHandler for Host {
 
 delegate_compositor!(Host);
 delegate_shm!(Host);
+delegate_dmabuf!(Host);
 delegate_seat!(Host);
 delegate_data_device!(Host);
 delegate_output!(Host);

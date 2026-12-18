@@ -1,0 +1,288 @@
+--- a/drivers/graphics/driver-graphics/src/ioctl/mod.rs
++++ b/drivers/graphics/driver-graphics/src/ioctl/mod.rs
+@@ -46,6 +46,7 @@
+         0x40..=0x9F => {
+             let mut client = Client {
+                 id: handle.client,
++                on_screen: handle.vt == active_vt,
+                 buffers: &mut handle.buffers,
+                 next_buffer_id: &mut handle.next_buffer_id,
+             };
+--- a/drivers/graphics/driver-graphics/src/lib.rs
++++ b/drivers/graphics/driver-graphics/src/lib.rs
+@@ -159,6 +159,8 @@
+ /// A program that has the card open, and the buffers it knows by number.
+ pub struct Client<'a, B> {
+     pub id: u32,
++    /// Whether the program has the card on the screen as it is now (Orbital, while the desktop is shown).
++    pub on_screen: bool,
+     buffers: &'a mut HashMap<u32, Arc<B>>,
+     next_buffer_id: &'a mut u32,
+ }
+@@ -169,8 +171,13 @@
+     }
+ 
+     pub fn add_buffer(&mut self, buffer: B) -> u32 {
++        self.add_shared(Arc::new(buffer))
++    }
++
++    /// A buffer that another program has too.
++    pub fn add_shared(&mut self, buffer: Arc<B>) -> u32 {
+         *self.next_buffer_id += 1;
+-        self.buffers.insert(*self.next_buffer_id, Arc::new(buffer));
++        self.buffers.insert(*self.next_buffer_id, buffer);
+         *self.next_buffer_id
+     }
+ 
+--- a/drivers/graphics/virtio-gpud/src/scheme.rs
++++ b/drivers/graphics/virtio-gpud/src/scheme.rs
+@@ -59,6 +59,11 @@
+     pub(crate) fn memory(&self) -> &sgl::Sgl {
+         &self.sgl
+     }
++
++    /// Its width and height.
++    pub(crate) fn extent(&self) -> (u32, u32) {
++        (self.width, self.height)
++    }
+ }
+ 
+ impl fmt::Debug for VirtGpuFramebuffer {
+@@ -300,8 +305,13 @@
+             core::ptr::write_bytes(sgl.as_ptr(), 255, fb_size);
+         }
+ 
+-        // Create a host resource using `VIRTIO_GPU_CMD_RESOURCE_CREATE_2D`.
+-        let res_id = self.resource_create_2d(width, height).await?;
++        // Create a host resource using `VIRTIO_GPU_CMD_RESOURCE_CREATE_2D`. Helox: where the card draws, made as
++        // its programs' pictures are instead (see `flat_picture`).
++        let res_id = if self.has_virgl {
++            self.flat_picture(width, height).await.expect("a picture for the screen")
++        } else {
++            self.resource_create_2d(width, height).await?
++        };
+ 
+         // Use the allocated framebuffer from the guest ram, and attach it as backing
+         // storage to the resource just created, using `VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING`.
+@@ -573,15 +583,17 @@
+                     return Ok(());
+                 };
+ 
++                // Helox: only what changed goes over, from where it is in the framebuffer's memory.
++                let changed = damage.unwrap_or(Damage {
++                    x: 0,
++                    y: 0,
++                    width: framebuffer.width,
++                    height: framebuffer.height,
++                });
+                 let req = Dma::new(XferToHost2d::new(
+                     framebuffer.buffer.id,
+-                    GpuRect {
+-                        x: 0,
+-                        y: 0,
+-                        width: framebuffer.width,
+-                        height: framebuffer.height,
+-                    },
+-                    0,
++                    changed.into(),
++                    (changed.y as u64 * framebuffer.buffer.width as u64 + changed.x as u64) * 4,
+                 ))
+                 .unwrap();
+                 let header = self.send_request(req).await.unwrap();
+@@ -602,17 +614,18 @@
+                         Some(framebuffer.buffer.id);
+                 }
+ 
+-                let flush = ResourceFlush::new(
+-                    framebuffer.buffer.id,
+-                    damage
+-                        .unwrap_or(Damage {
+-                            x: 0,
+-                            y: 0,
+-                            width: framebuffer.width,
+-                            height: framebuffer.height,
+-                        })
+-                        .into(),
+-                );
++                // Helox: then the pictures the card puts on it itself (PIECES in virgl.rs), after what was sent
++                // over, which would cover them.
++                let mut shown: GpuRect = changed.into();
++                if let Some(put) = self.put_pieces(framebuffer.buffer.id).await {
++                    let right = (shown.x + shown.width).max(put.x + put.width);
++                    let bottom = (shown.y + shown.height).max(put.y + put.height);
++                    shown.x = shown.x.min(put.x);
++                    shown.y = shown.y.min(put.y);
++                    shown.width = right - shown.x;
++                    shown.height = bottom - shown.y;
++                }
++                let flush = ResourceFlush::new(framebuffer.buffer.id, shown);
+                 let header = self.send_request(Dma::new(flush).unwrap()).await.unwrap();
+                 assert_eq!(header.ty, CommandTy::RespOkNodata);
+             }
+--- a/drivers/graphics/virtio-gpud/src/virgl.rs
++++ b/drivers/graphics/virtio-gpud/src/virgl.rs
+@@ -9,6 +9,7 @@
+ //! Every command is waited for, so there is nothing left to wait for when a program asks.
+ 
+ use std::collections::{HashMap, HashSet};
++use std::sync::{Arc, Weak};
+ 
+ use common::dma::Dma;
+ use common::sgl;
+@@ -30,6 +31,22 @@
+ const WAIT: u64 = 0x48;
+ const GET_CAPS: u64 = 0x49;
+ 
++/// Helox's own: the program that has the card on the screen (Orbital) is given a picture another program drew,
++/// known by its number (the `res_handle` its maker has from RESOURCE_CREATE and RESOURCE_INFO). In: that number.
++/// Out: a handle of its own for the picture, and the picture's size.
++const OPEN: u64 = 0x90;
++/// Helox's own: where, at the next sync of a framebuffer (DIRTYFB), the card itself puts pictures in it, on top
++/// of what the program wrote there: the framebuffer's handle, how many, then of each the picture's handle, the
++/// place in it (x, y), the place in the framebuffer (x, y), the width and the height. They count once.
++const PIECES: u64 = 0x91;
++
++/// The context in which the card copies pictures onto the screen, of none of the programs (theirs count from 1).
++const OWN: u32 = 0x7fff_fff0;
++/// A copy by the card. The screen's pictures are kept as programs' are (see `flat_picture`): rows copied as they are.
++const BLIT: u32 = 16;
++/// Blue, green, red and a fourth byte, of no meaning here: both are taken so.
++const FORMAT_B8G8R8X8: u32 = 2;
++
+ const PARAM_3D_FEATURES: u64 = 1;
+ const PARAM_CAPSET_QUERY_FIX: u64 = 2;
+ 
+@@ -118,6 +135,10 @@
+     kinds: Vec<(u32, u32, u32)>,
+     /// The pictures each program's context knows.
+     contexts: HashMap<u32, HashSet<u32>>,
++    /// Every picture made by a program, by its number, while it lasts: what OPEN finds.
++    made: HashMap<u32, Weak<VirtGpuFramebuffer>>,
++    /// What PIECES asked for: the framebuffer, and what goes on it.
++    pieces: Option<(ResourceId, Vec<(Arc<VirtGpuFramebuffer>, [u32; 6])>)>,
+ }
+ 
+ /// The plain fields of a request, all of 32 bits but where said.
+@@ -204,6 +225,64 @@
+         }
+     }
+ 
++    /// Puts on the framebuffer `onto` what PIECES asked for it, by the card. Where, if anywhere: the rectangle
++    /// around it all.
++    pub(crate) async fn put_pieces(&mut self, onto: ResourceId) -> Option<GpuRect> {
++        let (target, pieces) = self.virgl.pieces.take()?;
++        if target != onto || pieces.is_empty() {
++            return None;
++        }
++        let mut commands = Vec::with_capacity(pieces.len() * 22);
++        let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
++        for (picture, [x, y, to_x, to_y, width, height]) in &pieces {
++            if self.known(OWN, onto).await.is_err() || self.known(OWN, picture.id).await.is_err() {
++                return None;
++            }
++            commands.extend_from_slice(&[
++                BLIT | (21 << 16),
++                0xf, // all four bytes, the nearest point, no scissors, no blending
++                0,
++                0,
++                onto.0, 0, FORMAT_B8G8R8X8, *to_x, *to_y, 0, *width, *height, 1,
++                picture.id.0, 0, FORMAT_B8G8R8X8, *x, *y, 0, *width, *height, 1,
++            ]);
++            left = left.min(*to_x);
++            top = top.min(*to_y);
++            right = right.max(to_x + width);
++            bottom = bottom.max(to_y + height);
++        }
++        let bytes: Vec<u8> = commands.iter().flat_map(|word| word.to_ne_bytes()).collect();
++        self.draw(OWN, &bytes).await.ok()?;
++        Some(GpuRect { x: left, y: top, width: right - left, height: bottom - top })
++    }
++
++    /// A picture for the screen, a dumb buffer's, made as a program's are (Mesa's, for the window system):
++    /// blue, green, red and a byte of no meaning, its rows from the top down as in memory. Made in two dimensions
++    /// only (`RESOURCE_CREATE_2D`), the machine outside keeps it the other way up from programs' pictures, and the
++    /// card's copies between the two (PIECES) come out upside down.
++    pub(crate) async fn flat_picture(&mut self, width: u32, height: u32) -> syscall::Result<ResourceId> {
++        const TEXTURE_2D: u32 = 2;
++        const BIND_RENDER_TARGET: u32 = 1 << 1;
++        let id = ResourceId::alloc();
++        let request = ResourceCreate3d {
++            header: ControlHeader::with_ty(CommandTy::ResourceCreate3d),
++            resource_id: id,
++            target: TEXTURE_2D,
++            format: FORMAT_B8G8R8X8,
++            bind: BIND_RENDER_TARGET,
++            width,
++            height,
++            depth: 1,
++            array_size: 1,
++            last_level: 0,
++            nr_samples: 0,
++            flags: 0,
++            padding: 0,
++        };
++        self.obeyed("a picture for the screen", request).await?;
++        Ok(id)
++    }
++
+     async fn describe(&mut self, id: u32, version: u32, into: &mut [u8]) -> syscall::Result<()> {
+         let kind = self.virgl.kinds.iter().find(|kind| kind.0 == id && kind.1 >= version);
+         let size = kind.ok_or(SysError::new(EINVAL))?.2 as usize;
+@@ -315,6 +394,8 @@
+                 self.resource_attach_backing(id, buffer.memory()).await.map_err(|error| failed("a picture's memory", error))?;
+                 self.known(client.id, id).await?;
+                 let handle = client.add_buffer(buffer);
++                self.virgl.made.retain(|_, picture| picture.strong_count() > 0);
++                self.virgl.made.insert(id.0, Arc::downgrade(client.buffer(handle)?));
+                 fields.set(10, handle);
+                 fields.set(11, id.0);
+             }
+@@ -354,6 +435,48 @@
+                 let (id, version) = (fields.get(0), fields.get(1));
+                 self.describe(id, version, &mut fields.0[16..]).await?;
+             }
++            OPEN => {
++                fields.check(12)?;
++                if !client.on_screen {
++                    return Err(SysError::new(syscall::EPERM));
++                }
++                let made = self.virgl.made.get(&fields.get(0)).and_then(Weak::upgrade);
++                let picture = made.ok_or(SysError::new(syscall::ENOENT))?;
++                let size = picture.size() as u32;
++                let handle = client.add_shared(picture);
++                fields.set(1, handle);
++                fields.set(2, size);
++            }
++            PIECES => {
++                fields.check(8)?;
++                let count = fields.get(1) as usize;
++                if !client.on_screen {
++                    return Err(SysError::new(syscall::EPERM));
++                }
++                if fields.0.len() != 8 + count * 28 {
++                    return Err(SysError::new(EINVAL));
++                }
++                let onto = client.buffer(fields.get(0))?;
++                let (onto, (wide, high)) = (onto.id, onto.extent());
++                let mut pieces = Vec::with_capacity(count);
++                for index in 0..count {
++                    let at = 2 + index * 7;
++                    let picture = client.buffer(fields.get(at))?.clone();
++                    let place: [u32; 6] = std::array::from_fn(|place| fields.get(at + 1 + place));
++                    let [x, y, to_x, to_y, width, height] = place.map(u64::from);
++                    let (picture_wide, picture_high) = picture.extent();
++                    // The machine outside would refuse it, and this context's drawing from then on.
++                    if x + width > picture_wide.into()
++                        || y + height > picture_high.into()
++                        || to_x + width > wide.into()
++                        || to_y + height > high.into()
++                    {
++                        return Err(SysError::new(EINVAL));
++                    }
++                    pieces.push((picture, place));
++                }
++                self.virgl.pieces = Some((onto, pieces));
++            }
+             _ => return Err(SysError::new(EINVAL)),
+         }
+         Ok(0)

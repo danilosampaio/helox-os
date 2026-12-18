@@ -1,0 +1,62 @@
+---
+title: Firefox drawing with the graphics card, in a virtual machine
+description: In a virtual machine whose card draws, Firefox draws its pages with the card and hands the pictures over to Helox's Wayland server. Three things kept Mesa's Wayland side on the processor.
+---
+
+<Facts
+  part={<>Mesa's EGL, the OpenGL library's link to the window system; and Helox's own Wayland server, <code>webdesk-wayland</code></>}
+  patch="mesa/wayland-card.patch"
+  test="By hand, in a VM with QEMU's virtio-vga-gl: Firefox's WebGL names the card, and test pages count frames. Not in the automatic suite, whose VM has a plain card."
+/>
+
+## What was missing
+
+[Drawing with the graphics card](/docs/improvements/base/virtual-card-3d) gave a program in a virtual
+machine the card outside, but Firefox kept drawing with the processor. Firefox draws through Wayland,
+and Helox's Wayland server, `webdesk-wayland`, took pictures in shared memory only. And Mesa, asked by
+Firefox for the card, did not find it:
+
+- On Linux, Mesa learns where the card is from the Wayland server, through the `wl_drm` protocol or by the
+  device numbers in the dma-buf feedback. Redox has neither.
+- The display's EGL device, which Firefox asks to tell a card from software, was the software one: Redox
+  cannot list its cards, and the first device in Mesa's list stood for the card. Firefox took it for no
+  card at all.
+- A program started from Orbital's session has `ORBITAL_DISPLAY` in its environment, and Redox's Mesa took
+  that for a sign of an Orbital display before looking at the display it was handed, a Wayland one.
+
+## What Helox adds
+
+**`webdesk-wayland`** opens the card when there is one that draws, takes pictures as buffers of the card
+(`zwp_linux_dmabuf_v1`), and names the card to the program it starts (`HELOX_RENDER_CARD`). Each picture,
+or the part of it that changed since it was last fetched, comes back from the card into memory and is
+copied into the Orbital window like a picture in shared memory
+([`wayland/src/card.rs`](https://github.com/danilosampaio/helox-os/blob/main/wayland/src/card.rs)).
+
+**Mesa** opens the card that variable names, gives it an EGL device of its own, and knows a Wayland display
+for what it is before it looks at `ORBITAL_DISPLAY`. Without the variable nothing changes.
+
+**Firefox** is no longer told to draw with the processor. It chooses from what Mesa says: on a PC, where
+Helox has no driver for the card yet, Mesa offers only software, and Firefox draws as before.
+
+## How it was checked
+
+A VM with 24 processors at 1920x1080 and an AMD Radeon 890M outside, Firefox opened from the app list,
+frames a second:
+
+| Page | With the processor | With the card |
+|---|---|---|
+| WebGL, 300,000 see-through triangles | 0.8 | 4.1 |
+| A 2D canvas drawn whole in every frame | 58 | 41 |
+| A page with one small thing moving | 60 | 47 |
+
+The processor time over the same minute was the same in both: Firefox used half as much with the card,
+and the card's driver took the rest. A whole picture takes 2 to 5 ms to come back from the card, a small
+change under 1 ms. The pictures were looked at: right way up, colours right, no traces of a moving thing.
+
+## What it does not do
+
+- Ordinary pages were slower than with the processor: every frame went to the card and back, since Orbital
+  composes the screen with the processor. Now the card puts Firefox's pictures on the screen itself when
+  nothing is over them ([the card puts Firefox's pictures on the screen](/docs/improvements/orbital/card-pictures)).
+- Only Firefox: GTK's and the COSMIC apps' windows still draw with the processor.
+- A real PC's card needs a driver of its own; until then all of this stays unused there.

@@ -114,6 +114,29 @@ first line, tried 2026-12-04 with every package up to date). What it took to mak
   deep before the error (interpreted, about 50000, its calls taking no stack). The key of a Firefox build
   (`build-image.sh`, `release-inputs.py`) covers the patches too, so a release never takes a Firefox built
   without them.
+- **Its drawing.** Firefox draws pages with the processor on a PC (WebRender's software renderer; Helox has
+  no driver for a PC's card yet). In a virtual machine whose card draws (QEMU's `virtio-vga-gl`, see
+  `docs/build`), it draws with the card: `webdesk-wayland` finds the card, tells Mesa where it is
+  (`HELOX_RENDER_CARD`) and takes Firefox's pictures as buffers of the card (`zwp_linux_dmabuf_v1`,
+  `wayland/src/card.rs`, `recipe/mesa/wayland-card.patch`). When Firefox's picture is all its window shows,
+  Orbital is given the picture itself and the card puts it on the screen (`wayland/src/draw.rs`,
+  `recipe/orbital/9h-card-pictures.patch`, `recipe/base/zzzzzz-card-pictures-on-screen.patch`); otherwise,
+  with a menu open for instance, the picture or the part of it that changed is fetched back into memory and
+  copied into the Orbital window. Firefox chooses by itself, from what Mesa says (no
+  `gfx.webrender.software` any more). Frames a second in a VM with 24 processors at 1920x1080, with the
+  processor, with the card and the pictures fetched back, and with the card putting them on the screen:
+
+  | Page | Processor | Card, fetched back | Card, on the screen |
+  |---|---|---|---|
+  | WebGL, 300,000 triangles | 0.8 | 4.1 | 4.0 |
+  | A 2D canvas redrawn whole each frame | 58 | 41 | 47.5 |
+  | A page with one small thing moving | 60 | 47 | 52.7 |
+  | A thing moving for ever (20 s) | | 50 to 52 | 56 to 58 |
+
+  In the last, the whole VM spent the same processor time for each frame either way (Orbital 4.1 s against
+  1.8, `webdesk-wayland` 2.7 against 1.1, the card's driver 3.1 against 3.9, Firefox the rest for the
+  frames it drew). `WEBDESK_WAYLAND_LOG=1` makes `webdesk-wayland` say each fetch, and why a frame was not
+  given to Orbital.
 - **Its first start.** It took 18 s to its window and 25 s to a page from an NVMe disk in a VM, and not for
   the new profile it makes: each of its processes read 350 MB again from a disk read at 55 MB/s. See the
   patches for the disk and the file system in `docs/redox/README.md` and `recipe/webdesk/helox-warm.c`;
@@ -126,7 +149,7 @@ first line, tried 2026-12-04 with every package up to date). What it took to mak
 - **Two things its package leaves out**, which the desktop's package adds: `/usr/lib/firefox/dummy`, the
   name under which the port starts its own helper processes (a link to `firefox`), and Helox's settings
   (`recipe/webdesk/firefox-helox.js`, installed where Firefox reads its packager's): few processes, no
-  title bar of its own, pages drawn by the processor, no updates or reports by itself.
+  title bar of its own, no updates or reports by itself.
 - **A limit on open files** (`recipe/base/procmgr-open-files-limit.patch`): Redox said "no limit", and a
   helper of Firefox's that closes every descriptor up to the limit never got to its work.
 

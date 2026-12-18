@@ -12,6 +12,7 @@
 //! There is one of these for a person at a time. Started again, it asks the one there for the window, and ends.
 
 mod asks;
+mod card;
 mod clipboard;
 mod draw;
 mod input;
@@ -91,8 +92,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         TimeoutAction::ToDuration(FRAME)
     })?;
 
+    let mut program = Command::new(&command);
+    if host.card.is_some() {
+        program.env("HELOX_RENDER_CARD", card::PATH);
+    }
     host.program = Some(
-        Command::new(&command)
+        program
             .args(arguments)
             .args(app.iter().flat_map(|app| app.arguments()))
             .env("WAYLAND_DISPLAY", &socket_name)

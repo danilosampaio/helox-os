@@ -696,6 +696,7 @@ dependencies = [
 name = "webdesk-wayland"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "orbclient",
  "smithay",
 ]

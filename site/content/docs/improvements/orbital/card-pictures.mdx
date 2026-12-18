@@ -1,0 +1,62 @@
+---
+title: The card puts Firefox's pictures on the screen
+description: In a virtual machine whose card draws, Firefox's frames went from the card back into memory for Orbital to copy, and to the card again. Orbital now has the card put them on the screen itself.
+---
+
+<Facts
+  part={<>Orbital, the display server and window manager; the driver of QEMU's card, <code>virtio-gpud</code>; and Helox's own Wayland server, <code>webdesk-wayland</code></>}
+  instead={<><a href="https://github.com/danilosampaio/helox-os/blob/main/recipe/orbital/9h-card-pictures.patch"><code>recipe/orbital/9h-card-pictures.patch</code></a> and <a href="https://github.com/danilosampaio/helox-os/blob/main/recipe/base/zzzzzz-card-pictures-on-screen.patch"><code>recipe/base/zzzzzz-card-pictures-on-screen.patch</code></a></>}
+  test="By hand, in a VM with QEMU's virtio-vga-gl, pictures of the screen taken through QEMU's VNC: test pages count frames. Not in the automatic suite, whose VM has a plain card."
+/>
+
+## What was missing
+
+With [Firefox drawing with the graphics card](/docs/improvements/mesa/wayland-card), every frame Firefox
+drew on the card came back into memory: `webdesk-wayland` fetched it, copied it into its Orbital window,
+Orbital copied that into the screen's memory, and the driver sent the screen over to the card again,
+the whole screen at every change. Ordinary pages were slower than with the processor.
+
+## What Helox adds
+
+**`webdesk-wayland`**, when Firefox's picture is all its window shows (one window, no menu open, the
+picture in front of everything else Firefox drew), gives Orbital the picture's number instead of its points
+(`G`, written to the window), and then says, as for any window, what changed in it
+([`wayland/src/draw.rs`](https://github.com/danilosampaio/helox-os/blob/main/wayland/src/draw.rs)).
+
+**Orbital** takes the picture from the card's driver (`OPEN`, a request of the driver's own that only the
+program showing the screen may make), leaves that part of the window undrawn, and tells the driver where
+the picture goes on the screen (`PIECES`). Where something is drawn over the window, another window, a
+menu of the desktop's or a message of Orbital's, only that part is fetched from the card and drawn by the
+processor, and only when it is drawn again; all of it for a screenshot and for the window's small picture
+that Alt+Tab shows.
+
+**The driver** sends over what Orbital wrote, and then copies the pictures there on the card itself. It now
+sends only what changed of the screen, not the whole of it at every change, in any VM with QEMU's card. The
+screen's buffers are made as Mesa makes programs' pictures: made the plain way, the machine outside kept
+them the other way up from Firefox's, and every copy came out upside down.
+
+## How it was checked
+
+A VM with 24 processors at 1920x1080 and an AMD Radeon 890M outside, Firefox opened from the app list,
+frames a second:
+
+| Page | With the processor | Card, fetched back | Card, on the screen |
+|---|---|---|---|
+| WebGL, 300,000 see-through triangles | 0.8 | 4.1 | 4.0 |
+| A 2D canvas drawn whole in every frame | 58 | 41 | 47.5 |
+| A page with one small thing moving | 60 | 47 | 52.7 |
+| A thing moving for ever, over 20 s | | 50 to 52 | 56 to 58 |
+
+In the last, the whole VM spent the same processor time for each frame as before: Orbital and
+`webdesk-wayland` far less, the card's driver a little more, Firefox the rest for the frames it drew. The
+screen was looked at through QEMU's VNC, since Helox's own screenshot draws everything with the processor:
+right way up, a moving thing leaving no traces, also under a see-through terminal and across its edge; a
+menu open, Alt+Tab, a window that is not maximized, and closing Firefox.
+
+## What it does not do
+
+- Ordinary pages are still a little slower than with the processor: Firefox's own work on the card,
+  each command waited for, is the larger part now.
+- Only Firefox's pictures: Orbital's own drawing, the desktop's and GTK's windows are the processor's.
+- Seen with QEMU 10.2 and virglrenderer 1.3; the way up of the screen's buffers is what they do.
+- A real PC's card needs a driver of its own; until then none of this is used there.

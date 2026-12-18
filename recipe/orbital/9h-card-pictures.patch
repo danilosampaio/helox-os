@@ -1,0 +1,641 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,6 +13,7 @@
+ drm-ffi = "0.9.1"
+ graphics-ipc = { git = "https://gitlab.redox-os.org/redox-os/base.git" }
+ inputd = { git = "https://gitlab.redox-os.org/redox-os/base.git" }
++libc = "0.2"
+ log = "0.4.14"
+ orbclient = { version = "0.4.4", features = ["image"] }
+ orbfont = "0.4"
+--- /dev/null
++++ b/src/card.rs
+@@ -0,0 +1,201 @@
++//! Helox: windows whose picture the graphics card holds. A program that draws with the card (Firefox, in a virtual
++//! machine with virtio-gpu) gives its window the card's picture rather than points in memory (`G` in
++//! `Orbital::write`), and the card puts it on the screen itself, where the window shows, after the rest of the
++//! screen has gone over (`PIECES` in virtio-gpud's `virgl.rs`). Only where something is drawn over it, blended, or
++//! where the picture itself is wanted (a capture, the list of windows) is it fetched into the window's memory and
++//! drawn as any other window.
++
++use std::io;
++use std::os::fd::{AsRawFd, BorrowedFd};
++use std::ptr;
++
++use orbclient::rect::Rect;
++
++const MAP: u64 = 0x41;
++const TRANSFER_FROM_HOST: u64 = 0x46;
++const OPEN: u64 = 0x90;
++const PIECES: u64 = 0x91;
++
++/// A request of the card's own: the payload as the driver reads it (its plain fields, then its lists).
++fn call(card: BorrowedFd<'_>, request: u64, payload: &mut [u8]) -> io::Result<()> {
++    syscall::call_rw(card.as_raw_fd() as usize, payload, syscall::CallFlags::empty(), &[request])
++        .map(|_| ())
++        .map_err(|error| io::Error::from_raw_os_error(error.errno))
++}
++
++fn words(values: &[u32]) -> Vec<u8> {
++    values.iter().flat_map(|value| value.to_ne_bytes()).collect()
++}
++
++fn word(bytes: &[u8], index: usize) -> u32 {
++    u32::from_ne_bytes(bytes[index * 4..][..4].try_into().unwrap())
++}
++
++/// The card's picture of a window.
++pub struct CardPicture {
++    /// What the card knows it by.
++    pub number: u32,
++    handle: u32,
++    memory: *mut u8,
++    size: usize,
++    width: u32,
++    height: u32,
++    stride: u32,
++    /// The point of the picture at the window's top left corner.
++    x: u32,
++    y: u32,
++    /// Whether the window's own memory holds what the picture shows now.
++    pub fetched: bool,
++}
++
++impl CardPicture {
++    /// The picture the card knows by `number` (see `G` in `Orbital::write`): `width` by `height`, its rows
++    /// `stride` bytes apart, from its point `x`, `y` on.
++    pub fn open(
++        card: BorrowedFd<'_>,
++        number: u32,
++        (width, height, stride): (u32, u32, u32),
++        (x, y): (u32, u32),
++    ) -> io::Result<Self> {
++        let mut opened = words(&[number, 0, 0]);
++        call(card, OPEN, &mut opened)?;
++        let (handle, size) = (word(&opened, 1), word(&opened, 2) as usize);
++        let enough = stride as usize * height as usize;
++        if stride < width * 4 || enough > size || x >= width || y >= height {
++            return Err(io::Error::from_raw_os_error(syscall::EINVAL));
++        }
++        let mut mapped = words(&[0, 0, handle, 0]);
++        call(card, MAP, &mut mapped)?;
++        let offset = u64::from(word(&mapped, 0)) | u64::from(word(&mapped, 1)) << 32;
++        let memory = unsafe {
++            libc::mmap(
++                ptr::null_mut(),
++                size,
++                libc::PROT_READ,
++                libc::MAP_SHARED,
++                card.as_raw_fd(),
++                offset as libc::off_t,
++            )
++        };
++        if memory == libc::MAP_FAILED {
++            return Err(io::Error::last_os_error());
++        }
++        Ok(Self {
++            number,
++            handle,
++            memory: memory.cast(),
++            size,
++            width,
++            height,
++            stride,
++            x,
++            y,
++            fetched: false,
++        })
++    }
++
++    /// Shown from its point `x`, `y` on: whether that changed.
++    pub fn from(&mut self, x: u32, y: u32) -> bool {
++        if x >= self.width || y >= self.height || (x, y) == (self.x, self.y) {
++            return false;
++        }
++        (self.x, self.y) = (x, y);
++        true
++    }
++
++    /// Where the picture is in the window: from the top left corner, as far as the picture goes.
++    pub fn rect(&self, window_width: u32, window_height: u32) -> Rect {
++        Rect::new(
++            0,
++            0,
++            window_width.min(self.width - self.x),
++            window_height.min(self.height - self.y),
++        )
++    }
++
++    /// The part `part` of the window (in the window's points) of the picture as it is now, into the window's
++    /// memory, `into`, of rows `into_width` points long.
++    pub fn fetch(&mut self, card: BorrowedFd<'_>, into: &mut [u32], into_width: u32, part: &Rect) -> io::Result<()> {
++        let into_height = (into.len() / into_width.max(1) as usize) as u32;
++        let part = part.intersection(&self.rect(into_width, into_height));
++        if part.is_empty() {
++            return Ok(());
++        }
++        let (x, y) = (self.x + part.left() as u32, self.y + part.top() as u32);
++        let offset = y * self.stride + x * 4;
++        let mut transfer = words(&[
++            self.handle,
++            x,
++            y,
++            0,
++            part.width(),
++            part.height(),
++            1,
++            0,
++            offset,
++            self.stride,
++            0,
++        ]);
++        call(card, TRANSFER_FROM_HOST, &mut transfer)?;
++        for row in 0..part.height() as usize {
++            let from = (offset as usize + row * self.stride as usize) / 4;
++            let to = (part.top() as usize + row) * into_width as usize + part.left() as usize;
++            unsafe {
++                ptr::copy_nonoverlapping(
++                    self.memory.cast::<u32>().add(from),
++                    into[to..].as_mut_ptr(),
++                    part.width() as usize,
++                );
++            }
++        }
++        Ok(())
++    }
++
++    /// A piece of the picture, the part `part` of the window (in the window's points), to be put at `at` on
++    /// the screen: the request's words for it.
++    pub fn piece(&self, part: &Rect, at: (u32, u32)) -> [u32; 7] {
++        [
++            self.handle,
++            self.x + part.left() as u32,
++            self.y + part.top() as u32,
++            at.0,
++            at.1,
++            part.width(),
++            part.height(),
++        ]
++    }
++
++    pub fn close(self, card: BorrowedFd<'_>) {
++        unsafe { libc::munmap(self.memory.cast(), self.size) };
++        let mut closed = words(&[self.handle, 0]);
++        let _ = call(card, 0x09, &mut closed);
++    }
++}
++
++/// Asks the card to put these pieces (see `CardPicture::piece`) on the framebuffer `framebuffer` at its next sync.
++pub fn put(card: BorrowedFd<'_>, framebuffer: u32, pieces: &[[u32; 7]]) -> io::Result<()> {
++    let mut request = words(&[framebuffer, pieces.len() as u32]);
++    for piece in pieces {
++        request.extend(words(piece));
++    }
++    call(card, PIECES, &mut request)
++}
++
++/// What is left of `rect` when `hole` is taken from it: at most four rectangles.
++pub fn subtract(rect: Rect, hole: &Rect) -> Vec<Rect> {
++    let hole = rect.intersection(hole);
++    if hole.is_empty() {
++        return vec![rect];
++    }
++    let mut left = Vec::with_capacity(4);
++    let mut keep = |x: i32, y: i32, right: i32, bottom: i32| {
++        if right > x && bottom > y {
++            left.push(Rect::new(x, y, (right - x) as u32, (bottom - y) as u32));
++        }
++    };
++    keep(rect.left(), rect.top(), rect.right(), hole.top());
++    keep(rect.left(), hole.bottom(), rect.right(), rect.bottom());
++    keep(rect.left(), hole.top(), hole.left(), hole.bottom());
++    keep(hole.right(), hole.top(), rect.right(), hole.bottom());
++    left
++}
+--- a/src/compositor/display.rs
++++ b/src/compositor/display.rs
+@@ -414,7 +414,12 @@
+         display_handle.set_cursor2(self.map.crtc, None::<&DumbBuffer>, (0, 0))
+     }
+ 
+-    pub(super) fn sync_rect(&mut self, display_handle: &DrmHandle, rect: Rect) -> io::Result<()> {
++    pub(super) fn sync_rect(
++        &mut self,
++        display_handle: &DrmHandle,
++        rect: Rect,
++        pieces: &[[u32; 7]],
++    ) -> io::Result<()> {
+         let x1 = (rect.left() - self.x) as usize;
+         let y1 = (rect.top() - self.y) as usize;
+         let x2 = (rect.right() - self.x) as usize;
+@@ -427,6 +432,14 @@
+             rect.height() as u32,
+         );
+ 
++        // Helox: what the graphics card puts on the screen itself, after what goes over now (see card.rs).
++        if !pieces.is_empty() {
++            let framebuffer = u32::from(self.map.buffer.buffer().handle());
++            if let Err(error) = crate::card::put(display_handle.as_fd(), framebuffer, pieces) {
++                error!("the card's pictures on the screen: {error}");
++            }
++        }
++
+         display_handle
+             .dirty_framebuffer(
+                 self.map.fb,
+--- a/src/compositor/mod.rs
++++ b/src/compositor/mod.rs
+@@ -140,6 +140,16 @@
+         )
+     }
+ 
++    /// Helox: the parts of the screen the next redraw draws again.
++    pub fn scheduled(&self) -> &[Rect] {
++        &self.redraws
++    }
++
++    /// Helox: whether the pointer is drawn by the display's own hardware, not into the picture.
++    pub fn has_hw_cursor(&self) -> bool {
++        self.hw_cursor
++    }
++
+     pub fn display_event_handle(&self) -> BorrowedFd<'_> {
+         self.displays.event_handle()
+     }
+@@ -306,13 +316,19 @@
+         snapshot
+     }
+ 
+-    pub fn redraw(&mut self, draw_windows: impl Fn(&mut Display, Rect)) {
++    /// Helox: `pieces` says, for a part of the screen and a display's top left corner, what the graphics card
++    /// puts there itself (see card.rs).
++    pub fn redraw(
++        &mut self,
++        pieces: impl Fn(&Rect, (i32, i32)) -> Vec<[u32; 7]>,
++        draw_windows: impl Fn(&mut Display, Rect),
++    ) {
+         let total_redraw_opt = self.redraw_windows(draw_windows);
+         self.redraw_cursor(total_redraw_opt);
+ 
+         // Sync any parts of displays that changed
+         if let Some(total_redraw) = total_redraw_opt {
+-            self.sync_rect(total_redraw);
++            self.sync_rect(total_redraw, pieces);
+         }
+     }
+ 
+@@ -395,7 +411,7 @@
+         }
+     }
+ 
+-    fn sync_rect(&mut self, total_redraw: Rect) {
++    fn sync_rect(&mut self, total_redraw: Rect, pieces: impl Fn(&Rect, (i32, i32)) -> Vec<[u32; 7]>) {
+         // Sync any parts of displays that changed
+         for (i, display) in self.displays.displays.iter_mut().enumerate() {
+             let display_redraw = total_redraw.intersection(&display.screen_rect());
+@@ -404,7 +420,9 @@
+                     const DAMAGE_COLOR: Color = Color::rgba(255, 0, 255, 80);
+                     display.border_rect(&display_redraw, DAMAGE_COLOR, 2);
+                 }
+-                match display.sync_rect(&self.displays.display_handle, display_redraw) {
++                let corner = (display.screen_rect().left(), display.screen_rect().top());
++                let pieces = pieces(&display_redraw, corner);
++                match display.sync_rect(&self.displays.display_handle, display_redraw, &pieces) {
+                     Ok(()) => (),
+                     Err(err) => error!("failed to sync display {}: {}", i, err),
+                 }
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -572,6 +572,10 @@
+                     }
+                     Ok(buf.len())
+                 }
++                "G" => {
++                    self.handler.handle_window_card(id, data)?;
++                    Ok(buf.len())
++                }
+                 "M" => match data {
+                     "C,0" => {
+                         self.handler.handle_window_mouse_cursor(id, false)?;
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -8,6 +8,7 @@
+ use config::Config;
+ use core::Orbital;
+ 
++mod card;
+ mod compositor;
+ mod config;
+ mod core;
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -146,6 +146,9 @@
+     last_popup_rect: Option<Rect>,
+     shortcuts_widget: ShortcutsWidget,
+     fps_widget: FpsWidget,
++    /// Helox: every window's picture is drawn by the processor at the next redraw, those the card holds too
++    /// (see card.rs): for a capture of the screen.
++    all_drawn: bool,
+ }
+ 
+ impl OrbitalScheme {
+@@ -228,6 +231,7 @@
+             last_popup_rect: None,
+             shortcuts_widget: ShortcutsWidget::new(),
+             fps_widget: FpsWidget::new(),
++            all_drawn: false,
+         };
+ 
+         orbital_scheme.update_cursor(0, 0, CursorKind::LeftPtr);
+@@ -329,14 +333,22 @@
+ 
+     /// What `/scheme/orbital/screen` reads as (see `Compositor::snapshot`).
+     pub fn screen_snapshot(&mut self) -> Vec<u8> {
++        // Helox: what the card puts on the screen by itself is not in the memory read here.
++        if self.windows.values().any(|window| window.card_on_screen().is_some()) {
++            self.all_drawn = true;
++            self.compositor.schedule(self.compositor.screen_rect());
++            self.redraw();
++            self.all_drawn = false;
++        }
+         self.compositor.snapshot()
+     }
+ 
+     /// A small picture of one of the windows of the list (see `Window::picture`), read from
+     /// `/scheme/orbital/picture/N`: what a desktop shows of each window when it lets a person choose
+     /// among them. Of a window that is put away too: its picture stays as it was.
+-    pub fn window_picture(&self, id: usize) -> Option<Vec<u8>> {
+-        let window = self.windows.get(&WindowId(id))?;
++    pub fn window_picture(&mut self, id: usize) -> Option<Vec<u8>> {
++        let window = self.windows.get_mut(&WindowId(id))?;
++        window.fetch_card(self.compositor.display_event_handle(), None);
+         (window.zorder == WindowZOrder::Normal).then(|| window.picture(720, 450))
+     }
+ 
+@@ -721,6 +733,66 @@
+     }
+ 
+     /// Called to flush a window. It's usually a good idea to redraw here.
++    /// Helox: `G,NUMBER,WIDTH,HEIGHT,STRIDE,X,Y` written to a window: from now on it shows the graphics card's
++    /// picture known by that number (see card.rs), WIDTH by HEIGHT with rows STRIDE bytes apart, from its point
++    /// X, Y on, and each sync of the window says what changed in it. The pictures shown before are kept, a few,
++    /// for the program to show again. `G,NUMBER`: that picture is gone. `G` alone: back to the window's memory.
++    pub fn handle_window_card(&mut self, id: WindowId, data: &str) -> Result<()> {
++        const KEPT: usize = 4;
++        let rect = self.windows.get(&id).ok_or(Error::new(EBADF))?.rect();
++        let card = self.compositor.display_event_handle();
++        let window = self.windows.get_mut(&id).unwrap();
++        let numbers: Vec<u32> = data.split(',').map_while(|number| number.parse().ok()).collect();
++        let mut redraw = false;
++        match numbers[..] {
++            [] => {
++                for picture in window.card.take().into_iter().chain(window.cards_kept.drain(..)) {
++                    picture.close(card);
++                }
++                redraw = true;
++            }
++            [number] => {
++                if let Some(at) = window.cards_kept.iter().position(|kept| kept.number == number) {
++                    window.cards_kept.remove(at).close(card);
++                }
++                if let Some(picture) = window.card.take_if(|picture| picture.number == number) {
++                    picture.close(card);
++                    redraw = true;
++                }
++            }
++            [number, width, height, stride, x, y] => {
++                if window.card.as_ref().is_none_or(|picture| picture.number != number) {
++                    let kept = window.cards_kept.iter().position(|kept| kept.number == number);
++                    let picture = match kept {
++                        Some(at) => window.cards_kept.remove(at),
++                        None => match crate::card::CardPicture::open(card, number, (width, height, stride), (x, y)) {
++                            Ok(picture) => picture,
++                            Err(error) => {
++                                warn!("the card's picture {number} for window '{}': {error}", window.title);
++                                return Err(Error::new(error.raw_os_error().unwrap_or(EINVAL)));
++                            }
++                        },
++                    };
++                    let mut picture = picture;
++                    picture.fetched = false;
++                    match window.card.replace(picture) {
++                        Some(before) => window.cards_kept.push(before),
++                        None => redraw = true,
++                    }
++                    if window.cards_kept.len() > KEPT {
++                        window.cards_kept.remove(0).close(card);
++                    }
++                }
++                redraw |= window.card.as_mut().unwrap().from(x, y);
++            }
++            _ => return Err(Error::new(EINVAL)),
++        }
++        if redraw {
++            self.compositor.schedule(rect);
++        }
++        Ok(())
++    }
++
+     pub fn handle_window_sync(&mut self, id: WindowId, damages: Option<Vec<Rect>>) -> Result<()> {
+         let window = self.windows.get_mut(&id).ok_or(Error::new(EBADF))?;
+         window.handle_window_sync(&damages);
+@@ -750,9 +822,12 @@
+             self.over.clear();
+         }
+ 
+-        if let Some(window) = self.windows.remove(&id) {
++        if let Some(mut window) = self.windows.remove(&id) {
+             self.compositor.schedule(window.title_rect());
+             self.compositor.schedule(window.rect());
++            for picture in window.card.take().into_iter().chain(window.cards_kept.drain(..)) {
++                picture.close(self.compositor.display_event_handle());
++            }
+         }
+ 
+         // Focus current front window
+@@ -849,7 +924,92 @@
+             }
+         }
+ 
+-        self.compositor.redraw(|display, rect| {
++        // Helox: the windows whose picture the card holds (see card.rs). The card puts it on the screen itself
++        // where nothing is drawn over it; where something is, that part is fetched and drawn as any other
++        // window's, and all of it where the pointer is drawn into the picture or the screen is captured.
++        let card = self.compositor.display_event_handle();
++        let order: Vec<WindowId> = self.order.iter_back_to_front().map(|(id, _)| id).collect();
++        let mut overlays: Vec<Rect> = popup_rect.into_iter().collect();
++        overlays.extend(self.fps_widget.get_rendered_osd().map(|(_, rect)| *rect));
++        overlays.extend(self.capture_bar.map(|_| Rect::new(0, 0, self.compositor.screen_rect().width(), 4)));
++        if self.desktop.is_some() {
++            overlays.extend(self.over.iter().copied());
++        }
++        let all = self.all_drawn || !self.compositor.has_hw_cursor();
++        let mut by_card: Vec<WindowId> = Vec::new();
++        for (index, id) in order.iter().enumerate() {
++            let Some(window) = self.windows.get(id) else {
++                continue;
++            };
++            let Some(shown) = window.card_on_screen() else {
++                if let Some(window) = self.windows.get_mut(id) {
++                    window.card_parts.clear();
++                }
++                continue;
++            };
++            let rect = window.rect();
++            let mut holes: Vec<Rect> = overlays.clone();
++            for above in &order[index + 1..] {
++                if let Some(above) = self.windows.get(above) {
++                    holes.push(above.rect());
++                    holes.push(above.title_rect());
++                }
++            }
++            let mut holes: Vec<Rect> = holes
++                .iter()
++                .map(|hole| hole.intersection(&shown))
++                .filter(|hole| !hole.is_empty())
++                .collect();
++            let mut parts = vec![shown];
++            for hole in &holes {
++                parts = parts.into_iter().flat_map(|part| crate::card::subtract(part, hole)).collect();
++            }
++            if all || parts.len() > 32 {
++                holes = vec![shown];
++                parts.clear();
++            }
++            let to_window = |list: &[Rect]| -> Vec<Rect> {
++                list.iter().map(|part| part.translate(-rect.left(), -rect.top())).collect()
++            };
++            // Of what is drawn over it, only what this redraw draws again is fetched.
++            let holes: Vec<Rect> = holes
++                .iter()
++                .flat_map(|hole| self.compositor.scheduled().iter().map(move |again| hole.intersection(again)))
++                .filter(|hole| !hole.is_empty())
++                .collect();
++            let (parts, holes) = (to_window(&parts), to_window(&holes));
++            let window = self.windows.get_mut(id).unwrap();
++            if parts.is_empty() {
++                window.card_parts.clear();
++                window.fetch_card(card, None);
++            } else {
++                window.fetch_card(card, Some(&holes));
++                window.card_parts = parts;
++                by_card.push(*id);
++            }
++        }
++        let pieces = |display: &Rect, framebuffer_at: (i32, i32)| -> Vec<[u32; 7]> {
++            let mut pieces = Vec::new();
++            for id in &by_card {
++                let window = &self.windows[id];
++                let (Some(picture), rect) = (&window.card, window.rect()) else {
++                    continue;
++                };
++                for part in &window.card_parts {
++                    let part = part.translate(rect.left(), rect.top()).intersection(display);
++                    if part.is_empty() {
++                        continue;
++                    }
++                    pieces.push(picture.piece(
++                        &part.translate(-rect.left(), -rect.top()),
++                        ((part.left() - framebuffer_at.0) as u32, (part.top() - framebuffer_at.1) as u32),
++                    ));
++                }
++            }
++            pieces
++        };
++
++        self.compositor.redraw(pieces, |display, rect| {
+             display.rect(&rect, self.config.background_color.into());
+ 
+             for (id, focused) in self.order.iter_back_to_front() {
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -49,6 +49,12 @@
+     pub mouse_grab: bool,
+     pub mouse_relative: bool,
+     pub maps: usize,
++    /// Helox: the graphics card's picture that the window shows, if it has one (see card.rs).
++    pub card: Option<crate::card::CardPicture>,
++    /// Helox: others the program showed before and may show again (it draws in turns into a few).
++    pub cards_kept: Vec<crate::card::CardPicture>,
++    /// Helox: where in the window the card puts the picture itself at this redraw.
++    pub card_parts: Vec<Rect>,
+ 
+     config: Rc<Config>,
+ }
+@@ -94,6 +100,9 @@
+             mouse_grab: false,
+             mouse_relative: false,
+             maps: 0,
++            card: None,
++            cards_kept: Vec::new(),
++            card_parts: Vec::new(),
+             config,
+         }
+     }
+@@ -352,7 +361,18 @@
+                     Color::BLACK,
+                 );
+             }
+-            if self.transparent {
++            if self.card.as_ref().is_some_and(|picture| !picture.fetched) {
++                // Helox: the card puts its picture there itself; only the rest is drawn.
++                let mut parts = vec![image_rect];
++                for hole in &self.card_parts {
++                    parts = parts.into_iter().flat_map(|part| crate::card::subtract(part, hole)).collect();
++                }
++                for part in parts {
++                    display
++                        .roi_mut(&part.translate(self_rect.left(), self_rect.top()))
++                        .blit(&self.image.roi(&part));
++                }
++            } else if self.transparent {
+                 // using "image_shadow" which is copied from "handle_window_sync"
+                 display
+                     .roi_mut(&intersect)
+@@ -365,8 +385,46 @@
+         }
+     }
+ 
++    /// Helox: where on the screen the card's picture shows, if the card is to put it there itself.
++    pub fn card_on_screen(&self) -> Option<Rect> {
++        let picture = self.card.as_ref().filter(|picture| !picture.fetched)?;
++        let shown = picture.rect(self.image.width(), self.image.height());
++        let rect = self.rect();
++        Some(shown.translate(rect.left(), rect.top()).intersection(&rect))
++    }
++
++    /// Helox: the card's picture into the window's memory, the parts `parts` of it (in the window's points) or,
++    /// if None, all of it unless it is there already, so that it is drawn as any other window's.
++    pub fn fetch_card(&mut self, card: std::os::fd::BorrowedFd<'_>, parts: Option<&[Rect]>) {
++        let width = self.image.width();
++        let whole = [self.image_rect()];
++        let Some(picture) = self.card.as_mut().filter(|picture| !picture.fetched) else {
++            return;
++        };
++        let data = self.image.data_mut();
++        // Safety: an orbclient colour is one u32 and nothing else.
++        let points = unsafe { std::slice::from_raw_parts_mut(data.as_mut_ptr().cast::<u32>(), data.len()) };
++        for part in parts.unwrap_or(&whole) {
++            if let Err(error) = picture.fetch(card, points, width, part) {
++                log::warn!("the card's picture of window '{}': {error}", self.title);
++                picture.fetched = true;
++                break;
++            }
++        }
++        if parts.is_none() {
++            picture.fetched = true;
++        }
++        if self.transparent {
++            let rect = self.image_rect();
++            self.image_shadow.roi_mut(&rect).blit(&self.image.roi(&rect));
++        }
++    }
++
+     /// Copies window public image into backbuffer to avoid flickering without V-Sync
+     pub fn handle_window_sync(&mut self, damages: &Option<Vec<Rect>>) {
++        if let Some(picture) = &mut self.card {
++            picture.fetched = false;
++        }
+         // TODO: Avoid us having us to copy into backbuffer by introducing new flags:
+         // - ORBITAL_DOUBLE_BUFFER: use bit flip between using image_shadow and image buffer.
+         // - ORBITAL_LIVE_BUFFER: the window promised to us to directly use its image buffer.
